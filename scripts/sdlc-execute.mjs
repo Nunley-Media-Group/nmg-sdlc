@@ -50,6 +50,10 @@ const SHA = /^[0-9a-f]{40}$/;
 // A supervised worker is checked in on after this long without a handoff, or once its activity or
 // waiting marker has been unchanged this long; waits are sliced so a check-in is never late by more than a slice.
 export const DEFAULT_CHECK_IN_MS = 300_000;
+/** A stage worker without a handoff for this long, and at each further multiple, is reported as `long_running`. */
+export const LONG_RUNNING_MS = 3_600_000;
+/** The longest wait between `interval` check-ins on a worker waiting behind an unchanged waiting marker. */
+export const WAITING_CHECK_IN_CAP_MS = 1_800_000;
 const CHECK_IN_SLICE_MS = 30_000;
 const REPORT_HISTORY = 8;
 // A settled stage subagent whose turn ended cleanly; failed and killed subagents end the stage as process_lost.
@@ -904,7 +908,7 @@ function liveGateIntent(cwd, run, issue, head, report) {
  * runs unsupervised. */
 export function runExecute({ args = '', cwd = process.cwd(), env = process.env, run = defaultRun,
   host = null, supervisorSession, processApi = process, onLeaseAcquired = () => {},
-  supervise = null, now = Date.now, checkInMs,
+  supervise = null, now = Date.now, checkInMs, longRunningMs = LONG_RUNNING_MS, waitingCheckInCapMs = WAITING_CHECK_IN_CAP_MS,
   sleep = sleepMilliseconds } = {}) {
   const fail = (reason, status = 1) => ({ status, stdout: '', stderr: `${reason}\n` });
   if (!host) return { status: 2, stdout: '', stderr: 'execute requires /sdlc-execute in a Claude Code session\n' };
@@ -961,7 +965,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       if (dir) specPath = relative(cwd, dir).split(sep).join('/');
     } catch { /* reported without spec-scoped paths */ }
     const dispatchedAt = now();
-    const monitor = { lastCheckIn: dispatchedAt, activityAt: null, changedAt: dispatchedAt, activityReported: false, markerReported: null };
+    const monitor = { lastCheckIn: dispatchedAt, activityAt: null, changedAt: dispatchedAt, activityReported: false, markerReported: null,
+      longRunningAt: dispatchedAt + longRunningMs, waitingMarker: null, waitingContinues: 0 };
     const base = () => ({ issue, stage: step, worker: name, agentId, ...addedWork(cwd, run, before, specPath),
       failureHistory: reportHistory(history), ...(overlaps.length ? { overlaps } : {}) });
     const guide = (decision, boundary) => host.append({ agentId,
@@ -979,9 +984,18 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       const activityStalled = activityAt !== null && !monitor.activityReported && !backgrounded
         && at - monitor.changedAt >= interval;
       const markerStale = Boolean(marker) && marker.ageSeconds * 1000 >= interval && monitor.markerReported !== marker.modified;
-      const reason = at - monitor.lastCheckIn >= interval ? 'interval'
+      // A declared wait that was answered `continue` is asked about less often: the wait doubles while the same
+      // marker stands, up to the cap, and returns to the interval when the marker changes or goes.
+      if ((marker?.modified ?? null) !== monitor.waitingMarker) {
+        Object.assign(monitor, { waitingMarker: marker?.modified ?? null, waitingContinues: 0 });
+      }
+      const due = marker
+        ? Math.min(interval * 2 ** monitor.waitingContinues, Math.max(interval, waitingCheckInCapMs)) : interval;
+      const longRunning = at >= monitor.longRunningAt;
+      const reason = longRunning ? 'long_running' : at - monitor.lastCheckIn >= due ? 'interval'
         : activityStalled ? 'activity_unchanged' : markerStale ? 'waiting_marker_stale' : null;
       if (!reason) return;
+      if (longRunning) monitor.longRunningAt += longRunningMs * (Math.floor((at - monitor.longRunningAt) / longRunningMs) + 1);
       if (activityStalled) monitor.activityReported = true;
       if (markerStale) monitor.markerReported = marker.modified;
       monitor.lastCheckIn = at;
@@ -991,8 +1005,12 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           sinceDispatchSeconds: Math.round((at - dispatchedAt) / 1000),
           activity: activityRecord(record ?? {}, at),
           waiting: marker ? { command: marker.command, ageSeconds: marker.ageSeconds } : null,
+          ...(longRunning ? { longRunning: { elapsedSeconds: Math.round((at - dispatchedAt) / 1000), thresholdSeconds: Math.round(longRunningMs / 1000) } } : {}),
           note, decisions: CHECK_IN_DECISIONS });
-        if (decision.action === 'continue') return;
+        if (decision.action === 'continue') {
+          if (marker && reason === 'interval') monitor.waitingContinues += 1;
+          return;
+        }
         if (decision.action !== 'prompt') throw new SupervisorDecision(decision);
         // The hooks module adds guidance to the running subagent's conversation before its next model request.
         if (guide(decision, false)) return;

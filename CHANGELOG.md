@@ -12,6 +12,18 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.27.0] - 2026-11-29
+
+### Added
+
+- `/sdlc-execute` reports a stage that has gone one hour without a handoff as a `long_running` check-in, and again at each further hour, with `longRunning: { elapsedSeconds, thresholdSeconds }`. The execute workflow tells the supervising session to name the operation taking the time and to halt when the approved spec does not require it, when it will take hours more, or when it builds for or publishes to a shared or production system (#648)
+- The execute workflow halts for a spec decision when a failed review shows a statement of the approved spec is false or prescribes work the spec does not declare, instead of sending that remedy to the repair worker. A stage worker no longer starts a single command it expects to run longer than 30 minutes unless the spec's tasks name it (#648)
+
+### Changed
+
+- While a stage worker waits behind an unchanged waiting marker and its `interval` check-ins are answered `continue`, the wait before the next one doubles, up to 30 minutes. `activity_unchanged`, `waiting_marker_stale` and `long_running` reports are not delayed (#648)
+- The execute decision table says that `redispatch` on a failed verify report runs verify again, and that `accept` routes the branch to the implement repair (#648)
+
 ## [4.26.1] - 2026-11-29
 
 ### Fixed

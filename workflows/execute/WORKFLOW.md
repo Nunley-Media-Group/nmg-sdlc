@@ -115,9 +115,9 @@ Keep the session id. Answer every report before doing anything else, because the
 | Decision | Offered at | Use it when |
 |----------|------------|-------------|
 | `accept` | stage | The result is sound (passed or truthfully failed) and the controller's routing should proceed: next stage, or the implement repair after a failure |
-| `continue` | check-in | The worker is making progress; the next check-in follows after the interval |
+| `continue` | check-in | The worker is making progress on work the approved spec requires; the next check-in follows after the interval, or later while the worker waits behind an unchanged waiting marker (see **Long-running stages**) |
 | `prompt --text "..."` | both, while the subagent is running | The live worker needs a correction it can apply in place, such as the missing step, the real cause, or a scope reminder. The text joins the running subagent's conversation, and the controller then waits for its fresh handoff |
-| `redispatch --text "..."` | both | The worker should be replaced: it is stuck, drifting, or out of context, or its stage must run again with your guidance. The controller starts the same stage (or implement when the branch needs it) as a new subagent with your guidance and the failure evidence |
+| `redispatch --text "..."` | both | The worker should be replaced: it is stuck, drifting, or out of context, or its stage must run again with your guidance. The controller starts the same stage (or implement when the branch needs it) as a new subagent with your guidance and the failure evidence. On a failed verify report this runs verify again at the same head; `accept` is what sends the branch to the implement repair, and you can then `prompt` that worker at its first check-in |
 | `halt --text "<diagnosis>"` | both | Only for a login or credential the person must enter interactively; a product or spec decision; an action that is destructive, irreversible, or touches shared or production systems; or a blocker still present after a remediation based on a different hypothesis. The run stops non-zero with your diagnosis; the branch, worktree and remote stay as they are |
 
 `prompt` adds guidance to the running subagent's conversation. `redispatch` and `halt` stop the subagent first.
@@ -160,6 +160,24 @@ The hard boundaries still apply to every remediation: never edit product code, s
 ### Hung worker processes
 
 A check-in reports `activity_unchanged`, so its `activity` object shows no recent tool calls or transcript text, and a process the worker started has used about 0% CPU for several minutes. Do not answer `continue` again. Check that process's activity, for example with `ps -o pid,pcpu,etime,command` on macOS or Linux. Then either stop the hung process under **Safe actions** and `prompt` the worker with that diagnosis, or `prompt` the worker to stop it and rerun the command itself.
+
+### Long-running stages
+
+A check-in whose reason is `long_running` carries `longRunning: { elapsedSeconds, thresholdSeconds }`. The controller sends it when a worker has gone one hour without a handoff, and again at each further hour. Most stages finish well inside an hour, so this report means the delivery is costing more than the person expects, and `continue` by reflex is how a run spends a day on one command.
+
+Before you answer it, name the one operation that is taking the time, from `waiting`, `activity`, and the worker's processes. Then:
+
+- `continue` when the spec's tasks require that operation and it is progressing. Tell the person in one line what it is and how long it has run.
+- `halt --text "<elapsed time, the operation, why it is needed, the options>"` when the approved spec does not require the operation, when it will take hours more, or when it builds for or publishes to a shared or production system. Whether to spend that time, or to change the plan, is the person's decision. Do not make it for them because the worker already started.
+- `prompt` the worker to stop the operation first when it should not keep running after the halt.
+
+While a worker waits behind an unchanged waiting marker and you answer its `interval` check-ins with `continue`, the controller doubles the wait before the next one, up to 30 minutes, so a declared wait is not asked about every interval. The wait returns to the interval when the marker changes or is removed. `activity_unchanged`, `waiting_marker_stale` and `long_running` reports are never delayed.
+
+### A finding that the spec is wrong
+
+A failed review can show that a statement in the approved spec is false, or prescribe a remedy the spec does not declare: files outside its scope, a rebuild of data or infrastructure, or a change to a shared or production system. That is a spec decision, not a repair. A repair worker given such a remedy will carry it out however long it takes, because nothing in its instructions says the plan changed.
+
+Before you `accept` a failed review, read each blocking finding against the spec. When one is of this kind, `halt --text` with the finding, the false statement or the undeclared work, and what each option would cost. Use `accept` when every finding is a repair inside the spec's declared scope.
 
 ### Gates stay with the controller
 
