@@ -380,7 +380,8 @@ describe('Opus supervisor decisions (#491)', () => {
     const { reports, supervise } = supervisor(f);
     expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 1000 })).toMatchObject({ status: 0 });
     const checkIns = reports.filter((report) => report.kind === 'checkin');
-    expect(checkIns.length).toBeGreaterThanOrEqual(3);
+    // Behind an unchanged marker the wait between interval check-ins doubles (#648), so five waits give two.
+    expect(checkIns.length).toBeGreaterThanOrEqual(2);
     checkIns.forEach((report) => expect(report).toMatchObject({ stage: 'verify', activity: { status: 'idle' },
       waiting: { command: 'node scripts/sdlc-verify-steering.mjs --issue 42' } }));
     expect(f.state.reminders).toEqual([]);
@@ -424,6 +425,77 @@ describe('Opus supervisor decisions (#491)', () => {
       activity: { status: 'running' } });
     expect(checkIns[0]).not.toHaveProperty('paneTail');
     expect(checkIns[0].waiting.ageSeconds).toBeGreaterThanOrEqual(3600);
+  });
+
+  it('reports a worker without a handoff as long_running at each threshold (#648 AC1)', () => {
+    const f = fixture();
+    const clock = { now: 0 };
+    runningWorker(f, { slices: 10, clock });
+    const { reports, supervise } = supervisor(f);
+    // 30 s slices, a 600 s interval and a 100 s threshold: long_running at 120 s, 210 s (the 200 s mark) and 300 s.
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 600_000, longRunningMs: 100_000 }))
+      .toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns.map((report) => [report.reason, report.sinceDispatchSeconds])).toEqual([
+      ['long_running', 120], ['long_running', 210], ['long_running', 300]]);
+    expect(checkIns[0]).toMatchObject({ longRunning: { elapsedSeconds: 120, thresholdSeconds: 100 },
+      decisions: ['continue', 'prompt', 'redispatch', 'halt'] });
+  });
+
+  it('carries no longRunning field on other check-ins and uses a one-hour default (#648 AC1)', async () => {
+    const { LONG_RUNNING_MS, WAITING_CHECK_IN_CAP_MS } = await import('../sdlc-execute.mjs');
+    expect([LONG_RUNNING_MS, WAITING_CHECK_IN_CAP_MS]).toEqual([3_600_000, 1_800_000]);
+    const f = fixture();
+    const clock = { now: 0 };
+    runningWorker(f, { slices: 4, clock });
+    const { reports, supervise } = supervisor(f);
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 1000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns.length).toBeGreaterThanOrEqual(1);
+    checkIns.forEach((report) => { expect(report.reason).toBe('interval'); expect(report).not.toHaveProperty('longRunning'); });
+  });
+
+  it('doubles the interval check-in wait behind an unchanged waiting marker and resets it when the marker changes (#648 AC2)', () => {
+    const f = fixture();
+    const clock = { now: Date.now() };
+    const marker = path.join(f.root, '.nmg-sdlc/handoffs/42-verify.json.waiting');
+    const write = (text) => {
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, text);
+      const at = new Date(clock.now);
+      fs.utimesSync(marker, at, at);
+    };
+    runningWorker(f, { slices: 40, clock, onSlice: (slice) => {
+      if (slice === 1) write('build the dataset\n');
+      if (slice === 30) write('publish the dataset\n');
+    } });
+    const { reports, supervise } = supervisor(f);
+    // 30 s slices and a 60 s interval. After each `continue` to an interval check-in the wait doubles: 120 s, 240 s,
+    // 480 s. The activity check-in at 90 s and the stale-marker check-in at 960 s are not delayed and do not double it.
+    // The marker rewritten at 900 s starts over at the configured interval.
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 60_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns.map((report) => [report.reason, report.sinceDispatchSeconds])).toEqual([
+      ['interval', 60], ['activity_unchanged', 90], ['interval', 210], ['interval', 450], ['interval', 900],
+      ['waiting_marker_stale', 960], ['interval', 1080]]);
+    expect(checkIns[4].waiting.command).toBe('publish the dataset');
+  });
+
+  it('caps the doubled wait (#648 AC2)', () => {
+    const f = fixture();
+    const clock = { now: Date.now() };
+    const marker = path.join(f.root, '.nmg-sdlc/handoffs/42-verify.json.waiting');
+    runningWorker(f, { slices: 20, clock, onSlice: (slice, record) => {
+      // Fresh activity and a fresh marker time keep the stall reports out of this sequence.
+      Object.assign(record, { lastActivityAt: clock.now });
+      if (slice === 1) { fs.mkdirSync(path.dirname(marker), { recursive: true }); fs.writeFileSync(marker, 'build\n'); }
+    } });
+    const { reports, supervise } = supervisor(f);
+    const result = f.execute('#42', { supervise, now: () => clock.now, checkInMs: 60_000, waitingCheckInCapMs: 150_000 });
+    expect(result).toMatchObject({ stderr: '', status: 0 });
+    const at = reports.filter((report) => report.kind === 'checkin' && report.reason === 'interval')
+      .map((report) => report.sinceDispatchSeconds);
+    expect(at.slice(1).map((value, index) => value - at[index])).toEqual([120, 150, 150]);
   });
 
   it('queues check-in guidance to a busy worker and keeps waiting through it for the handoff', () => {

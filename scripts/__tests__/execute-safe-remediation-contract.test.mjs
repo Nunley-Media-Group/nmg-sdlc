@@ -97,3 +97,41 @@ describe('rendered /sdlc-execute safe remediation contract (SCN001–SCN005)', (
     expect(anythingElseRow).toContain('Otherwise stop with its exit code');
   });
 });
+
+describe('rendered /sdlc-execute long-running and spec-defect contract (#648)', () => {
+  const longRunning = section('Long-running stages');
+  const specWrong = section('A finding that the spec is wrong');
+  const row = (decision) => lines.find((line) => line.startsWith(`| \`${decision}`));
+
+  it('@SCN003: decides a long_running report by naming the operation, and halts when the spec does not require it', () => {
+    expect(longRunning).toContain('`long_running`');
+    expect(longRunning).toContain('`longRunning: { elapsedSeconds, thresholdSeconds }`');
+    expect(longRunning).toContain('name the one operation that is taking the time');
+    expect(longRunning).toContain("`continue` when the spec's tasks require that operation and it is progressing");
+    expect(longRunning).toContain('when the approved spec does not require the operation, when it will take hours more, or when it builds for or publishes to a shared or production system');
+    expect(longRunning).toContain('doubles the wait before the next one, up to 30 minutes');
+    expect(longRunning).toContain('`activity_unchanged`, `waiting_marker_stale` and `long_running` reports are never delayed');
+  });
+
+  it('@SCN004: halts on a finding that the approved spec is wrong instead of sending its remedy to repair', () => {
+    expect(specWrong).toContain('a statement in the approved spec is false');
+    expect(specWrong).toContain('a remedy the spec does not declare');
+    expect(specWrong).toContain('That is a spec decision, not a repair');
+    expect(specWrong).toContain('`halt --text` with the finding');
+    expect(specWrong).toContain("Use `accept` when every finding is a repair inside the spec's declared scope");
+  });
+
+  it('@SCN005: says redispatch reruns verify on a failed verify report and accept routes to the repair', () => {
+    expect(row('redispatch')).toContain('On a failed verify report this runs verify again at the same head');
+    expect(row('redispatch')).toContain('`accept` is what sends the branch to the implement repair');
+    expect(row('continue')).toContain('see **Long-running stages**');
+  });
+
+  it('@SCN006: tells a stage worker not to start an undeclared command over 30 minutes', async () => {
+    const { workerPrompt } = await import('../sdlc-execute.mjs');
+    for (const step of ['implement', 'verify']) {
+      expect(workerPrompt({ step, issue: 42 })).toContain(
+        "Do not start a single command you expect to run longer than 30 minutes unless the spec's tasks name it.");
+    }
+  });
+});
