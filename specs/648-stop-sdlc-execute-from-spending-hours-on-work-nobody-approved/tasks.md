@@ -27,11 +27,12 @@
 
 ### T003: Workflow text and worker prompt
 
-**File(s)**: `workflows/execute/WORKFLOW.md`, `src/sdlc-prompt-snippets.mjs`, `scripts/__tests__/execute-safe-remediation-contract.test.mjs`
+**File(s)**: `workflows/execute/WORKFLOW.md`, `src/sdlc-prompt-snippets.mjs`, `scripts/__tests__/execute-safe-remediation-contract.test.mjs`, `scripts/__tests__/sdlc-prompt-snippets.test.mjs`
 **Type**: Modify
 **Depends**: T001
 **Acceptance**:
 - FR3, FR4. `@SCN003`–`@SCN006` assert the text in a contract test.
+- The rendered worker header expected by `scripts/__tests__/sdlc-prompt-snippets.test.mjs` includes the new sentence.
 
 ### T004: Documentation and version
 
