@@ -12,6 +12,17 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.28.2] - 2026-11-29
+
+### Changed
+
+- The bundled `gate:selection` prompt selects a test only when it asserts on behavior the change can alter: a test that merely passes through the changed code is left out when another selected test proves that behavior, tests asserting the same behavior are represented by one per distinct assertion, and each selected slow test (end-to-end, device, deployed stack) must be the named proof of a changed behavior. The coverage, surface and accounting checks are unchanged (#652)
+- README.md, `references/steering-schema.md` and `references/verification-scope.md` tell project authors that a project's selection conventions should name the smallest representative set per kind of change and what each test proves, and should never offer `all` for doubt (#652)
+
+### Fixed
+
+- Cancelling a validation no longer reports `command cancellation cleanup failed: kill EPERM` on macOS when the process group holds only exited, not yet reaped members after SIGTERM (a race in 4.28.1) (#652)
+
 ## [4.28.1] - 2026-11-29
 
 ### Changed

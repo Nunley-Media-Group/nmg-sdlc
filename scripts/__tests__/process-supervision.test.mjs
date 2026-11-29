@@ -75,6 +75,25 @@ describe('owned process-group cleanup', () => {
     expect(signals).toEqual(['SIGTERM']);
   });
 
+  it('treats EPERM after a delivered SIGTERM as a group with only exited members, and a denied SIGTERM as a failure (#652)', async () => {
+    const owned = child();
+    const eperm = () => Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    let termed = false;
+    const killGroup = jest.fn((_pid, signal) => {
+      if (termed) throw eperm();
+      expect(signal).toBe('SIGTERM');
+      termed = true;
+      owned.signalCode = signal;
+      queueMicrotask(() => owned.emit('close', null, signal));
+    });
+    await expect(terminateOwnedProcessGroup(owned, { platform: 'darwin', killGroup, graceMs: 60 })).resolves.toEqual({
+      ok: true,
+      alreadyExited: true,
+    });
+    const denied = await terminateOwnedProcessGroup(child(), { platform: 'darwin', killGroup: () => { throw eperm(); }, graceMs: 60 });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'EPERM' } });
+  });
+
   (process.platform === 'win32' ? it.skip : it)('lets a shell EXIT trap run on cancel and kills a group that ignores SIGTERM after the grace (#652 AC3)', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-grace-'));
     const lock = path.join(dir, 'lock');

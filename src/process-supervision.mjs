@@ -25,7 +25,8 @@ const GRACE_POLL_MS = 25;
 async function groupEndedWithin(pid, graceMs, killGroup) {
   const deadline = Date.now() + graceMs;
   for (;;) {
-    try { killGroup(-pid, 0); } catch (error) { return alreadyExited(error); }
+    // macOS answers EPERM for a group whose only members have exited and are not reaped yet: keep waiting.
+    try { killGroup(-pid, 0); } catch (error) { if (error?.code !== "EPERM") return alreadyExited(error); }
     const left = deadline - Date.now();
     if (left <= 0) return false;
     await new Promise((resolve) => setTimeout(resolve, Math.min(GRACE_POLL_MS, left)));
@@ -87,14 +88,17 @@ export async function terminateOwnedProcessGroupAfterLeaderLoss(child, {
 
   // The captured detached leader's PID remains the owned PGID after its exit.
   // Signal that group before waiting for pipes inherited by its descendants.
+  let termed = false;
   try {
     if (graceMs > 0 && signal === "SIGKILL") {
       killGroup(-pid, "SIGTERM");
+      termed = true;
       await groupEndedWithin(pid, graceMs, killGroup);
     }
     killGroup(-pid, signal);
   } catch (error) {
-    if (alreadyExited(error)) {
+    // After SIGTERM reached the group, EPERM means only exited, unreaped members remain (macOS): nothing is left to kill.
+    if (alreadyExited(error) || (termed && error?.code === "EPERM")) {
       if (child.exitCode !== null || child.signalCode !== null) await waitForClose(child);
       return { ok: true, alreadyExited: true };
     }
