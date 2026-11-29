@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Interactive `/sdlc-*` commands and the write-spec Continue run in a session with an empty surface roster that offers `AskUserQuestion`, such as an SDK-hosted Claude Desktop session: plan mode is entered through builtin `/plan`, or through the `EnterPlanMode` tool where the session has no `/plan` command, and only a session with neither an attached surface nor `AskUserQuestion` refuses (#645)
+
 ## [4.26.0] - 2026-11-27
 
 ### Changed

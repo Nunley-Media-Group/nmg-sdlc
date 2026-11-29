@@ -37,6 +37,14 @@ type World = {
   sessionModel: string
   // The surface roster `session.surfaces` answers with, read at command time; independent of `isInteractive`.
   surfaces: string[]
+  // The tool names `tool.list` answers with. Unset, the list holds AskUserQuestion while the session has a surface (#645).
+  tools?: string[]
+  toolsFail: boolean
+  // Whether builtin `/plan` rejects, as in an SDK-hosted session with no `/plan` command.
+  planFails: boolean
+  // How the EnterPlanMode tool answers: entered, a rejected call, or a `{ deny }`.
+  enterPlanMode: 'entered' | 'rejects' | 'denied'
+  enterPlanCalls: number
   steps: { model: string; effort?: unknown; agentId?: string }[]
   origins: string[]
   configWrites: string[]
@@ -74,7 +82,8 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   const world: World = {
     plans: [], prompts: [], toasts: [], renders: [], draft: '', renderFails: false, bash: [], bashInputs: [],
     files: {}, writes: [], seen: [], envSet: {},
-    sessionModel: 'claude-sonnet-5-5', surfaces: [...surfaces], steps: [], origins: [], configWrites: [], modelFails: false,
+    sessionModel: 'claude-sonnet-5-5', surfaces: [...surfaces], toolsFail: false, planFails: false, enterPlanMode: 'entered', enterPlanCalls: 0,
+    steps: [], origins: [], configWrites: [], modelFails: false,
     registered: [], registrations: [], spawns: [], spawnDeny: 'no subagent starts under the test kit',
     appended: [], appendDeny: false, sends: [], sendDelivered: true,
     stops: [], stopStatus: 'killed', listFails: false, agents: {}, messages: {},
@@ -88,6 +97,12 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   on('command.list', () => ({ value: [{ name: 'goal' }] as never }))
   on('session.cwd', () => ({ value: CWD }))
   on('session.surfaces', () => ({ value: [...world.surfaces] as never }))
+  // A session with a surface offers AskUserQuestion; one with an empty roster offers it only when a test lists it (#645).
+  on('tool.list', () => {
+    if (world.toolsFail) throw new Error('the tool list is unavailable')
+    const names = world.tools ?? ['Bash', 'Read', ...(world.surfaces.length > 0 ? ['AskUserQuestion'] : [])]
+    return { value: names.map(name => ({ name, description: name, mcp: false })) as never }
+  })
   on('session.model', () => {
     if (world.modelFails) throw new Error('host unavailable')
     return { value: world.sessionModel }
@@ -155,7 +170,11 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
       : `# ${consumer} workflow`
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  on('command.run', (_, e) => { world.plans.push(`/${e.command}${e.args ? ` ${e.args}` : ''}`); return {} })
+  on('command.run', (_, e) => {
+    world.plans.push(`/${e.command}${e.args ? ` ${e.args}` : ''}`)
+    if (e.command === 'plan' && world.planFails) throw new Error('no command named /plan in this session')
+    return {}
+  })
   on('prompt.submit', (_, e) => { world.origins.push(e.origin.kind); world.prompts.push({ text: e.text, ...(e.origin.kind === 'plugin' && e.origin.asUser ? { asUser: true as const } : {}) }); return { text: e.text } })
   on('tool.call', { tool: 'Bash' }, (_, e) => {
     world.seen.push(e.command)
@@ -176,6 +195,12 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     // TaskStop changes only a running subagent; a settled or unlisted one is left as it is.
     if (world.agents[id] === 'running') world.agents[id] = world.stopStatus
     return { result: {} as never }
+  })
+  on('tool.call', { tool: 'EnterPlanMode' }, () => {
+    world.enterPlanCalls += 1
+    if (world.enterPlanMode === 'rejects') throw new Error('EnterPlanMode is unavailable')
+    if (world.enterPlanMode === 'denied') return { deny: 'the person declined plan mode' } as never
+    return { result: { message: 'Entered plan mode' } } as never
   })
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => ({
     result: { questions: e.questions, answers: e.answers ?? {} },
@@ -378,6 +403,130 @@ describe('interactive commands', () => {
     expect(execute?.argumentHint).toBe('[--check-in-seconds N] [#N ...]')
     expect(world.registered.map(({ argumentHint }) => String(argumentHint ?? '')).join(' ')).not.toContain('--retain-worker')
   })
+})
+
+// A merged write-spec publication, recorded as the module records a `publish-approved-spec.mjs merge` Bash result.
+async function publish($: Dollar, world: World, issue: number) {
+  const root = await pluginRoot($, world)
+  world.bash.push({ command: mergeCommand(root, issue), stdout: `{"ok":true,"merged":true,"pr":${issue + 1},"issue":${issue},"dir":"specs/${issue}-slug-${issue}"}` })
+  await $.tool.call({ tool: 'Bash', command: mergeCommand(root, issue), tool_use_id: `p${issue}` } as never)
+}
+
+// An SDK-hosted session with an empty roster: the host offers AskUserQuestion and has no `/plan` command (#645).
+function sdkHosted(on: On): World {
+  const world = engine(on, { interactive: false, surfaces: [] })
+  world.tools = ['Bash', 'Read', 'AskUserQuestion']
+  world.planFails = true
+  return world
+}
+
+const INTERACTIVE_COMMANDS = ['sdlc-draft-issue', 'sdlc-write-spec', 'sdlc-onboard-project', 'sdlc-upgrade-project', 'sdlc-steering', 'sdlc-run-retro']
+
+describe('interactive commands on an empty surface roster (#645)', () => {
+  test('@SCN001 #645 an interactive command renders, enters plan mode by EnterPlanMode and submits its workflow in an SDK-hosted session that can ask questions', async ($, on) => {
+    const world = sdkHosted(on)
+    await start($, world, false)
+    const result = await run($, world, 'sdlc-draft-issue', 'a parser bug')
+    expect(JSON.stringify(result ?? {})).not.toContain('in the TUI')
+    expect(world.renders.at(-1)).toEqual(expect.arrayContaining(['--consumer', 'sdlc-draft-issue', '--args', 'a parser bug']))
+    expect(world.plans).toEqual(['/plan'])
+    expect(world.enterPlanCalls).toBe(1)
+    expect(world.prompts).toEqual([{ text: '# sdlc-draft-issue workflow', asUser: true }])
+    expect(world.toasts).toEqual([])
+  })
+
+  // @SCN002 (AC2): a headless session, whose tool list lacks AskUserQuestion, refuses every interactive command.
+  for (const command of INTERACTIVE_COMMANDS) {
+    test(`@SCN002 #645 /${command} is refused in a session whose tool list lacks AskUserQuestion, with no /plan and no EnterPlanMode`, async ($, on) => {
+      const world = engine(on, { interactive: false })
+      await start($, world, false)
+      const result = await run($, world, command)
+      expect(result).toEqual(expect.objectContaining({ text: `Run /${command} in the TUI.`, exitCode: 2 }))
+      expect(world.renders).toEqual([])
+      expect(world.plans).toEqual([])
+      expect(world.enterPlanCalls).toBe(0)
+      expect(world.prompts).toEqual([])
+    })
+  }
+
+  test('@SCN002 #645 /sdlc-draft-issue is refused, with nothing rendered, when the tool list read rejects', async ($, on) => {
+    const world = sdkHosted(on)
+    world.toolsFail = true
+    await start($, world, false)
+    const result = await run($, world, 'sdlc-draft-issue', 'a parser bug')
+    expect(result).toEqual(expect.objectContaining({ text: 'Run /sdlc-draft-issue in the TUI.', exitCode: 2 }))
+    expect(world.renders).toEqual([])
+    expect(world.plans).toEqual([])
+    expect(world.enterPlanCalls).toBe(0)
+    expect(world.prompts).toEqual([])
+  })
+
+  test('@SCN003 #645 a session where /plan runs enters plan mode through /plan and never through EnterPlanMode', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    await run($, world, 'sdlc-draft-issue', 'a parser bug')
+    expect(world.plans).toEqual(['/plan'])
+    expect(world.enterPlanCalls).toBe(0)
+    expect(world.prompts).toEqual([{ text: '# sdlc-draft-issue workflow', asUser: true }])
+  })
+
+  test('@SCN003 #645 a write-spec Continue in a session where /plan runs enters plan mode through /plan and never through EnterPlanMode', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    await run($, world, 'sdlc-write-spec', '#460')
+    world.plans.length = 0
+    world.prompts.length = 0
+    await publish($, world, 460)
+    await endTurn($, world)
+    expect(world.plans).toEqual(['/plan'])
+    expect(world.enterPlanCalls).toBe(0)
+    expect(world.prompts).toHaveLength(1)
+    expect(world.prompts[0]?.text).toContain('published[] = [{"issue":460,"slug":"slug-460"}]')
+  })
+
+  test('@SCN004 #645 a merged publication in an SDK-hosted session enters plan mode by EnterPlanMode and submits the Continue', async ($, on) => {
+    const world = sdkHosted(on)
+    await start($, world, false)
+    await run($, world, 'sdlc-write-spec', '#470')
+    world.plans.length = 0
+    world.prompts.length = 0
+    world.enterPlanCalls = 0
+    await publish($, world, 470)
+    await endTurn($, world)
+    expect(world.plans).toEqual(['/plan'])
+    expect(world.enterPlanCalls).toBe(1)
+    expect(world.prompts).toHaveLength(1)
+    expect(world.prompts[0]?.text).toContain('published[] = [{"issue":470,"slug":"slug-470"}]')
+  })
+
+  test('@SCN004 #645 a merged publication in a session that cannot ask questions shows the pending-continuation toast and submits nothing', async ($, on) => {
+    const world = sdkHosted(on)
+    await start($, world, false)
+    await run($, world, 'sdlc-write-spec', '#480')
+    world.plans.length = 0
+    world.prompts.length = 0
+    world.enterPlanCalls = 0
+    await publish($, world, 480)
+    world.tools = ['Bash', 'Read']
+    await endTurn($, world)
+    expect(world.plans).toEqual([])
+    expect(world.enterPlanCalls).toBe(0)
+    expect(world.prompts).toEqual([])
+    expect(world.toasts.at(-1)).toContain('NMG SDLC: write-spec published #480;')
+  })
+
+  // @SCN005 (AC5): a failed EnterPlanMode call submits no workflow and says so.
+  for (const [label, enterPlanMode] of [['rejects', 'rejects'], ['is denied', 'denied']] as const) {
+    test(`@SCN005 #645 a session whose EnterPlanMode call ${label} submits no workflow and shows the could-not-enter-plan-mode toast`, async ($, on) => {
+      const world = sdkHosted(on)
+      world.enterPlanMode = enterPlanMode
+      await start($, world, false)
+      await run($, world, 'sdlc-draft-issue', 'a parser bug')
+      expect(world.enterPlanCalls).toBe(1)
+      expect(world.prompts).toEqual([])
+      expect(world.toasts.at(-1)).toBe('NMG SDLC: /sdlc-draft-issue could not enter plan mode; run it again.')
+    })
+  }
 })
 
 // The surface rosters a hooks-module command runs on (#638): a TUI, a Claude Desktop, a mixed remote-attached roster, and
@@ -1245,12 +1394,6 @@ describe('write-spec Finished', () => {
 // roster and on a Claude Desktop roster whose session reported isInteractive false; with no surface the Continue waits.
 describe('write-spec on terminal and desktop rosters (#638)', () => {
   const DUAL = ROSTERS.filter(({ label }) => label === 'terminal' || label === 'desktop')
-
-  async function publish($: Dollar, world: World, issue: number) {
-    const root = await pluginRoot($, world)
-    world.bash.push({ command: mergeCommand(root, issue), stdout: `{"ok":true,"merged":true,"pr":${issue + 1},"issue":${issue},"dir":"specs/${issue}-slug-${issue}"}` })
-    await $.tool.call({ tool: 'Bash', command: mergeCommand(root, issue), tool_use_id: `p${issue}` } as never)
-  }
 
   for (const roster of DUAL) {
     test(`@SCN008 the pending-continuation notice reaches the same outcome on a ${roster.label} roster`, async ($, on) => {
