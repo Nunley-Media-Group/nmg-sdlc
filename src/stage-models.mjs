@@ -24,7 +24,7 @@ export const STAGE_MODEL_DEFAULTS = Object.freeze({
 });
 
 /** The pre-merge gate's test and surface selection call when `selection` is absent. */
-export const SELECTION_MODEL_DEFAULT = Object.freeze({ model: 'haiku', effort: 'xhigh' });
+export const SELECTION_MODEL_DEFAULT = Object.freeze({ model: 'opus', effort: 'medium' });
 
 /** Earlier plugin defaults each stage no longer uses. Upgrade offers to move an entry that still holds one of these to
  * the current default; a value the project chose itself is never offered. Append here whenever a default changes. */

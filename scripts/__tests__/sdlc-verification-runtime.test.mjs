@@ -490,6 +490,32 @@ describe('deterministic verification runtime', () => {
     15_000,
   );
 
+  (process.platform === 'win32' ? it.skip : it)('lets a cancelled command\'s shell EXIT trap release its lock (#652 AC3)', async () => {
+    const lock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-lock-')), 'lock');
+    // A manifest command may not be a shell, so the leader starts the shell that holds the lock, as a test script would.
+    const script = `mkdir '${lock}'; trap "rmdir '${lock}'" EXIT; echo ready; sleep 600 & wait`;
+    const root = await fixture([command('required.locked',
+      `require('node:child_process').spawnSync('bash', ['-c', ${JSON.stringify(script)}], { stdio: 'inherit' })`)]);
+    const controller = new AbortController();
+    let ready;
+    const started = new Promise(resolve => { ready = resolve; });
+    const pending = runSteeringValidations({
+      projectRoot: root, issue: 42, specDir: path.join(root, 'specs', '42-test'), baseRef: 'HEAD', signal: controller.signal,
+      spawnCommand: (program, args, options) => {
+        const owned = spawn(program, args, options);
+        processFixtures.push(owned);
+        owned.stdout.once('data', ready);
+        return owned;
+      },
+    });
+    await started;
+    expect(fs.existsSync(lock)).toBe(true);
+    controller.abort();
+    const artifact = await pending;
+    expect(artifact.results[0].result.summary).toBe('command cancelled');
+    expect(fs.existsSync(lock)).toBe(false);
+  }, 15_000);
+
   it('drains both output streams before recording normal command completion', async () => {
     const root = await fixture([command('required.drained', `
       process.stdout.write('o'.repeat(60000) + 'stdout-end');

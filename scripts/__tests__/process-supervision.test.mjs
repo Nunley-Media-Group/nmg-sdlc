@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from '../../src/process-supervision.mjs';
 
@@ -50,6 +53,51 @@ describe('owned process-group cleanup', () => {
     });
     expect(killGroup).toHaveBeenCalledTimes(1);
   });
+
+  it('sends SIGTERM first and kills nothing more when the group ends inside the grace (#652 AC3)', async () => {
+    const owned = child();
+    let alive = true;
+    const signals = [];
+    const killGroup = jest.fn((pid, signal) => {
+      expect(pid).toBe(-42);
+      if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      signals.push(signal);
+      if (signal === 'SIGTERM') {
+        alive = false;
+        owned.signalCode = signal;
+        queueMicrotask(() => owned.emit('close', null, signal));
+      }
+    });
+    await expect(terminateOwnedProcessGroup(owned, { platform: 'linux', killGroup, graceMs: 1000 })).resolves.toEqual({
+      ok: true,
+      alreadyExited: true,
+    });
+    expect(signals).toEqual(['SIGTERM']);
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('lets a shell EXIT trap run on cancel and kills a group that ignores SIGTERM after the grace (#652 AC3)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-grace-'));
+    const lock = path.join(dir, 'lock');
+    const trapped = spawn('bash', ['-c', 'mkdir "$1"; trap \'rmdir "$1"\' EXIT; echo ready; sleep 600 & wait', 'bash', lock], {
+      detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    processes.push(trapped);
+    await once(trapped.stdout, 'data');
+    expect(fs.existsSync(lock)).toBe(true);
+    await expect(terminateOwnedProcessGroup(trapped, { graceMs: 5000 })).resolves.toMatchObject({ ok: true });
+    expect(fs.existsSync(lock)).toBe(false);
+
+    const stubborn = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); console.log("ready"); setInterval(() => {}, 1000)'], {
+      detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    processes.push(stubborn);
+    await once(stubborn.stdout, 'data');
+    const started = Date.now();
+    await expect(terminateOwnedProcessGroup(stubborn, { graceMs: 200 })).resolves.toEqual({ ok: true, alreadyExited: false });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(190);
+    expect(stubborn.signalCode).toBe('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 15_000);
 
   it('does not signal a completed leader during ordinary cleanup', async () => {
     const owned = child();

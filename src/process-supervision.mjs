@@ -17,6 +17,25 @@ function waitForResult(child) {
   });
 }
 
+/** How long a cancelled command's process group gets to end after SIGTERM before it is killed. */
+export const CANCEL_GRACE_MS = 5000;
+const GRACE_POLL_MS = 25;
+
+/** Resolves true once the POSIX process group has no member left, false when `graceMs` passes first or it cannot be read. */
+async function groupEndedWithin(pid, graceMs, killGroup) {
+  const deadline = Date.now() + graceMs;
+  for (;;) {
+    try { killGroup(-pid, 0); } catch (error) { return alreadyExited(error); }
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(GRACE_POLL_MS, left)));
+  }
+}
+
+/**
+ * Stops the child's own process group. With `graceMs` above zero on POSIX, the group first receives SIGTERM and has
+ * that long to end, so a shell's EXIT trap can release what it holds; whatever remains is then killed.
+ */
 export function terminateOwnedProcessGroup(child, options = {}) {
   // Ordinary completion/cancellation may race with exit. Do not target a PGID
   // that could have been reused after a previously completed invocation.
@@ -33,6 +52,7 @@ export async function terminateOwnedProcessGroupAfterLeaderLoss(child, {
   killGroup = process.kill,
   spawnProcess = spawn,
   signal = "SIGKILL",
+  graceMs = 0,
 } = {}) {
   const pid = child?.pid;
   if (pid === undefined) return { ok: true, alreadyExited: true };
@@ -68,6 +88,10 @@ export async function terminateOwnedProcessGroupAfterLeaderLoss(child, {
   // The captured detached leader's PID remains the owned PGID after its exit.
   // Signal that group before waiting for pipes inherited by its descendants.
   try {
+    if (graceMs > 0 && signal === "SIGKILL") {
+      killGroup(-pid, "SIGTERM");
+      await groupEndedWithin(pid, graceMs, killGroup);
+    }
     killGroup(-pid, signal);
   } catch (error) {
     if (alreadyExited(error)) {
