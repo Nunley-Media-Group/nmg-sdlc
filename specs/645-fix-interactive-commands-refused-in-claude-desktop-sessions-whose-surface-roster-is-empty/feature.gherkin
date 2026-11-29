@@ -1,0 +1,70 @@
+**Issue**: #645
+**Date**: 2026-11-28
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/638-run-interactive-commands-in-claude-desktop-and-remote-sessions-and-dispose-of-finished-sdlc-execute-stage-workers/
+
+# File: hooks/register.test.ts
+# Generated from: specs/645-fix-interactive-commands-refused-in-claude-desktop-sessions-whose-surface-roster-is-empty/requirements.md
+Feature: Fix interactive commands refused in Claude Desktop sessions whose surface roster is empty
+
+  @SCN001 @regression
+  Scenario: Interactive commands run in an SDK-hosted session that can ask questions
+    Given a session with an empty surface roster whose tool list includes AskUserQuestion
+    And builtin /plan rejects in that session
+    When /sdlc-draft-issue runs
+    Then its workflow is rendered
+    And plan mode is entered by one EnterPlanMode tool call
+    And the workflow is submitted as the person's prompt
+    And the result does not contain "in the TUI"
+
+  @SCN002 @regression
+  Scenario Outline: Headless runs keep refusing
+    Given a session with an empty surface roster whose tool list <tools>
+    When the interactive command /<command> runs
+    Then it answers "Run /<command> in the TUI." with exit code 2
+    And nothing is rendered and neither /plan nor EnterPlanMode is called
+
+    Examples:
+      | tools                            | command              |
+      | does not include AskUserQuestion | sdlc-draft-issue     |
+      | does not include AskUserQuestion | sdlc-write-spec      |
+      | does not include AskUserQuestion | sdlc-onboard-project |
+      | does not include AskUserQuestion | sdlc-upgrade-project |
+      | does not include AskUserQuestion | sdlc-steering        |
+      | does not include AskUserQuestion | sdlc-run-retro       |
+      | cannot be read                   | sdlc-draft-issue     |
+
+  @SCN003 @regression
+  Scenario: Sessions where /plan runs are unchanged
+    Given a session with a terminal roster where builtin /plan runs
+    When an interactive command runs
+    And a write-spec Continue is due
+    Then each enters plan mode through builtin /plan
+    And EnterPlanMode is not called
+
+  @SCN004 @regression
+  Scenario Outline: The write-spec Continue follows the same rule
+    Given a merged write-spec publication and an empty prompt box
+    And a session with an empty surface roster whose tool list <tools>
+    When the turn ends
+    Then <outcome>
+
+    Examples:
+      | tools                            | outcome                                                          |
+      | includes AskUserQuestion         | plan mode is entered through EnterPlanMode and Continue is submitted |
+      | does not include AskUserQuestion | the pending-continuation toast is shown and nothing is submitted |
+
+  @SCN005 @regression
+  Scenario Outline: A failed plan-mode entry is reported
+    Given a session with an empty surface roster whose tool list includes AskUserQuestion
+    And builtin /plan rejects in that session
+    And the EnterPlanMode call <failure>
+    When /sdlc-draft-issue runs
+    Then no workflow prompt is submitted
+    And the toast "NMG SDLC: /sdlc-draft-issue could not enter plan mode; run it again." is shown
+
+    Examples:
+      | failure   |
+      | rejects   |
+      | is denied |
