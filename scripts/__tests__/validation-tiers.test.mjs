@@ -214,11 +214,11 @@ describe('change-tier selection (#551 AC9, AC10, FR16-FR18)', () => {
     expect(artifact.ceiling).toBeNull();
     const [unit, full] = artifact.results;
     expect(unit).toMatchObject({ id: 'unit.tests', tier: 'change', applicable: true, effectiveStatus: 'passed' });
-    expect(unit.selection).toEqual({ provider: 'claude:haiku', reason: 'selected', fallbackPath: null, selectedCount: 2 });
+    expect(unit.selection).toEqual({ provider: 'claude:opus', reason: 'selected', fallbackPath: null, selectedCount: 2 });
     expect(unit.request.config.args).toEqual(['-e', RECORD_ARGS]);
     expect(unit.request.command).toEqual({ args: ['-e', RECORD_ARGS, 'tests/app.test.js', 'tests/util.test.js'] });
     expect(unit.result.evidence[0].summary).toContain('tests/app.test.js tests/util.test.js exited 0');
-    expect(artifact.selection).toMatchObject({ model: 'haiku', effort: 'xhigh', mode: 'selected', reason: 'selected',
+    expect(artifact.selection).toMatchObject({ model: 'opus', effort: 'medium', mode: 'selected', reason: 'selected',
       tests: ['tests/app.test.js', 'tests/util.test.js'], surfaces: ['app'], requiredSurfaces: ['app'], guidanceSupplied: false, rejection: null });
     expect(artifact.selection.prompt.consumer).toBe('gate:selection');
     expect(artifact.selection.prompt.fragments.map(({ id }) => id)).toEqual(['plugin.gate.selection']);
@@ -248,7 +248,7 @@ describe('change-tier selection (#551 AC9, AC10, FR16-FR18)', () => {
     expect(ranWith(root)).toEqual([]);
     expect(claudeCalls).toHaveLength(0);
     expect(artifact.results[0]).toMatchObject({ effectiveStatus: 'passed', tier: 'change' });
-    expect(artifact.results[0].selection).toEqual({ provider: 'claude:haiku', reason: 'fallback_path', fallbackPath: 'config/app.json', selectedCount: null });
+    expect(artifact.results[0].selection).toEqual({ provider: 'claude:opus', reason: 'fallback_path', fallbackPath: 'config/app.json', selectedCount: null });
     expect(Object.hasOwn(artifact.results[0].request, 'command')).toBe(false);
   });
 
@@ -263,7 +263,7 @@ describe('change-tier selection (#551 AC9, AC10, FR16-FR18)', () => {
     expect(artifact.ceiling).toBeNull();
     expect(ranWith(root)).toEqual([]);
     expect(artifact.results[0]).toMatchObject({ effectiveStatus: 'passed', tier: 'change' });
-    expect(artifact.results[0].selection).toEqual({ provider: 'claude:haiku', reason, fallbackPath: null, selectedCount: null });
+    expect(artifact.results[0].selection).toEqual({ provider: 'claude:opus', reason, fallbackPath: null, selectedCount: null });
   });
 
   it('@SCN001 gives the selected tests only to the opted-in validation, whose own fallback paths alone force a full run (#584 AC1)', async () => {

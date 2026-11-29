@@ -71,6 +71,13 @@ describe('@SCN001 Claude selects tests and surfaces (#584 AC1)', () => {
     expect(calls).toHaveLength(1);
     const { input, program, args, cwd, timeout } = calls[0];
     expect(input).toContain('# Test and Surface Selection');
+    // #652: the bundled prompt asks for the fewest tests and keeps the deterministic checks as the safety net.
+    expect(input).toContain('Select the fewest tests and surfaces that properly test the change.');
+    expect(input).toContain('Select a test or a surface only when the change can affect what it proves.');
+    expect(input).toContain('Doubt about a large or broad diff is not a reason to widen the selection or to answer `all`');
+    expect(input).toContain('The checks above are what make a minimal selection safe');
+    expect(input).toContain('Answer `all` only for a change that demonstrably reaches everything');
+    expect(input).not.toMatch(/too-narrow|slightly wide|cannot scope the change safely/);
     expect(input).toContain('Project rule: tests live under tests/.');
     expect(input).toContain('Base ref: main');
     expect(input).toContain('- src/app.js');
@@ -79,11 +86,11 @@ describe('@SCN001 Claude selects tests and surfaces (#584 AC1)', () => {
     expect(input).toContain('- cli: bin/**');
     expect(input).not.toContain('Supervisor guidance:');
     expect(program).toBe('claude');
-    expect(args).toEqual(['-p', '--model', 'haiku', '--effort', 'xhigh', '--output-format', 'json', '--json-schema', JSON.stringify(ANSWER_SCHEMA),
+    expect(args).toEqual(['-p', '--model', 'opus', '--effort', 'medium', '--output-format', 'json', '--json-schema', JSON.stringify(ANSWER_SCHEMA),
       '--tools', '', '--no-session-persistence']);
     expect({ cwd, timeout }).toEqual({ cwd: root, timeout: 300_000 });
     expect(selection).toMatchObject({ mode: 'selected', reason: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'], requiredSurfaces: ['app'],
-      model: 'haiku', effort: 'xhigh', guidanceSupplied: false, reused: false });
+      model: 'opus', effort: 'medium', guidanceSupplied: false, reused: false });
     expect(selection.prompt.consumer).toBe('gate:selection');
     expect(selection.prompt.fragments.map(({ id }) => id)).toEqual(['plugin.gate.selection', 'project.selection']);
     expect(selection.prompt.fragments.every(({ hash }) => /^sha256:[0-9a-f]{64}$/.test(hash))).toBe(true);
@@ -140,7 +147,7 @@ process.stdout.write(JSON.stringify({ type: 'result', structured_output: { mode:
     expect(child.stderr).toBe('');
     const selection = JSON.parse(child.stdout);
     expect(selection).toMatchObject({ mode: 'selected', reason: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] });
-    expect(JSON.parse(fs.readFileSync(path.join(bin, 'argv.json'), 'utf8')).slice(0, 4)).toEqual(['-p', '--model', 'haiku', '--effort']);
+    expect(JSON.parse(fs.readFileSync(path.join(bin, 'argv.json'), 'utf8')).slice(0, 4)).toEqual(['-p', '--model', 'opus', '--effort']);
   });
 
   it('reads an answer printed as JSON text in the result', async () => {
@@ -172,8 +179,8 @@ describe('@SCN002 selection model and effort (#584 AC2)', () => {
     await resolve(root, runtime, run, { models: { selection: { model: 'opus', effort: 'default' } } });
     expect(calls[1].args.slice(0, 4)).toEqual(['-p', '--model', 'opus', '--output-format']);
     fs.rmSync(selectionPath(root, 42));
-    expect(await resolve(root, runtime, run, { models: {} })).toMatchObject({ model: 'haiku', effort: 'xhigh' });
-    expect(calls[2].args.slice(0, 5)).toEqual(['-p', '--model', 'haiku', '--effort', 'xhigh']);
+    expect(await resolve(root, runtime, run, { models: {} })).toMatchObject({ model: 'opus', effort: 'medium' });
+    expect(calls[2].args.slice(0, 5)).toEqual(['-p', '--model', 'opus', '--effort', 'medium']);
   });
 });
 

@@ -12,6 +12,17 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.28.1] - 2026-11-29
+
+### Changed
+
+- The pre-merge gate's test and surface selection call runs on `opus` at `medium` when `steering/sdlc-models.json` has no `selection` entry (it was `haiku` at `xhigh`); an explicit `selection` entry is used as before (#652)
+- The bundled `gate:selection` prompt asks for the fewest tests and surfaces that properly test the change: a test or surface is selected only when the change can affect what it proves, doubt about a large diff is no reason to widen the selection, and `all` is for a change that demonstrably reaches everything. The coverage, surface and accounting checks are unchanged (#652)
+
+### Fixed
+
+- Cancelling a running `builtin.command` validation or the coverage command (SIGINT or SIGTERM to `sdlc-verify-steering.mjs`) sends SIGTERM to its process group and waits up to 5 seconds before SIGKILL, so a child shell's `EXIT` trap can release its locks; the group was killed at once before (#652)
+
 ## [4.28.0] - 2026-11-29
 
 ### Added

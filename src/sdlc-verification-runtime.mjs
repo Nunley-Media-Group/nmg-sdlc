@@ -9,7 +9,7 @@ import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, 
 import { StageModelsError } from "./stage-models.mjs";
 import { loadStageModels } from "./stage-models-file.mjs";
 import { COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
-import { terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from "./process-supervision.mjs";
+import { CANCEL_GRACE_MS, terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from "./process-supervision.mjs";
 
 const SAFE_ENV = ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
 const RESULT_STATUSES = new Set(["passed", "failed", "incomplete", "skipped", "not_applicable"]);
@@ -151,8 +151,9 @@ function commandProvider(request) {
       const failures = failureLines();
       return failures.length ? `${summary}; failures: ${failures.slice(0, 10).join(" | ")}` : summary;
     };
+    // A cancelled command gets SIGTERM and a bounded grace before the kill, so a shell's EXIT trap releases its locks.
     const stop = async (leaderLost = false) => {
-      const cleanup = await (leaderLost ? terminateOwnedProcessGroupAfterLeaderLoss : terminateOwnedProcessGroup)(child);
+      const cleanup = await (leaderLost ? terminateOwnedProcessGroupAfterLeaderLoss(child) : terminateOwnedProcessGroup(child, { graceMs: CANCEL_GRACE_MS }));
       if (!cleanup.ok) {
         child.stdout?.destroy();
         child.stderr?.destroy();
@@ -475,7 +476,9 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
     const stop = async (reason) => {
       if (stopped || settled) return;
       stopped = reason;
-      const cleanup = (leaderExited ? terminateOwnedProcessGroupAfterLeaderLoss : terminateOwnedProcessGroup)(child);
+      // Cancellation gives the group SIGTERM and a bounded grace first; a timeout or an oversized report kills at once.
+      const cleanup = leaderExited ? terminateOwnedProcessGroupAfterLeaderLoss(child)
+        : terminateOwnedProcessGroup(child, { graceMs: reason === "cancelled" ? CANCEL_GRACE_MS : 0 });
       child.stdout?.destroy();
       child.stderr?.destroy();
       child.unref?.();
