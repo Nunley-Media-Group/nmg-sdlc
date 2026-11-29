@@ -108,6 +108,24 @@ Complete this boundary before writing a passed handoff:
 4. Read the exact existing stage subject with `git log -1 --first-parent --no-merges --format=%s HEAD`, so a tip that merges the default branch yields the issue's implementation subject rather than the merge subject. It must equal the subject machine-checked in step 1 whenever this invocation created the commit. For clean existing publication and every first-push outcome, run `node <plugin-root>/scripts/sdlc-safe-recoveries.mjs reconcile --issue N --step implement --spec specs/N-SLUG --subject "<exact stage subject>" [--controller-run-id R]`. Use an argument-array process invocation; never interpolate the subject into shell source. Require `NMG_SDLC_PUBLICATION` with `passed:true`. The helper derives the observed commit path set, rejects denied paths or a mismatch, records that observed set as publication evidence, acknowledges only exact upstream HEAD with the expected stage subject, or consumes one `stage_publication` record before pushing a known clean-ahead commit without a duplicate commit or push.
 5. Any unresolved staging, commit, branch, upstream, owner, or publication-proof failure writes the implement handoff with `status:"failed"`, `intervention:true`, `reasonCode:"implementation_failed"`, `next:null`, then stops. Never start verify from unpublished or uncommitted implementation.
 
+## Validate Before Handoff
+
+The pre-merge validations are the project's definition of "works". Run them here, while you still hold the context of the change, instead of leaving the first run to the merge queue: a failure found there costs a new implement stage, a new review and a new gate. Do this after the implementation is committed and pushed, so the validations see a clean tree.
+
+1. **Run what you changed.** Before any validation, build the change and exercise the changed behaviour once the way a user or caller reaches it (start the service, call the endpoint, run the command, open the screen). A change that was never executed is not ready to hand off.
+2. **Integrate the default branch.** Fetch it and merge `origin/<default>` into the issue branch, then push. Resolve a conflict as a repair. This is what the merge queue would do later; doing it now means the results below are for what will merge.
+3. **Run the registered runner** from the checkout, with the controller run id from the worker header:
+
+   ```bash
+   node "<plugin-root>/scripts/sdlc-verify-steering.mjs" --project . --issue N --spec specs/N-SLUG --base <default> [--controller-run-id R]
+   ```
+
+   It takes its own heavy-job slots, so do not wrap it in the heavy pool. It is exempt from the 30-minute rule in the worker header. Write no verification report and run no finalizer: those belong to verify.
+4. **Read `.nmg-sdlc/verification/N.json` when it exits non-zero.** A validation that failed because of the change is a defect: follow Repair and Reverify, commit and push the repair through the boundary above, and run the runner again. It carries forward every passed result that does not depend on what the repair touched (recorded as `carried`), so a rerun repeats only what the repair could have changed. Never pass `--fresh true` to force a rerun, and never delete the record.
+5. **Hand off when the runner passes.** Also hand off, saying so in the handoff summary, when what remains is not a defect of the change: a rejected selection (`selection.rejection`, which verify escalates and which is never fixed by editing source or steering), or a result left `incomplete` by the environment (a provider crash, a device or service that is down) after one retry. When the same validation still fails after three repairs based on different causes, write the failed handoff under Failure Modes with the evidence instead of trying a fourth.
+
+The merge-queue gate still runs through the same runner at the head delivery merges. When only the version step, documentation or paths a validation does not depend on changed since your run, it carries your results instead of running them again; anything else runs again there.
+
 ## Write Handoff
 
 Write `.nmg-sdlc/handoffs/N-implement.json` :

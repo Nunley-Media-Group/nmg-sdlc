@@ -1,0 +1,56 @@
+# Issue: #650
+Feature: Make delivery fast: validate in implement, carry passed results forward, and show where the time went
+
+  @SCN001
+  Scenario: A whole passed gate is carried over changes no validation depends on
+    Given a passed pre-merge record at a clean head
+    And a later clean head whose only changes are documentation and the project version step
+    When the pre-merge runner runs at the later head
+    Then every applicable result is carried with the head and time of the run that produced it
+    And no provider runs, no selection call is made and no coverage run is made
+
+  @SCN002
+  Scenario: A validation is carried when its declared paths did not change
+    Given a passed pre-merge record and a later head that changed one validation's paths
+    When the pre-merge runner runs at the later head
+    Then the validations whose declared paths and surface sources did not change are carried
+    And the validation whose paths changed, and those that declare no dependency, run
+
+  @SCN003
+  Scenario: A result is never carried when it may no longer hold
+    Given a prior record
+    When a fallback path changed, the tree is dirty, a fresh run is asked for, the earlier head is not an ancestor, or the earlier gate did not pass
+    Then nothing is carried
+    And an opted-in validation is carried only when the earlier run ran every test now selected inside its paths
+
+  @SCN004
+  Scenario: A carried record satisfies the registered-result checks
+    Given a record with carried results at the current head
+    When the readiness check and the registered-result check inspect it
+    Then neither reports a gap
+
+  @SCN005
+  Scenario: Records carry durations
+    Given a pre-merge run
+    When it writes its record
+    Then each result that ran has a duration and the record has its start time and duration
+
+  @SCN006
+  Scenario: Implement validates before it hands off
+    Given the implement workflow and the worker header
+    When the implementation is committed and pushed
+    Then the worker is told to exercise the change, integrate the default branch, run the registered runner and repair what fails before the handoff
+    And the runner is exempt from the 30-minute rule
+
+  @SCN007
+  Scenario: A review with only minor findings is not repeated
+    Given a review that returned only minor findings that name their files
+    When a repair lands inside those files
+    Then no second review is needed
+    And a major or blocking finding, a failing row, a finding without files or a repair outside those files is reviewed again
+
+  @SCN008
+  Scenario: An issue prints where its time went
+    Given the stage runs of an issue
+    When the issue ends
+    Then one line names the total and each stage run of at least a second
