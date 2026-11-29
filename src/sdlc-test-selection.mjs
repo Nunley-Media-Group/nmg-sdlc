@@ -171,6 +171,23 @@ export function versionOnlyChanges(projectRoot, baseRef, candidates) {
 }
 
 /**
+ * The `candidates` whose whole change between the commits `from` and `to` is the project version step, by the rule of
+ * `versionOnlyChanges`: `VERSION` went from one semantic version to another and every changed line of the file replaces
+ * exactly the old version with the new one.
+ */
+export function versionOnlyBetween(projectRoot, from, to, candidates) {
+  if (!candidates.length) return [];
+  const root = resolve(projectRoot);
+  const before = gitQuiet(root, ["show", `${from}:${VERSION_FILE}`])?.trim();
+  const after = gitQuiet(root, ["show", `${to}:${VERSION_FILE}`])?.trim();
+  if (!before || !after || before === after || !VERSION_RE.test(before) || !VERSION_RE.test(after)) return [];
+  return candidates.filter((path) => {
+    const diff = gitQuiet(root, ["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0", from, to, "--", `:(literal,top)${path}`]);
+    return diff !== null && versionOnlyDiff(diff, before, after);
+  });
+}
+
+/**
  * The manifest-level fallback globs plus the validation-level ones of each validation opted into the selection: a
  * validation that does not opt in runs its full command anyway, so its fallback globs never force everything else.
  */

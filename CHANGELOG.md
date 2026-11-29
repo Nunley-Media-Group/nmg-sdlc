@@ -12,6 +12,18 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.28.0] - 2026-11-29
+
+### Added
+
+- The pre-merge validation runner carries a passed result to a later head when it was recorded at a clean ancestor for the same spec, steering and validation configuration and nothing the validation depends on changed in between. Documentation (`docPaths`), the verification report, `.nmg-sdlc/` files and the project version step never count as changes; a validation depends on its `changed_paths` condition and its surfaces' `sources`; a changed fallback path stops every carry. Carried results record `carried: { fromHeadSha, generatedAt }`, and a whole carried gate makes no selection call and no coverage run (#650)
+- The implement stage integrates the default branch and runs the pre-merge validations before it hands off, repairing failures in context, so the merge-queue gate normally carries those results instead of being the first run (#650)
+- Verification records carry `startedAt` and `durationMs`, and `durationMs` for each validation that ran. `/sdlc-execute` prints the time of each stage run when an issue ends (#650)
+
+### Changed
+
+- `/sdlc-execute` does not repeat a review that returned only `minor` findings once the repair lands inside the files those findings name; the pre-merge validations still run on the repair (#650)
+
 ## [4.27.0] - 2026-11-29
 
 ### Added

@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { canonicalJson, loadSteeringRuntime, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
 import { acquireHeavySlot } from "./heavy-pool.mjs";
 import { globRegex, matches } from "./sdlc-glob.mjs";
-import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, unaccountedPaths, fallbackPathsOf, versionOnlyChanges } from "./sdlc-test-selection.mjs";
+import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, unaccountedPaths, fallbackPathsOf, versionOnlyBetween, versionOnlyChanges } from "./sdlc-test-selection.mjs";
 import { StageModelsError } from "./stage-models.mjs";
 import { loadStageModels } from "./stage-models-file.mjs";
 import { COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
@@ -334,6 +334,31 @@ function priorPassedResults(root, key) {
   } catch {}
   return passed;
 }
+/**
+ * What a pre-merge run may carry forward from the last record of `key`: that record was written at a clean ancestor of
+ * the clean current head, for the same spec and steering. `paths` are the paths that differ between the two heads and
+ * could matter to a validation: documentation (`docPaths`), the verification report, `.nmg-sdlc/` files and files
+ * whose whole change is the project version step are left out. Null when nothing can be carried.
+ */
+function carryContext(root, key, runtime, specDir) {
+  try {
+    const artifact = JSON.parse(readFileSync(join(root, ".nmg-sdlc", "verification", `${key}.json`), "utf8"));
+    if (artifact?.schemaVersion !== 1 || artifact.runtimeError || !Array.isArray(artifact.results)) return null;
+    if (artifact.tier !== undefined && artifact.tier !== "pre-merge") return null;
+    const fromHeadSha = artifact.identity?.headSha;
+    const head = git(root, ["rev-parse", "HEAD"]).stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(fromHeadSha ?? "") || fromHeadSha === head) return null;
+    if (artifact.identity.steeringHash !== runtime.steeringHash || artifact.identity.specHash !== specHash(specDir)) return null;
+    if (dirtyIdentity(root).treeState !== "clean") return null;
+    if (git(root, ["merge-base", "--is-ancestor", fromHeadSha, "HEAD"], true).status !== 0) return null;
+    const changed = git(root, ["diff", "--name-only", "--no-renames", "-z", fromHeadSha, "HEAD"]).stdout.split("\0")
+      .filter(Boolean).map((path) => path.split("\\").join("/"));
+    const report = `${relative(root, resolve(specDir)).split("\\").join("/")}/verification-report.md`;
+    const candidates = changed.filter((path) => !path.startsWith(".nmg-sdlc/") && path !== report && !matches(path, runtime.selection?.docPaths ?? []));
+    const versionOnly = versionOnlyBetween(root, fromHeadSha, head, candidates);
+    return { fromHeadSha, artifact, changedSince: changed.sort(), paths: candidates.filter((path) => !versionOnly.includes(path)).sort() };
+  } catch { return null; }
+}
 function setupIdentity(root, specDir, runtime) {
   let headSha = null;
   let currentSpecHash = null;
@@ -558,6 +583,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     runtime = await loadSteeringRuntime(root);
     // Read before this run overwrites the artifact. Only a pre-merge gate reuses: a full run is a deliberate rerun.
     const prior = reuse && tier === "change" && !whole && !selectOnly ? priorPassedResults(root, key) : new Map();
+    // A passed result recorded at an ancestor head is carried forward when nothing it depends on changed since.
+    const carry = prior.size ? carryContext(root, key, runtime, specDir) : null;
+    const startedAt = Date.now();
     const paths = whole ? [] : changedPaths(root, baseRef);
     // A fallback path whose only change is the project version step is no change for the selection: it forces no
     // full run, and needs no test, surface or coverage. Conditions and the recorded changed paths still see it.
@@ -569,6 +597,56 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     const resultById = new Map();
     const base = (validation) => ({ id: validation.id, provider: validation.provider, required: validation.required,
       tier: validation.tier ?? null, selection: null });
+    const verificationOf = () => (verificationRunId && !whole ? { runId: verificationRunId, issue: Number(issue),
+      specPath: relative(root, resolve(specDir)).split("\\").join("/") } : null);
+    const boundSources = (validation) => runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).flatMap((surface) => surface.sources ?? []);
+    // Whether a change to `path` could change the validation's result, by what the project declares for it: its
+    // `changed_paths` condition and the sources of its surfaces. A validation that declares neither depends on every path.
+    const dependsOn = (validation, path) => {
+      const conditioned = validation.when.kind === "changed_paths";
+      const sources = boundSources(validation);
+      if (!conditioned && !sources.length) return true;
+      return (conditioned && matches(path, validation.when.include) && !(validation.when.exclude && matches(path, validation.when.exclude)))
+        || matches(path, sources);
+    };
+    // A passed result of this validation, with this configuration, that ran on the clean tree of the carried head.
+    const carriable = (validation) => {
+      const earlier = carry ? prior.get(validation.id) : null;
+      if (!earlier || !(validation.provider === "builtin.command" || !String(validation.provider).startsWith("builtin."))) return null;
+      const recorded = earlier.entry.result.identity;
+      if (recorded?.headSha !== carry.fromHeadSha || recorded.treeState !== "clean"
+        || recorded.validationConfigHash !== hash(canonicalJson(validation))) return null;
+      return carry.paths.some((path) => dependsOn(validation, path) || matches(path, fallbackPathsOf(runtime))) ? null : earlier;
+    };
+    const carried = (validation, earlier, recorded = {}) => {
+      const requestIdentity = identity(root, specDir, runtime, validation);
+      const from = earlier.entry.carried?.fromHeadSha ?? carry.fromHeadSha;
+      return { ...base(validation), applicable: true, effectiveStatus: "passed", ...recorded,
+        reused: { generatedAt: earlier.generatedAt }, carried: { fromHeadSha: from, generatedAt: earlier.generatedAt },
+        request: { ...earlier.entry.request, identity: requestIdentity, verification: verificationOf() },
+        result: { ...earlier.entry.result, identity: requestIdentity } };
+    };
+    // Nothing a validation could depend on changed since a whole passed gate: every applicable result is carried,
+    // and the selection that gate checked stands, so no selection call and no coverage run is made.
+    if (carry && !carry.paths.length && carry.artifact.ceiling === null && carry.artifact.coverage?.complete === true
+      && !carry.artifact.selection?.rejection) {
+      const entries = runtime.validations.map((validation) => {
+        if (!applies(validation)) return { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null };
+        const earlier = carriable(validation);
+        return earlier ? carried(validation, earlier, earlier.entry.selection ? { selection: earlier.entry.selection } : {}) : null;
+      });
+      const coverage = validationResultCoverage(runtime.validations, entries.filter(Boolean));
+      if (entries.every(Boolean) && coverage.complete && verificationCeiling(entries, coverage) === null) {
+        const artifact = { schemaVersion: 1, issue: Number(issue), generatedAt: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(),
+          durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef, ...(runtime.tiered ? { tier: recordedTier } : {}),
+          ceiling: null, changedPaths: paths, coverage,
+          carried: { fromHeadSha: carry.fromHeadSha, generatedAt: carry.artifact.generatedAt ?? null, changedSince: carry.changedSince },
+          ...(carry.artifact.selection ? { selection: { ...carry.artifact.selection, ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
+          results: entries };
+        writeVerificationArtifact(root, key, artifact);
+        return artifact;
+      }
+    }
     // Change selection: one Claude call before any validation runs, so a concurrent batch never waits on it.
     let selection = null;
     let rejection = null;
@@ -605,12 +683,19 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       ...(optedIn(validation) && selection.mode === "selected" && selection.tests.length ? { command: { args: validation.config.args.concat(selection.tests.map((test) => rebaseTestId(test, validation.config.cwd))) } } : {}),
       ...(selection ? { changedPaths: [...paths], selection: { mode: selection.mode, reason: docsOnly ? "selection_empty" : selection.reason, surfaces: [...selectedSurfaces] } } : {}),
       identity: identity(root, specDir, runtime, validation),
-      verification: verificationRunId && !whole ? {
-        runId: verificationRunId,
-        issue: Number(issue),
-        specPath: relative(root, resolve(specDir)).split("\\").join("/"),
-      } : null,
+      verification: verificationOf(),
     }, signal, spawnCommand);
+    // The tests the earlier gate ran for an opted-in validation: null for every test, otherwise the selected ones.
+    const earlierTests = (earlier) => (carry.artifact.selection?.mode === "all" ? null
+      : earlier.entry.selection?.reason === "selected" ? carry.artifact.selection?.tests ?? [] : []);
+    // An opted-in validation is carried only when the earlier gate ran every test this run would give it.
+    const selectionCarries = (validation, earlier) => {
+      if (!optedIn(validation)) return true;
+      const ran = earlierTests(earlier);
+      if (ran === null) return true;
+      if (selection.mode !== "selected") return false;
+      return selection.tests.filter((test) => dependsOn(validation, String(test).split("::")[0])).every((test) => ran.includes(test));
+    };
     // Runs one applicable validation: its selection, its heavy-job slot, then the provider.
     const execute = async (validation, deferred = false) => {
       const request = requestFor(validation);
@@ -635,6 +720,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       let result;
       let pool = null;
       let held = null;
+      const began = Date.now();
       try {
         if (reason === "selection_empty") {
           result = resultEnvelope("passed", "the selection selected no tests for this change", request.identity,
@@ -643,6 +729,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           // A result that passed for this exact request is not run again: a rerun at an unchanged head repeats only
           // what did not pass. The selected tests always run, because this run's coverage checks read them, and a
           // built-in artifact or external-evidence check reads files outside the identity.
+          const ahead = carriable(validation);
+          if (ahead && selectionCarries(validation, ahead)) return carried(validation, ahead, recorded);
           const earlier = prior.get(validation.id);
           if (earlier && (validation.provider === "builtin.command" || !String(validation.provider).startsWith("builtin."))
             && !(optedIn(validation) && selection.mode === "selected")
@@ -663,7 +751,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       } finally {
         held?.release();
       }
-      return { ...base(validation), applicable: true, effectiveStatus: result.status, ...recorded, ...(pool ? { heavy: pool } : {}), request, result };
+      return { ...base(validation), applicable: true, effectiveStatus: result.status, ...recorded, ...(pool ? { heavy: pool } : {}), durationMs: Date.now() - began, request, result };
     };
     // Phase 1: run required local builtin.command validations, and those opted into the selection, first.
     // Whether every required local result passed: the required commands, and then the selection checks of them.
@@ -758,7 +846,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       .map((entry) => (entry.request && Object.hasOwn(entry.request, "changedPaths") ? { ...entry, request: withoutChangedPaths(entry.request) } : entry));
     const coverage = validationResultCoverage(runtime.validations, results);
     if (rejection) selectionCeiling = worseCeiling(selectionCeiling, "Fail");
-    const artifact = { schemaVersion: 1, issue: whole ? null : Number(issue), generatedAt: new Date().toISOString(), identity: setupIdentity(root, specDir, runtime), baseRef: whole ? null : baseRef, ...(runtime.tiered || whole ? { tier: recordedTier } : {}), ceiling: worseCeiling(verificationCeiling(results, coverage), selectionCeiling), changedPaths: paths, coverage,
+    const artifact = { schemaVersion: 1, issue: whole ? null : Number(issue), generatedAt: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(), durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef: whole ? null : baseRef, ...(runtime.tiered || whole ? { tier: recordedTier } : {}), ceiling: worseCeiling(verificationCeiling(results, coverage), selectionCeiling), changedPaths: paths, coverage,
       ...(selection ? { selection: { prompt: selection.prompt, model: selection.model, effort: selection.effort, mode: selection.mode,
         reason: docsOnly ? "selection_empty" : selection.reason, fallbackPath: selection.fallbackPath, tests: selection.tests, surfaces: selectedSurfaces,
         requiredSurfaces: selection.requiredSurfaces, guidanceSupplied: selection.guidanceSupplied, reused: selection.reused, detail: selection.detail, rejection,

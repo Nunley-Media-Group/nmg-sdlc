@@ -10,6 +10,7 @@ import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { MAX_UNTRACKED_FILE_BYTES, writeGuidance } from '../../src/sdlc-test-selection.mjs';
 import { main as verifySteering } from '../sdlc-verify-steering.mjs';
+import { matchesRegisteredResults } from '../sdlc-finalize-verification.mjs';
 import { inspectVerificationArtifactRepair } from '../verification-readiness.mjs';
 
 // The readiness check the controller and recovery read the artifact with.
@@ -896,7 +897,7 @@ describe('a gate rerun reuses what already passed (#643)', () => {
   }, TIMEOUT);
 
   it.each([
-    ['the head moved', (root) => change(root, 'docs/notes.md', 'note\n'), {}],
+    ['the head moved to a change of a fallback path', (root) => change(root, 'package.json', '{"a":1}\n'), {}],
     ['the working tree changed', (root) => fs.writeFileSync(path.join(root, 'site/index.html'), '<p>two</p>\n'), {}],
     ['the spec changed', (root) => fs.writeFileSync(path.join(root, 'specs/42-test/design.md'), 'changed\n'), {}],
     ['reuse is turned off', () => {}, { reuse: false }],
@@ -1129,5 +1130,148 @@ describe('@SCN002 the gate reads the selection model from steering/sdlc-models.j
     const artifact = await runSteeringValidations({ projectRoot: root, issue: 42, specDir: path.join(root, 'specs/42-test'), baseRef: 'main', runSelection, acquireSlot });
     expect(calls[0].args.slice(0, 5)).toEqual(['-p', '--model', 'sonnet', '--effort', 'high']);
     expect(artifact.selection).toMatchObject({ model: 'sonnet', effort: 'high' });
+  }, TIMEOUT);
+});
+
+describe('a passed result is carried to a later head when nothing it depends on changed (#650)', () => {
+  const ranIds = () => providerRequests.map((request) => request.validationId);
+  const head = (root) => git(root, 'rev-parse', 'HEAD');
+  const scoped = (id, include) => ({ id, provider: 'project.site', required: true, when: { kind: 'changed_paths', include }, config: {} });
+  const versioned = { VERSION: '1.0.0\n', 'package.json': '{ "version": "1.0.0" }\n', 'tests/more.test.js': '// more\n' };
+  const selection = { docPaths: ['docs/**'], fallbackPaths: ['package.json', 'build.json'] };
+  const registered = (root, artifact) => matchesRegisteredResults(root, artifact, { issue: 42, specPath: 'specs/42-test', gateHead: head(root),
+    reportPath: 'specs/42-test/verification-report.md', run: () => ({ status: 0, stdout: 'main\n', stderr: '' }) });
+  const fallbackChange = (root) => {
+    change(root, 'build.json', '{}\n');
+    change(root, 'site/index.html', '<p>one</p>\n');
+    answer = { mode: 'selected', tests: [], surfaces: [] };
+  };
+  const versionStep = (root) => {
+    fs.writeFileSync(path.join(root, 'VERSION'), '1.1.0\n');
+    fs.writeFileSync(path.join(root, 'package.json'), '{ "version": "1.1.0" }\n');
+    change(root, 'docs/CHANGELOG.md', '## 1.1.0\n');
+  };
+
+  it('@SCN001 @SCN004 @SCN005 carries the whole gate over the version step and documentation, running nothing and asking nothing', async () => {
+    const root = await project({ selection, baseline: versioned });
+    fallbackChange(root);
+    const first = await verify(root);
+    expect(first.ceiling).toBeNull();
+    expect(typeof first.durationMs).toBe('number');
+    expect(first.results.every((entry) => typeof entry.durationMs === 'number')).toBe(true);
+    const asked = calls.length;
+    fs.rmSync(path.join(root, 'ran.json'));
+    providerRequests.length = 0;
+    versionStep(root);
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(ranWith(root)).toBeNull();
+    expect(ranIds()).toEqual([]);
+    expect(calls).toHaveLength(asked);
+    expect(second.identity.headSha).toBe(head(root));
+    expect(second.carried).toMatchObject({ fromHeadSha: first.identity.headSha, generatedAt: first.generatedAt,
+      changedSince: ['VERSION', 'docs/CHANGELOG.md', 'package.json'] });
+    for (const entry of second.results) {
+      expect(entry).toMatchObject({ effectiveStatus: 'passed', carried: { fromHeadSha: first.identity.headSha, generatedAt: first.generatedAt },
+        reused: { generatedAt: first.generatedAt } });
+      expect(entry.request.identity.headSha).toBe(head(root));
+      expect(entry.request.verification.runId).toBe('run-2');
+      expect(entry.result.identity).toEqual(entry.request.identity);
+    }
+    expect(second.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', versionOnlyPaths: ['package.json'] });
+    // The controller's and delivery's checks accept the carried record at the new head.
+    expect(readiness(second).gaps).toEqual([]);
+    expect(registered(root, second)).toBe(true);
+    // A second carry keeps the head and time of the run that produced the results.
+    change(root, 'docs/notes.md', 'note\n');
+    const third = await verify(root, { verificationRunId: 'run-3' });
+    expect(ranIds()).toEqual([]);
+    expect(byId(third).lint.carried).toEqual({ fromHeadSha: first.identity.headSha, generatedAt: first.generatedAt });
+  }, TIMEOUT);
+
+  it('@SCN002 @SCN004 carries a validation whose declared paths did not change and runs the others', async () => {
+    const root = await project({ selection, validations: [scoped('web.tests', ['web/**']), scoped('api.tests', ['api/**'])] });
+    change(root, 'web/a.js', 'a\n');
+    change(root, 'api/a.js', 'a\n');
+    fallbackChange(root);
+    const first = await verify(root);
+    expect(first.ceiling).toBeNull();
+    fs.rmSync(path.join(root, 'ran.json'));
+    providerRequests.length = 0;
+    change(root, 'api/b.js', 'b\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    // web.tests (web/**) and site.smoke (the site surface) are carried; api.tests and the validations that declare
+    // no dependency run again.
+    expect(ranIds()).toEqual(['api.tests', 'lint']);
+    expect(ranWith(root)).toEqual([]);
+    expect(second.carried).toBeUndefined();
+    const results = byId(second);
+    expect(results['web.tests'].carried).toEqual({ fromHeadSha: first.identity.headSha, generatedAt: first.generatedAt });
+    expect(results['site.smoke'].carried).toEqual({ fromHeadSha: first.identity.headSha, generatedAt: first.generatedAt });
+    expect(results['api.tests'].carried).toBeUndefined();
+    expect(results.lint.carried).toBeUndefined();
+    expect(readiness(second).gaps).toEqual([]);
+    expect(registered(root, second)).toBe(true);
+  }, TIMEOUT);
+
+  it.each([
+    ['a fallback path changed', (root) => change(root, 'build.json', '{"a":1}\n'), {}],
+    ['the tree is dirty', (root) => { change(root, 'docs/notes.md', 'note\n'); fs.writeFileSync(path.join(root, 'docs/notes.md'), 'edited\n'); }, {}],
+    ['a fresh run is asked for', (root) => change(root, 'docs/notes.md', 'note\n'), { reuse: false }],
+    ['the earlier head is not an ancestor', (root) => { git(root, 'commit', '--amend', '-m', 'rewritten'); }, {}],
+  ])('@SCN003 carries nothing when %s', async (_name, edit, extra) => {
+    const root = await project({ selection, validations: [scoped('web.tests', ['web/**'])] });
+    change(root, 'web/a.js', 'a\n');
+    fallbackChange(root);
+    expect((await verify(root)).ceiling).toBeNull();
+    providerRequests.length = 0;
+    edit(root);
+    const second = await verify(root, extra);
+    expect(ranIds()).toEqual(['web.tests', 'site.smoke', 'lint']);
+    expect(second.results.every((entry) => entry.carried === undefined)).toBe(true);
+  }, TIMEOUT);
+
+  it('@SCN003 carries nothing from a gate that did not pass', async () => {
+    const root = await project({ selection });
+    fallbackChange(root);
+    fs.writeFileSync(path.join(root, 'fail-tests'), '');
+    expect((await verify(root)).ceiling).not.toBeNull();
+    fs.rmSync(path.join(root, 'fail-tests'));
+    fs.rmSync(path.join(root, 'ran.json'));
+    change(root, 'docs/notes.md', 'note\n');
+    const second = await verify(root);
+    expect(ranWith(root)).toEqual([]);
+    expect(second.carried).toBeUndefined();
+    expect(second.ceiling).toBeNull();
+  }, TIMEOUT);
+
+  it('@SCN003 carries an opted-in validation only when the earlier gate ran every test now selected inside its paths', async () => {
+    const RECORD_SCOPED = "const fs=require('node:fs');fs.mkdirSync('.nmg-sdlc',{recursive:true});fs.writeFileSync('.nmg-sdlc/scoped.json', JSON.stringify(process.argv.slice(1)))";
+    const optedScoped = { id: 'scoped.tests', provider: 'builtin.command', required: true, selection: true, tier: 'change',
+      when: { kind: 'changed_paths', include: ['src/**', 'tests/**'] }, config: { program: process.execPath, args: ['-e', RECORD_SCOPED], cwd: '.', env: [] } };
+    const ranScoped = (root) => fs.existsSync(path.join(root, '.nmg-sdlc/scoped.json'));
+    const root = await project({ selection, validations: [optedScoped], baseline: { 'tests/more.test.js': '// more\n' } });
+    change(root, 'src/app.js', 'const a = 1;\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, testReport(['src/app.js:1'], { executableLines: ['src/app.js:1'] }));
+    const first = await verify(root);
+    expect(first.ceiling).toBeNull();
+    expect(ranScoped(root)).toBe(true);
+    fs.rmSync(path.join(root, '.nmg-sdlc/scoped.json'));
+    // A change outside its paths, with the same tests selected: carried.
+    change(root, 'other/x.js', 'x\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app', 'other'] };
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(ranScoped(root)).toBe(false);
+    expect(byId(second)['scoped.tests']).toMatchObject({ carried: { fromHeadSha: first.identity.headSha }, selection: { reason: 'selected' } });
+    expect(byId(second)['unit.tests'].carried).toBeUndefined();
+    // A test the earlier gate did not run is now selected inside its paths: it runs.
+    change(root, 'other/y.js', 'y\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js', 'tests/more.test.js'], surfaces: ['app', 'other'] };
+    const third = await verify(root, { verificationRunId: 'run-3' });
+    expect(ranScoped(root)).toBe(true);
+    expect(byId(third)['scoped.tests'].carried).toBeUndefined();
   }, TIMEOUT);
 });

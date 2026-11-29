@@ -26,7 +26,7 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { readReview, repairPathsSince } from './sdlc-review.mjs';
+import { readReview, repairPathsSince, repairScope, reviewFindings } from './sdlc-review.mjs';
 import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, recordInFlight } from './sdlc-shared-state.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
@@ -434,10 +434,22 @@ function cleanupInsideWorktree(cwd, run, issue, current) {
   return [...(remoteWarning ? [`#${issue}: remote branch cleanup skipped: ${remoteWarning}`] : []),
     `#${issue}: worktree cleanup skipped: run_inside_worktree (${cwd})`];
 }
+/** Whether a review that handed back only `minor` findings needs no second review: every finding names its files, no
+ * row failed, and the repair that landed since stays inside those files. The pre-merge validations still run on it. */
+export function minorFindingsRepaired(cwd, run, record, head) {
+  if (!SHA.test(record.headSha ?? '') || record.headSha === head) return false;
+  let findings;
+  try { findings = reviewFindings(record); } catch { return false; }
+  if (!findings.length || findings.some((finding) => !['minor', 'info'].includes(finding.severity) || !finding.files?.length)) return false;
+  if (!succeeded(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return false;
+  const repair = repairPathsSince(cwd, run, record.headSha);
+  return Array.isArray(repair) && repairScope(record, repair).scoped;
+}
 /** Whether a passed review still covers `head`: it was finalized at this head, or only merges of the default branch
  * and controller commits (version preparation, the verification report) have landed since. */
 function reviewCurrent(cwd, run, issue, head) {
   const record = readReview(cwd, issue);
+  if (record?.status === 'findings') return minorFindingsRepaired(cwd, run, record, head);
   if (record?.status !== 'passed' || !SHA.test(record.headSha ?? '')) return false;
   if (record.headSha === head) return true;
   if (!succeeded(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return false;
@@ -879,6 +891,13 @@ function readGateIntent(cwd, issue) {
       && Number.isSafeInteger(record.dispatchedAt) ? record : null;
   } catch { return null; }
 }
+/** One line naming how long each dispatched stage of an issue took, or null when none took a second. */
+export function stageTimingLine(issue, stageTimes) {
+  const span = (ms) => { const seconds = Math.round(ms / 1000); return seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`; };
+  const timed = stageTimes.filter(({ ms }) => ms >= 1000);
+  if (!timed.length) return null;
+  return `#${issue}: time ${span(timed.reduce((sum, { ms }) => sum + ms, 0))} in ${timed.length} stage ${timed.length === 1 ? 'run' : 'runs'} — ${timed.map(({ label, ms }) => `${label} ${span(ms)}`).join(', ')}`;
+}
 function clearGateIntent(cwd, issue) { rmSync(gateIntentPath(cwd, issue), { force: true }); }
 function readGateArtifact(cwd, issue) {
   try {
@@ -1185,6 +1204,14 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         }
       };
       const implementedHeads = new Set();
+      let minorReported = false;
+      // Where the issue's time went: one entry per dispatched stage, closed when the next one starts or the issue ends.
+      const stageTimes = [];
+      let openStage = null;
+      const closeStage = () => {
+        if (openStage) stageTimes.push({ label: openStage.label, ms: Math.max(0, now() - openStage.at) });
+        openStage = null;
+      };
       try {
       for (;;) {
         if (!workdir || !existsSync(workdir)) workdir = issueWorkdir(cwd, run, issue);
@@ -1305,6 +1332,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           const base = evidence.project?.defaultBranch;
           const noOpenPr = evidence.pullRequest?.state !== 'OPEN';
           if (step === 'verify') phase = reviewCurrent(at, run, issue, current.head) ? 'gate' : 'review';
+          if (phase === 'gate' && !minorReported && readReview(at, issue)?.status === 'findings') {
+            minorReported = true;
+            output.push(`#${issue}: minor review findings repaired inside their files; review not repeated`);
+          }
           if (step === 'implement') {
             // A branch that goes back to implement leaves the merge queue and gives up the version it prepared, so
             // the next queue entry proceeds and no two branches claim one version.
@@ -1359,14 +1390,16 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         // again to the head this verify runs at, and the rerun gate's selection still receives it.
         if (step === 'verify' && selectionGuidance !== null) bindGuidance(at, current.head);
         inFlight(phase ? `${step}:${phase}` : step, branchIssue ? current.branch : '');
+        closeStage();
+        openStage = { label: phase ? `${step}:${phase}` : step, at: now() };
         const path = join(at, HANDOFF_DIR, `${issue}-${step}.json`);
         const prior = handoffSnapshot(at, path);
         rmSync(`${path}.waiting`, { force: true });
         const name = `s${issue}-${step}-${invocationId.slice(0, 8)}`;
         const instructions = [
           `Invocation ${invocationId}; branch ${current.branch}; observed HEAD ${current.head}; checkout ${at}.`,
-          ...(phase === 'review' ? ['Verify phase: review. Complete the review checklist against the Approved spec and finalize it with sdlc-review.mjs. Run no steering validation in this phase: the pre-merge validations run once, later, at the head of the merge queue. Report every finding of every severity in the one handoff.'] : []),
-          ...(phase === 'gate' ? ['Verify phase: gate. The review already passed for this source. This branch is at the head of the merge queue with the default branch integrated and its version prepared: run the pre-merge validations once through the steering verification runner, write the report and finalize with --queue-gate. Do not repeat the review.'] : []),
+          ...(phase === 'review' ? ['Verify phase: review. Complete the review checklist against the Approved spec and finalize it with sdlc-review.mjs. Run no steering validation in this phase: implement already ran the pre-merge validations, and the gate at the head of the merge queue runs or carries them for what will merge. Report every finding of every severity in the one handoff.'] : []),
+          ...(phase === 'gate' ? ['Verify phase: gate. The review of this source is closed. This branch is at the head of the merge queue with the default branch integrated and its version prepared: run the pre-merge validations once through the steering verification runner, write the report and finalize with --queue-gate. The runner carries each result implement already produced when nothing it depends on changed since (recorded as carried); report those as carried, and never pass --fresh true to run them again. Do not repeat the review.'] : []),
           'Use the live branch, Approved spec, registered gate and remote. Ignore old run.json, safe-recoveries.json and handoffs.',
           ...(step === 'implement' ? ['Map every Approved AC to satisfied or remaining work before editing; preserve partial work and do not repeat published work.'] : []),
           ...(failure ? [
@@ -1438,6 +1471,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           needsImplement = after.head === current.head && step === 'implement';
           continue;
         }
+        closeStage();
         let after = checkout(at, run);
         // A review that the finalizer closed: a passed one sends the branch to the merge queue for its gate.
         const reviewed = step === 'verify' && handoff.phase === 'review';
@@ -1550,6 +1584,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       } finally {
         // A run that stops, for any reason, never keeps a place in the merge queue.
         if (queued) leaveQueue();
+        closeStage();
+        const timing = stageTimingLine(issue, stageTimes);
+        if (timing) output.push(timing);
       }
     }
     return settleWorkers(warned({ status: 0, stdout: `${output.join('\n')}${output.length ? '\n' : ''}`, stderr: '' }));

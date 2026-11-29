@@ -324,7 +324,7 @@ describe('projects without tiers (#551 AC13, FR21)', () => {
     expect(providerRequest(root)).toBeNull();
     for (const result of artifact.results.slice(0, 2)) {
       expect(result).toMatchObject({ applicable: true, effectiveStatus: 'passed', tier: null, selection: null });
-      expect(Object.keys(result).sort()).toEqual(['applicable', 'effectiveStatus', 'id', 'provider', 'request', 'required', 'result', 'selection', 'tier']);
+      expect(Object.keys(result).sort()).toEqual(['applicable', 'durationMs', 'effectiveStatus', 'id', 'provider', 'request', 'required', 'result', 'selection', 'tier']);
       expect(Object.hasOwn(result.request, 'command')).toBe(false);
     }
     expect(artifact.results[2]).toEqual({ id: 'docs', provider: 'builtin.command', required: true, tier: null, selection: null,
