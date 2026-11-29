@@ -219,15 +219,37 @@ async function render($: Engine, args: string[]): Promise<Rendered> {
   }
 }
 
+// A session has a UI for interactive commands when a surface is attached, or when the host offers AskUserQuestion,
+// which only a session that can answer questions lists (`claude -p` lists neither). The roster is read first, so a
+// session with a surface makes no tool-list call.
+async function hasUi($: Engine): Promise<boolean> {
+  if ((await $.session.surfaces()).length > 0) return true
+  try {
+    return (await $.tool.list()).some(({ name }) => name === 'AskUserQuestion')
+  } catch {
+    return false
+  }
+}
+
 // Enter native plan mode with `text` as its first turn: a bare `/plan` enables
 // plan mode (and only shows the plan when plan mode is already on), then the
-// text is submitted as the person's own prompt.
+// text is submitted as the person's own prompt. A session with no `/plan`
+// command (an SDK-hosted one) enters plan mode through the EnterPlanMode tool.
 async function submitInPlanMode($: Engine, text: string): Promise<boolean> {
   try {
     await $.command.run({ command: 'plan', args: '' })
   } catch (error) {
     $.ui.log(`NMG SDLC: /plan failed: ${errorText(error)}`, { to: 'debug' })
-    return false
+    try {
+      const entered = await $.tool.call({ tool: 'EnterPlanMode' })
+      if (entered.deny !== undefined) {
+        $.ui.log(`NMG SDLC: EnterPlanMode denied: ${entered.deny}`, { to: 'debug' })
+        return false
+      }
+    } catch (error) {
+      $.ui.log(`NMG SDLC: EnterPlanMode failed: ${errorText(error)}`, { to: 'debug' })
+      return false
+    }
   }
   await $.prompt.submit({ text, asUser: true })
   return true
@@ -308,8 +330,8 @@ function recordBackgrounded(toolUseId: string, text: unknown): void {
 async function submitContinuation($: Engine): Promise<void> {
   try {
     const box = await $.prompt.read()
-    // Plan mode needs a surface; the roster decides, as it does for interactive commands.
-    if ((await $.session.surfaces()).length === 0 || box.text !== '') {
+    // Plan mode needs a UI; hasUi decides, as it does for interactive commands.
+    if (!(await hasUi($)) || box.text !== '') {
       $.ui.toast(pendingContinuationNotice(writeSpec.published))
       return
     }
@@ -756,8 +778,8 @@ async function runInteractive($: Engine, name: string, args: string): Promise<Co
   // mode and AskUserQuestion, whatever `isInteractive` reported (the engine clears it for every SDK-hosted session).
   const noSurface = (await $.session.surfaces()).length === 0
   const headless = !interactive || noSurface
-  // Interactive commands need plan mode and AskUserQuestion, which only a session with no surface lacks.
-  if (noSurface && name !== 'sdlc-execute') {
+  // An empty roster is still a UI when the host offers AskUserQuestion (an SDK-hosted session that can ask questions).
+  if (noSurface && name !== 'sdlc-execute' && !(await hasUi($))) {
     return { text: interactiveHeadlessMessage(name).trimEnd(), exitCode: 2 }
   }
   if (name === 'sdlc-execute') {
