@@ -49,3 +49,7 @@ node "<plugin-root>/scripts/verification-scope.mjs" apply --root . --approve ver
 Inside a full upgrade apply, pass the same file to `scripts/sdlc-upgrade.mjs apply` with `--scope-proposal .nmg-sdlc/plans/verification-scope.json`.
 
 Apply fails with `verification_scope_plan_stale`, before any write, when the manifest, the coverage config or the tracked files changed after detection; detect again and re-plan. It validates the result with the steering runtime and restores the original files on failure. A target that is a symlink, or under a symlinked directory, fails `verification_scope_target_invalid` before any write. A proposal that leaves any finding (such as an unaccounted path or a missing coverage config) fails with `verification_scope_proposal_incomplete`, naming `remainingFindings` and `unaccountedPaths`, and restores the original files: re-plan with those paths accounted for. A repeat `detect` after a successful apply therefore returns no item.
+
+## Project selection conventions
+
+When the project registers a snippet routed to `gate:selection`, write it so the selection stays minimal: name, for each kind of change, the smallest representative set of tests and what each one proves, especially for slow suites (end-to-end, device, deployed stack). Never offer `all` as the answer to doubt; the coverage, surface and accounting checks reject a selection that is too narrow.

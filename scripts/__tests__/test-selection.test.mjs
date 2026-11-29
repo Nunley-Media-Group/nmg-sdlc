@@ -73,7 +73,10 @@ describe('@SCN001 Claude selects tests and surfaces (#584 AC1)', () => {
     expect(input).toContain('# Test and Surface Selection');
     // #652: the bundled prompt asks for the fewest tests and keeps the deterministic checks as the safety net.
     expect(input).toContain('Select the fewest tests and surfaces that properly test the change.');
-    expect(input).toContain('Select a test or a surface only when the change can affect what it proves.');
+    expect(input).toContain('Select a test or a surface only when the change can affect what it proves:');
+    expect(input).toContain('A test belongs in the selection when it asserts on behavior the change can alter.');
+    expect(input).toContain('select one representative for each distinct assertion, not all of them');
+    expect(input).toContain('for each slow test you select, you must be able to name the changed behavior it is the proof of');
     expect(input).toContain('Doubt about a large or broad diff is not a reason to widen the selection or to answer `all`');
     expect(input).toContain('The checks above are what make a minimal selection safe');
     expect(input).toContain('Answer `all` only for a change that demonstrably reaches everything');

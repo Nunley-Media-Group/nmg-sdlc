@@ -304,7 +304,7 @@ A project scopes each pre-merge gate to its change with two top-level manifest k
 }
 ```
 
-Before any validation runs, the gate makes one headless Claude call. The prompt is the bundled `gate:selection` prompt plus any project snippet routed to `gate:selection`, followed by the base ref, the changed paths, the diff and the surfaces. The model is the optional `selection: { model, effort }` entry in `steering/sdlc-models.json`, by default `opus` at `medium`. Claude answers `{ mode, tests, surfaces }`:
+Before any validation runs, the gate makes one headless Claude call. The prompt is the bundled `gate:selection` prompt plus any project snippet routed to `gate:selection`, followed by the base ref, the changed paths, the diff and the surfaces. A project's own selection conventions should name, for each kind of change, the smallest representative set of tests and what each one proves, and should never offer `all` as the answer to doubt: the bundled prompt selects a test only when it asserts on behavior the change can alter, and one representative for each distinct assertion. The model is the optional `selection: { model, effort }` entry in `steering/sdlc-models.json`, by default `opus` at `medium`. Claude answers `{ mode, tests, surfaces }`:
 
 - Validations with `selection: true` run only the selected tests. A validation named in a surface's `validations` runs only when one of its surfaces is selected, and otherwise passes as `surface_not_selected`.
 - Project providers receive `changedPaths` and `selection: { mode, reason, surfaces }`.
