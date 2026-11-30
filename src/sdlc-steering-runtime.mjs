@@ -10,7 +10,9 @@ export const OPTIONAL_TOP_KEYS = Object.freeze(["worktree", "changelog", "fullGr
 const SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coveragePaths"]);
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9.-]*$/;
 export const SELECTION_TAKES_A_PROMPT = "selection takes a prompt: declare the top-level selection object and set selection: true on change-tier builtin.command validations";
-const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "fallbackPaths"];
+const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "fallbackPaths", "preparedBy"];
+/** The only `preparedBy` value: the validation needs preparation only the verify worker performs, so implement leaves it. */
+export const PREPARED_BY_VERIFY = "verify";
 export const VALIDATION_TIERS = Object.freeze(["change", "full"]);
 const SHELL_PROGRAMS = ["sh", "bash", "zsh", "cmd", "powershell"];
 const ROLES = ["product", "tech", "structure", "verification"];
@@ -275,6 +277,7 @@ export async function loadSteeringRuntime(projectRoot, { manifestPath = "steerin
     if (Object.hasOwn(record, "tier") && !VALIDATION_TIERS.includes(record.tier)) fail("steering_validation_invalid", "tier");
     if (Object.hasOwn(record, "heavy") && typeof record.heavy !== "boolean") fail("steering_validation_invalid", "heavy");
     if (Object.hasOwn(record, "concurrent") && typeof record.concurrent !== "boolean") fail("steering_validation_invalid", "concurrent");
+    if (Object.hasOwn(record, "preparedBy") && record.preparedBy !== PREPARED_BY_VERIFY) fail("steering_validation_invalid", "preparedBy");
     validateSelection(record, optional.selection);
     const { timeoutMs: _legacyTimeoutMs, ...validation } = record;
     validations.push(Object.freeze(validation));

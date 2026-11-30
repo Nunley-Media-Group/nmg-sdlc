@@ -306,6 +306,22 @@ console.log(JSON.stringify(value));
     expect(deliveryCalls(f, 'merge')).toHaveLength(0);
   });
 
+  test('@SCN004 a head whose required validation is left for verify is not green and is never merged', () => {
+    const f = fixture();
+    // The implement run recorded the smoke validation left for verify: no result at this head, and no ceiling
+    // (verify has not run it), so the refusal rests on the left-for-verify result alone.
+    const artifactPath = path.join(f.root, '.nmg-sdlc/verification/42.json');
+    const artifact = JSON.parse(fs.readFileSync(artifactPath, 'utf8'));
+    const smoke = artifact.results.find((item) => item.id === 'repository.nmg-sdlc-smoke');
+    Object.assign(smoke, { effectiveStatus: 'left_for_verify', preparedBy: 'verify', result: null });
+    artifact.leftForVerify = [smoke.id];
+    fs.writeFileSync(artifactPath, `${JSON.stringify(artifact)}\n`);
+    const result = runDeliver({ cwd: f.root, issue: 42, run: f.run });
+    expect(result).toMatchObject({ status: 1, handoff: { reasonCode: 'verification_recheck_invalid' } });
+    expect(deliveryCalls(f, 'create')).toHaveLength(0);
+    expect(deliveryCalls(f, 'merge')).toHaveLength(0);
+  });
+
   test('PR-only pending creates a draft and observes live checks without ready or merge', () => {
     const f = fixture({ pending: true });
     const result = runDeliver({ cwd: f.root, issue: 42, action: 'prepare-pr-evidence', run: f.run });

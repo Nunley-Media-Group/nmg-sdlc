@@ -789,7 +789,9 @@ function registeredGateStatus(cwd, run, issue, head, snapshot, { allowPending = 
     const result = inspectVerificationArtifactRepair(artifact, {
       expectedIssueNumber: issue, expectedHeadSha: gateHead,
     });
+    // A required result that is not passing (a left-for-verify one included) is never green, whatever the ceiling says.
     if (artifact.ceiling !== null || artifact.coverage?.complete !== true || result.gaps.length
+      || artifact.results.some((item) => item.required && item.applicable && item.effectiveStatus !== 'passed')
       || !matchesRegisteredResults(cwd, artifact, {
         issue, specPath: snapshot.spec.path, gateHead, reportPath, run,
       })) return null;
@@ -838,9 +840,11 @@ function prepareVersion(cwd, run, issue, invocationId) {
 
 // The gate's failing results: their ids, the test failure lines extracted from their command output (first ten
 // named), and the full-output log files that hold them.
-// Required results, and opted-in commands whose selected tests ran, that did not pass.
+// Required results, and opted-in commands whose selected tests ran, that did not pass. A result an implement run left
+// for verify is not a failure: verify runs it at the merging head.
 function gateFailing(artifact) {
   return (artifact.results ?? []).filter((item) => item.applicable && item.effectiveStatus !== 'passed'
+    && item.effectiveStatus !== 'left_for_verify'
     && (item.required || (item.provider === 'builtin.command'
       && SELECTION_CHECKED_REASONS.has(item.selection?.reason))));
 }

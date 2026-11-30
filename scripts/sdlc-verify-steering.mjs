@@ -25,6 +25,8 @@ function parse(argv) {
   if (options.mode !== undefined && (options.mode !== "select" || options.tier === "full")) throw new Error("invalid_arguments");
   // `--fresh true` runs every applicable validation again, reusing no result that passed for this exact tree.
   if (options.fresh !== undefined && !["true", "false"].includes(options.fresh)) throw new Error("invalid_arguments");
+  // `--stage implement` is the implement worker's run: a `preparedBy: "verify"` validation is left for verify, not run.
+  if (options.stage !== undefined && options.stage !== "implement") throw new Error("invalid_arguments");
   return options;
 }
 
@@ -62,6 +64,7 @@ export async function main(argv = process.argv.slice(2), { signal, runSelection,
       models,
       selectOnly: options.mode === "select",
       reuse: options.fresh !== "true",
+      stage: options.stage,
       // The explanation goes to stderr, so stdout stays the JSON object a consumer parses.
       onExplain: (text) => process.stderr.write(`${text}\n`),
     });
@@ -72,6 +75,7 @@ export async function main(argv = process.argv.slice(2), { signal, runSelection,
     const warnings = artifact.warnings ?? [];
     for (const warning of warnings) process.stderr.write(`warning: ${warning.reasonCode}: ${warning.summary}\n`);
     process.stdout.write(`${JSON.stringify({ ok: artifact.ceiling === null, ceiling: artifact.ceiling, issue: artifact.issue, coverage: artifact.coverage ?? null,
+      ...(artifact.leftForVerify ? { leftForVerify: artifact.leftForVerify } : {}),
       ...(warnings.length ? { warnings } : {}) }, null, 2)}\n`);
     if (artifact.ceiling) process.exitCode = 1;
   } finally {

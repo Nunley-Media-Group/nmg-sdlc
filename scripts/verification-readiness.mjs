@@ -300,6 +300,8 @@ export function inspectVerificationArtifactRepair(artifact, {
   }
   const ids = [];
   const required = [];
+  // Required applicable results an implement run left for verify: they cap nothing and are not failures.
+  const leftForVerify = [];
   // Opted-in commands whose selected tests ran (and the coverage check that followed): a failure there caps the
   // ceiling and is a local failure to repair even when the validation is not required.
   const checked = [];
@@ -309,12 +311,15 @@ export function inspectVerificationArtifactRepair(artifact, {
       || typeof result.provider !== 'string' || !result.provider
       || typeof result.required !== 'boolean'
       || typeof result.applicable !== 'boolean'
-      || !['passed', 'failed', 'incomplete', 'skipped'].includes(result.effectiveStatus)) {
+      || !['passed', 'failed', 'incomplete', 'skipped', 'left_for_verify'].includes(result.effectiveStatus)) {
       gaps.push('verification artifact contains an invalid result');
       continue;
     }
     ids.push(result.id);
-    if (result.required && result.applicable) required.push(result);
+    if (result.required && result.applicable) {
+      if (result.effectiveStatus === 'left_for_verify') leftForVerify.push(result.id);
+      else required.push(result);
+    }
     if (result.applicable && result.provider === 'builtin.command'
       && SELECTION_CHECKED_REASONS.has(result.selection?.reason)) checked.push(result);
   }
@@ -354,6 +359,7 @@ export function inspectVerificationArtifactRepair(artifact, {
     failedLocal,
     failedExternal,
     incomplete,
+    ...(leftForVerify.length ? { leftForVerify } : {}),
   };
 }
 

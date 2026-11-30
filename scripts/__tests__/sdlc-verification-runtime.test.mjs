@@ -650,3 +650,66 @@ describe('gate evidence for large command output (#546)', () => {
     expect(fs.readFileSync(path.join(root, evidence.artifact), 'utf8')).toBe('== stdout ==\nall green\n\n== stderr ==\n');
   });
 });
+
+describe('implement leaves verify-prepared validations for verify (#673)', () => {
+  // A command that appends to a marker outside the project each time it runs, so a test can tell whether it ran.
+  const markerDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-prepared-marker-'));
+  function markedCommand(id, marker, { exitCode = 0, preparedBy = 'verify', when = { kind: 'always' } } = {}) {
+    const code = `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'ran\\n'); process.exit(${exitCode});`;
+    return { ...command(id, code, true, when), ...(preparedBy ? { preparedBy } : {}) };
+  }
+  // A change that selects the validation: `evidence.json` differs from the committed fixture.
+  const selectedByChange = { kind: 'changed_paths', include: ['evidence.json'] };
+  const specDirOf = (root) => path.join(root, 'specs', '42-test');
+
+  it('@SCN001 implement does not run a verify-prepared validation, records it left for verify, and exits 0', async () => {
+    const marker = path.join(markerDir(), 'ran.txt');
+    const root = await fixture([markedCommand('prepared.check', marker, { when: selectedByChange })]);
+    fs.writeFileSync(path.join(root, 'evidence.json'), '{"ok":false}\n');
+    const artifact = await runSteeringValidations({ projectRoot: root, issue: 42, specDir: specDirOf(root), baseRef: 'HEAD', stage: 'implement' });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(artifact).toMatchObject({
+      ceiling: null,
+      leftForVerify: ['prepared.check'],
+      results: [{ id: 'prepared.check', applicable: true, effectiveStatus: 'left_for_verify', preparedBy: 'verify', result: null }],
+    });
+    const cli = spawnSync(process.execPath, [
+      VERIFY_SCRIPT, '--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'HEAD', '--stage', 'implement',
+    ], { cwd: root, encoding: 'utf8', shell: false });
+    expect(cli.status).toBe(0);
+    expect(JSON.parse(cli.stdout)).toMatchObject({ ok: true, ceiling: null, leftForVerify: ['prepared.check'] });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it.each([
+    ['passed', null, 0],
+    ['failed', 'Fail', 1],
+  ])('@SCN003 verify runs a left-for-verify validation at the merging head; a %s result gives ceiling %s', async (status, ceiling, exitCode) => {
+    const marker = path.join(markerDir(), 'ran.txt');
+    const root = await fixture([markedCommand('prepared.check', marker, { exitCode, when: selectedByChange })]);
+    fs.writeFileSync(path.join(root, 'evidence.json'), '{"ok":false}\n');
+    const implement = await runSteeringValidations({ projectRoot: root, issue: 42, specDir: specDirOf(root), baseRef: 'HEAD', stage: 'implement' });
+    expect(implement.leftForVerify).toEqual(['prepared.check']);
+    expect(fs.existsSync(marker)).toBe(false);
+    const verify = await runSteeringValidations({ projectRoot: root, issue: 42, specDir: specDirOf(root), baseRef: 'HEAD' });
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(verify).toMatchObject({
+      ceiling,
+      results: [{ id: 'prepared.check', effectiveStatus: status, result: { status } }],
+    });
+    expect(Object.hasOwn(verify, 'leftForVerify')).toBe(false);
+  });
+
+  it('@SCN006 implement runs every applicable validation when no validation declares preparedBy', async () => {
+    const marker = path.join(markerDir(), 'ran.txt');
+    const root = await fixture([markedCommand('plain.check', marker, { preparedBy: null })]);
+    const implement = await runSteeringValidations({ projectRoot: root, issue: 42, specDir: specDirOf(root), baseRef: 'HEAD', stage: 'implement' });
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(implement.results.some((entry) => entry.effectiveStatus === 'left_for_verify')).toBe(false);
+    expect(Object.hasOwn(implement, 'leftForVerify')).toBe(false);
+    const plain = await runSteeringValidations({ projectRoot: root, issue: 42, specDir: specDirOf(root), baseRef: 'HEAD' });
+    expect(implement.ceiling).toBe(plain.ceiling);
+    expect(implement.ceiling).toBe(null);
+    expect(implement.results).toEqual([expect.objectContaining({ id: 'plain.check', effectiveStatus: 'passed' })]);
+  });
+});
