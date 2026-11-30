@@ -7,10 +7,10 @@ description: "Verify approved specs at the exact source head: review first again
 
 Verification has two phases, always in this order:
 
-1. **Review** — read the change against the Approved spec and complete the review checklist. No steering validation runs in this phase. Every finding goes back to implement in one handoff whenever one of them is `blocking`, `major` or `minor`. Under `/sdlc-execute`, a review that returned only `minor` findings, each naming its files, is not repeated once the repair lands inside those files: the branch goes to the gate.
+1. **Review** — read the change against the Approved spec and the recorded validation evidence, and complete the review checklist. The review starts no test suite, build, project script or steering validation. Every finding goes back to implement in one handoff whenever one of them is `blocking`, `major` or `minor`. Under `/sdlc-execute`, a review that returned only `minor` findings, each naming its files, is not repeated once the repair lands inside those files: the branch goes to the gate.
 2. **Gate** — run the pre-merge steering validations once, write the report and finalize. Implement has usually run them already; the runner carries each of those results that still holds for this head and runs the rest.
 
-A review that hands back ends verification before any validation starts. Defects that reading the code and a small probe can find must be found here, not one per gate cycle.
+A review that hands back ends verification before any validation starts. Defects that reading the code and the recorded evidence can find must be found here, not one per gate cycle.
 
 Under `/sdlc-execute` the worker header names the phase (`Verify phase: review` or `Verify phase: gate`); do only that phase. The gate phase is dispatched when the branch is at the head of the repository's merge queue, with the default branch already integrated and the version already prepared, so the validations run once against what will merge. Standalone `/sdlc-verify-code #N` runs the review and, when it passes, continues into the gate.
 
@@ -73,12 +73,19 @@ The review is three lenses over the same change. Run them in parallel as subagen
 | `failure-paths` | For every error and state path the design names, and every consumer: what happens on failure, on empty or malformed input, on a retry, on a crash between two steps, on concurrent use? Apply the security, performance and error-handling checklists. |
 | `test-quality` | Does each criterion's test exercise the path the criterion is about, or a mock of it? Would the tests fail if the behaviour were wrong? Apply the testability and SOLID checklists. |
 
-Use `Grep` and `Read` for evidence, and small probes (a focused test, a one-off script, a single command) where reading is not enough. Do not run the repository suite or any steering validation in this phase.
+### Read; do not run
 
-A command that steering marks as heavy, or any probe that is heavy on the machine, takes a slot from the host-wide pool:
+The review judges the code and the spec against evidence that already exists. Implement ran the validations before it handed off, and the gate carries or reruns them, so a run started here repeats that work, can take many minutes, and can leave a build lock or a device behind for the next stage.
+
+- Do not start a project test suite or a single test, a build, a device, emulator or simulator run, a project test or build script, or any steering validation. Calling it a probe does not change that.
+- Use read-only inspection: `Grep`, `Read`, `git diff`, `git log`, `git show`, and the review scripts named in this phase.
+- Read the recorded validation evidence instead of producing it: `.nmg-sdlc/verification/N.json` (each result's status, head, `carried`, `reused` and `durationMs`), the log paths it names, and the implement handoff.
+- When that evidence is missing, was recorded for a different head, or does not prove a criterion, record a finding that names the gap and the validation that should have produced it. Implement or the gate then produces the evidence; the review does not.
+
+The one run this phase allows is the plugin exercise below, which takes a slot from the host-wide pool:
 
 ```bash
-node "<plugin-root>/scripts/sdlc-heavy-pool.mjs" run --label "probe #N" -- <program> [args...]
+node "<plugin-root>/scripts/sdlc-heavy-pool.mjs" run --label "exercise #N" -- <program> [args...]
 ```
 
 For plugin changes (detect via git diff on workflows/ and agents/) follow exercise-testing.md: from a disposable project run `node "<plugin-root>/scripts/exercise-claude.mjs" --cwd <project> -- /sdlc-NAME [args]`, which loads this checkout through `claude -p --plugin-dir <plugin-root>`. Preserve the prior dry-run contract and use state-based termination without a wall-clock deadline.
@@ -87,7 +94,7 @@ For plugin changes (detect via git diff on workflows/ and agents/) follow exerci
 
 Edit `.nmg-sdlc/verification/N-review.json`:
 
-- Every row gets a `verdict` (`pass`, `fail`, `partial`, `not_applicable`) and `evidence` naming what was read or run (file and line, command and result).
+- Every row gets a `verdict` (`pass`, `fail`, `partial`, `not_applicable`) and `evidence` naming what was read (file and line, or the recorded validation result and its head).
 - Every acceptance row also gets `exercised`: `real_entry_point` when its test drives the real entry point, `mocked` when its tests mock the path the criterion is about, `not_exercisable` when the project cannot exercise it. Exercise each criterion through the real entry point where the project allows it.
 - Every lens gets `status: "complete"` and a one-line `summary`.
 - Every defect is one entry in `findings`: `{ "id", "lens", "severity", "rows", "files", "summary" }`. `severity` is `blocking`, `major`, `minor` or `info`; `rows` names the checklist rows it breaks; `files` names every file a repair would touch. Record all of them — do not stop at the first, and do not hold minor ones back for a later pass.

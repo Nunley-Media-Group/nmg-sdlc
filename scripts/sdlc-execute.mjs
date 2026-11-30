@@ -54,6 +54,8 @@ export const DEFAULT_CHECK_IN_MS = 300_000;
 export const LONG_RUNNING_MS = 3_600_000;
 /** The longest wait between `interval` check-ins on a worker waiting behind an unchanged waiting marker. */
 export const WAITING_CHECK_IN_CAP_MS = 1_800_000;
+/** The longest expected duration a waiting marker may declare (`expected-minutes: N`); a larger value declares none. */
+export const WAIT_EXPECTED_MAX_MINUTES = 1440;
 const CHECK_IN_SLICE_MS = 30_000;
 const REPORT_HISTORY = 8;
 // A settled stage subagent whose turn ended cleanly; failed and killed subagents end the stage as process_lost.
@@ -552,7 +554,7 @@ function waitingMarker(path) {
   try { const stat = lstatSync(path); return stat.isFile() && stat.size > 0; } catch { return false; }
 }
 function reminderPrompt(handoffPath) {
-  return `nmg-sdlc controller: your turn ended without a handoff at ${handoffPath}. If a background command for this step is still running, write ${handoffPath}.waiting naming it and end your turn; you are resumed when it finishes. Otherwise finish the step now and write and validate the handoff.`;
+  return `nmg-sdlc controller: your turn ended without a handoff at ${handoffPath}. If a background command for this step is still running and you have confirmed it is making progress, write ${handoffPath}.waiting naming it on the first line, with a line \`expected-minutes: N\` for how much longer it should take, and end your turn; you are resumed when it finishes. Otherwise finish the step now and write and validate the handoff.`;
 }
 /** The activity time a later start is measured from: the record's last activity, or 0 before any. */
 function activityMark(record) {
@@ -723,13 +725,24 @@ function verificationSummary(cwd, issue, evidence) {
     return { report: path, readiness: { status, reasonCode, gaps }, issues: issueSections(content) };
   } catch { return { report: path, readiness: null, issues: [] }; }
 }
+/** The waiting marker: the awaited command (its first line), its age, and the expected duration its
+ * `expected-minutes: N` line declares, or null when it declares none. */
 function waitingInfo(path, now) {
   try {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.size === 0) return null;
-    const command = readFileSync(path, 'utf8').trim().split(/\r?\n/)[0].slice(0, 500);
-    return { command, ageSeconds: Math.max(0, Math.round((now - stat.mtimeMs) / 1000)), modified: stat.mtimeMs };
+    const text = readFileSync(path, 'utf8').slice(0, 4000).trim();
+    const command = text.split(/\r?\n/)[0].slice(0, 500);
+    const minutes = Number(/^expected-minutes:[ \t]*(\d{1,4})[ \t]*$/im.exec(text)?.[1] ?? 0);
+    return { command, ageSeconds: Math.max(0, Math.round((now - stat.mtimeMs) / 1000)), modified: stat.mtimeMs,
+      expectedSeconds: minutes >= 1 && minutes <= WAIT_EXPECTED_MAX_MINUTES ? minutes * 60 : null };
   } catch { return null; }
+}
+/** The prompt sent to a worker whose declared wait has outlasted its expected duration. */
+function waitOverduePrompt({ handoffPath, marker }) {
+  const expected = marker.expectedSeconds === null ? 'it declares no expected duration'
+    : `it declared ${Math.round(marker.expectedSeconds / 60)} minutes`;
+  return `nmg-sdlc controller: the wait declared in ${handoffPath}.waiting ("${marker.command}") is ${Math.round(marker.ageSeconds / 60)} minutes old and ${expected}. A process that is alive is not evidence of progress. Diagnose now instead of waiting: check whether the command's output or log is still growing, whether per-case results are still appearing, and whether it is queued behind a lock and which live process, if any, holds that lock. If it is progressing, write the marker again with the command and a line \`expected-minutes: N\` for the time it still needs, and end your turn. If it is not, stop it, clear what blocks it when that is safe (for example a lock no live process holds), rerun it, and state what you found in the handoff.`;
 }
 function guidancePrompt({ issue, step, text, handoffPath, boundary }) {
   return `nmg-sdlc supervisor guidance for #${issue} ${step}:\n${text}\n${boundary
@@ -985,7 +998,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
     } catch { /* reported without spec-scoped paths */ }
     const dispatchedAt = now();
     const monitor = { lastCheckIn: dispatchedAt, activityAt: null, changedAt: dispatchedAt, activityReported: false, markerReported: null,
-      longRunningAt: dispatchedAt + longRunningMs, waitingMarker: null, waitingContinues: 0 };
+      longRunningAt: dispatchedAt + longRunningMs, waitingMarker: null, waitingContinues: 0, overdueReported: null };
     const base = () => ({ issue, stage: step, worker: name, agentId, ...addedWork(cwd, run, before, specPath),
       failureHistory: reportHistory(history), ...(overlaps.length ? { overlaps } : {}) });
     const guide = (decision, boundary) => host.append({ agentId,
@@ -1008,12 +1021,23 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       if ((marker?.modified ?? null) !== monitor.waitingMarker) {
         Object.assign(monitor, { waitingMarker: marker?.modified ?? null, waitingContinues: 0 });
       }
-      const due = marker
+      // A declared wait is bounded by its expected duration, or by the check-in interval when it declares none. The
+      // doubling applies only inside that bound; a marker older than it is reported once as `wait_overdue`.
+      const expectedMs = marker ? (marker.expectedSeconds === null ? interval : marker.expectedSeconds * 1000) : 0;
+      const withinWait = Boolean(marker) && at - marker.modified < expectedMs;
+      const waitOverdue = Boolean(marker) && !withinWait && monitor.overdueReported !== marker.modified;
+      const due = withinWait
         ? Math.min(interval * 2 ** monitor.waitingContinues, Math.max(interval, waitingCheckInCapMs)) : interval;
       const longRunning = at >= monitor.longRunningAt;
-      const reason = longRunning ? 'long_running' : at - monitor.lastCheckIn >= due ? 'interval'
+      const reason = longRunning ? 'long_running' : waitOverdue ? 'wait_overdue' : at - monitor.lastCheckIn >= due ? 'interval'
         : activityStalled ? 'activity_unchanged' : markerStale ? 'waiting_marker_stale' : null;
       if (!reason) return;
+      // The worker is told to measure progress before the supervising session is asked about the wait.
+      let workerPrompted = null;
+      if (reason === 'wait_overdue') {
+        monitor.overdueReported = marker.modified;
+        workerPrompted = Boolean(host.append({ agentId, text: waitOverduePrompt({ handoffPath, marker }) }));
+      }
       if (longRunning) monitor.longRunningAt += longRunningMs * (Math.floor((at - monitor.longRunningAt) / longRunningMs) + 1);
       if (activityStalled) monitor.activityReported = true;
       if (markerStale) monitor.markerReported = marker.modified;
@@ -1023,7 +1047,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         const decision = decide({ kind: 'checkin', reason, ...base(),
           sinceDispatchSeconds: Math.round((at - dispatchedAt) / 1000),
           activity: activityRecord(record ?? {}, at),
-          waiting: marker ? { command: marker.command, ageSeconds: marker.ageSeconds } : null,
+          waiting: marker ? { command: marker.command, ageSeconds: marker.ageSeconds, expectedSeconds: marker.expectedSeconds,
+            overdueSeconds: withinWait ? 0 : Math.max(0, Math.round((at - marker.modified - expectedMs) / 1000)),
+            ...(workerPrompted === null ? {} : { workerPrompted }) } : null,
           ...(longRunning ? { longRunning: { elapsedSeconds: Math.round((at - dispatchedAt) / 1000), thresholdSeconds: Math.round(longRunningMs / 1000) } } : {}),
           note, decisions: CHECK_IN_DECISIONS });
         if (decision.action === 'continue') {

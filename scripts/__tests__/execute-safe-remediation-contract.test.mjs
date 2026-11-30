@@ -135,3 +135,22 @@ describe('rendered /sdlc-execute long-running and spec-defect contract (#648)', 
     }
   });
 });
+
+describe('rendered /sdlc-execute overdue-wait contract (#655)', () => {
+  const overdue = section('Overdue waits');
+  const longRunning = section('Long-running stages');
+
+  it('@SCN006: bounds a declared wait and refuses a reflex continue on an overdue one', () => {
+    expect(longRunning).toContain('The doubling applies only while the marker is inside its expected duration');
+    expect(overdue).toContain('`expected-minutes: N`');
+    expect(overdue).toContain('`command`, `ageSeconds`, `expectedSeconds` (null when the marker declares none) and `overdueSeconds`');
+    expect(overdue).toContain('A marker with no expected duration is bounded by the check-in interval');
+    expect(overdue).toContain('`wait_overdue`');
+    expect(overdue).toContain('`waiting.workerPrompted`');
+    expect(overdue).toContain('It is not evidence that the awaited command is progressing');
+    expect(overdue).toContain('Do not answer `continue` unless you have evidence of progress since the last report');
+    expect(overdue).toContain('Check which process holds any lock the command waits on and whether that process is alive');
+    expect(overdue).not.toMatch(/CPU/);
+    expect(lines.find((line) => line.startsWith('| `continue`'))).toContain('inside its expected duration');
+  });
+});
