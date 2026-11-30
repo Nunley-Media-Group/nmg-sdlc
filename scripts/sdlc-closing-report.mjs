@@ -1,7 +1,6 @@
 // The closing report for one delivered issue: how each acceptance criterion was proven, which registered validations
 // did not run, and which referenced issues are still open. It reads the artifacts the delivery left in the issue's
 // checkout and never throws, so a missing or unreadable source is reported in place of its lines and delivery proceeds.
-import { spawnSync } from 'node:child_process';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
@@ -17,9 +16,6 @@ const ACCEPTANCE_HEADING = /^## Acceptance Criteria Verification\s*$/;
 /** Every line form the closing report emits, for the headless result record to keep. */
 export const CLOSING_REPORT_LINE = /^#\d+: (?:AC[1-9]\d* .* — .+|validations not run: (?:none|.+)|open related issues: (?:none|#\d+(?:, #\d+)*)|closing report: (?:acceptance criteria|acceptance evidence|verification artifact|related issues|report) could not be read)$/;
 
-function defaultRun(command, args, options = {}) {
-  return spawnSync(command, args, { encoding: 'utf8', ...options });
-}
 function ok(result) { return result && !result.error && result.status === 0; }
 function unreadable(issue, part) { return `#${issue}: closing report: ${part} could not be read`; }
 
@@ -143,15 +139,8 @@ function relatedLines(cwd, issue, run) {
   return [`#${issue}: open related issues: ${open.length ? open.map((number) => `#${number}`).join(', ') : 'none'}`];
 }
 
-/** The closing report lines for one delivered issue. `cwd` is the issue's checkout and `run` runs `gh`. */
-export function closingReport({ cwd, issue, run = defaultRun } = {}) {
-  try {
-    return [
-      ...acceptanceLines(cwd, issue),
-      ...validationLines(cwd, issue),
-      ...relatedLines(cwd, issue, run),
-    ];
-  } catch {
-    return [`#${issue}: closing report: report could not be read`];
-  }
+/** The closing report lines for one delivered issue. `cwd` is the issue's checkout and `run` runs `gh`. The guard keeps
+ * an unexpected failure from escaping: it is the report's own line, so the delivery is never blocked. */
+export function closingReport({ cwd, issue, run } = {}) {
+  try { return [...acceptanceLines(cwd, issue), ...validationLines(cwd, issue), ...relatedLines(cwd, issue, run)]; } catch { return [`#${issue}: closing report: report could not be read`]; }
 }
