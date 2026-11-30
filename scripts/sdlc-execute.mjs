@@ -27,6 +27,7 @@ import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-lab
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
 import { readReview, repairPathsSince, repairScope, reviewFindings } from './sdlc-review.mjs';
+import { closingReport } from './sdlc-closing-report.mjs';
 import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, recordInFlight } from './sdlc-shared-state.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
@@ -1251,6 +1252,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           output.push(`#${issue}: MERGED and CLOSED`);
           leaveQueue();
           try { clearInFlight(cwd, issue, { run, env }); } catch { /* nothing recorded */ }
+          // The report reads the delivered checkout, so it is written after the queue is released but before any
+          // worktree or branch cleanup.
+          output.push(...closingReport({ cwd: at, issue, run }));
           let linked = false;
           try { linked = isLinkedWorktree(cwd, run); } catch { /* treated as the primary checkout */ }
           if (!samePath(at, cwd)) {
@@ -1263,6 +1267,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         if (!branchIssue && !failure) {
           if (closedIssueDelivery(cwd, run, issue) === 'delivered') {
             output.push(`#${issue}: MERGED and CLOSED`);
+            output.push(...closingReport({ cwd, issue, run }));
             break;
           }
           const view = run('gh', ['issue', 'view', String(issue), '--json', 'number,labels'], { cwd });

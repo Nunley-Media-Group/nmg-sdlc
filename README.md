@@ -537,7 +537,7 @@ Cancel the owning execute job through the host's cancellation surface or send it
 claude -p --session-id <uuid> --plugin-dir <nmg-sdlc checkout> --model opus "/sdlc-execute #42"
 ```
 
-Choose the UUID yourself and keep it. The run delivers the queue to completion, and its last output lines are the final result: `#42: MERGED and CLOSED` for each delivered issue, or `/sdlc-execute stopped: <diagnosis>`. Like the TUI command, it runs on an Opus or Fable session model, so keep `--model opus`. It runs unsupervised to completion and applies the same full-green gate and merge rules as the TUI.
+Choose the UUID yourself and keep it. The run delivers the queue to completion, and its last output lines are the final result: for each delivered issue, `#42: MERGED and CLOSED` followed by its [closing report](#closing-report) lines and its `#42: time ...` line, or `/sdlc-execute stopped: <diagnosis>`. Like the TUI command, it runs on an Opus or Fable session model, so keep `--model opus`. It runs unsupervised to completion and applies the same full-green gate and merge rules as the TUI.
 
 The session stays alive while a stage worker waits on a background command: the hooks module blocks the main loop's stop with a holding `wait` until the controller records its result. If the session is lost anyway, the supervisor stops the controller, releases its lease and merge-queue entry, and records `/sdlc-execute stopped: supervising_session_lost`; rerun `/sdlc-execute #N` to resume, and a gate the lost session cut off runs again at the same head.
 
@@ -548,6 +548,18 @@ claude -p --resume <uuid> "/sdlc-execute --result"
 ```
 
 The result record is `.nmg-sdlc/execute/results/<uuid>.json`.
+
+### Closing report
+
+Right after `#N: MERGED and CLOSED`, and before any cleanup, the controller prints a closing report for the delivered issue. It reads the evidence from the issue's checkout before the delivered worktree is removed:
+
+- `#N: ACk <title> — <evidence>` for each acceptance criterion. The evidence is the passing review-record row's evidence, else the Pass row's Evidence cell in the spec's `verification-report.md`, else `not verified`.
+- `#N: validations not run: <id> (<status>), ...` naming each registered validation in the gate artifact whose effective status is not `passed`, or `#N: validations not run: none`.
+- `#N: open related issues: #M, ...` listing, in ascending order, the issues that the spec files or the issue body reference and that are still open (not pull requests), or `#N: open related issues: none`.
+
+A source that cannot be read is reported in place of its lines as `#N: closing report: <part> could not be read`, where `<part>` is `acceptance criteria`, `acceptance evidence`, `verification artifact` or `related issues`. The delivery still ends as `#N: MERGED and CLOSED` with exit status 0.
+
+The headless result record (`.nmg-sdlc/execute/results/<session>.json`) keeps, for each delivered issue, the `#N: MERGED and CLOSED` line, its closing report lines and its `#N: time ...` timing line, in output order. It drops the other progress lines, such as branch cleanup.
 
 ### Post-delivery branch cleanup
 
