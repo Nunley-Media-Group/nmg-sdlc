@@ -12,6 +12,17 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.28.3] - 2026-11-29
+
+### Changed
+
+- A waiting marker (`.nmg-sdlc/handoffs/<N>-<step>.json.waiting`) states an expected duration on a line `expected-minutes: N`, and the stage worker prompt tells the worker to confirm the awaited command is making progress, not only alive, before it declares a wait or declares it again (#655)
+
+### Fixed
+
+- The verify review no longer runs project tests: its text allowed "small probes", and a reviewer started a long project build and test script. The review now starts no test, build, device or emulator run, project script or steering validation, reads the recorded validation evidence, and reports missing or stale evidence as a finding (#655)
+- A declared wait can no longer hide a stall under `/sdlc-execute`: check-ins back off only while a waiting marker is inside its expected duration (the check-in interval when it declares none), and once it is older the controller prompts the worker to diagnose and sends the supervising session a `wait_overdue` check-in with `expectedSeconds`, `overdueSeconds` and `workerPrompted` (#655)
+
 ## [4.28.2] - 2026-11-29
 
 ### Changed

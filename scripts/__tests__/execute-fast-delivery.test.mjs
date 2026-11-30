@@ -97,3 +97,43 @@ describe('@SCN006 implement validates before it hands off (#650 AC6)', () => {
     expect(controller).toContain('never pass --fresh true to run them again');
   });
 });
+
+describe('the review reads recorded evidence and runs nothing (#655)', () => {
+  const verify = text('workflows/verify-code/WORKFLOW.md');
+  const review = verify.slice(verify.indexOf('## Phase 1: Review'), verify.indexOf('## Phase 2: Gate'));
+  const readOnly = review.slice(review.indexOf('### Read; do not run'), review.indexOf('### Record every row, lens and finding'));
+
+  it('@SCN001: forbids test, build, device and project-script runs in the review and keeps read-only inspection', () => {
+    expect(readOnly).toContain('Do not start a project test suite or a single test, a build, a device, emulator or simulator run, a project test or build script, or any steering validation');
+    expect(readOnly).toContain('Calling it a probe does not change that');
+    expect(readOnly).toContain('`Grep`, `Read`, `git diff`, `git log`, `git show`, and the review scripts named in this phase');
+    expect(readOnly).toContain('`.nmg-sdlc/verification/N.json`');
+    expect(review).not.toMatch(/small probes?|a focused test|one-off script|heavy on the machine/);
+    expect(verify).not.toContain('a small probe can find');
+    const command = text('commands/sdlc-verify-code.md');
+    expect(command).toContain('### Read; do not run');
+    expect(command).toContain('Calling it a probe does not change that');
+    expect(command).not.toMatch(/small probes?/);
+    const agent = text('agents/architecture-reviewer.md');
+    expect(agent).toContain('by reading the code, the spec and the recorded validation evidence');
+    expect(agent).toContain('Start no test suite or single test, build, device or emulator run, project test or build script, or steering validation');
+  });
+
+  it('@SCN002: reports missing or stale validation evidence as a finding instead of producing it', () => {
+    expect(readOnly).toContain('When that evidence is missing, was recorded for a different head, or does not prove a criterion, record a finding that names the gap');
+    expect(readOnly).toContain('Implement or the gate then produces the evidence; the review does not');
+    expect(text('agents/architecture-reviewer.md')).toContain('report missing or stale evidence as a finding instead of producing it');
+    expect(text('README.md')).toContain('Evidence it finds missing or stale is a finding, not something it produces');
+  });
+
+  it('@SCN003: tells the worker to state an expected duration and to confirm progress before declaring a wait', () => {
+    const header = text('src/sdlc-prompt-snippets.mjs');
+    expect(header).toContain('with a line `expected-minutes: N` for how long it should still take');
+    expect(header).toContain('confirm the command is making progress, not only that its process is alive');
+    expect(header).toContain('it is not queued behind a lock that no live process holds');
+    expect(text('scripts/sdlc-execute.mjs')).toContain('and you have confirmed it is making progress');
+    const readme = text('README.md');
+    expect(readme).toContain('`wait_overdue`');
+    expect(readme).toContain('a marker that declares none is bounded by the check-in interval');
+  });
+});

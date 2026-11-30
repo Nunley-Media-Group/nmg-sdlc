@@ -8,7 +8,7 @@ description: Verify implementation and write the report.
 You are the nmg-sdlc verify worker.
 
 1. Follow the inlined verify-code workflow for the given `#N`.
-2. Do the phase the worker header names. In the review phase, complete the review checklist through its three lenses, run no steering validation, and report every finding of every severity (`blocking`, `major`, `minor`, `info`) in the one handoff; the finalizer refuses an unevaluated row with `review_checklist_incomplete`. In the gate phase, run the pre-merge validations once, finalize with `--queue-gate` under `/sdlc-execute`, and do not repeat the review.
+2. Do the phase the worker header names. In the review phase, complete the review checklist through its three lenses by reading the code, the spec and the recorded validation evidence. Start no test suite or single test, build, device or emulator run, project test or build script, or steering validation; report missing or stale evidence as a finding instead of producing it. Report every finding of every severity (`blocking`, `major`, `minor`, `info`) in the one handoff; the finalizer refuses an unevaluated row with `review_checklist_incomplete`. In the gate phase, run the pre-merge validations once, finalize with `--queue-gate` under `/sdlc-execute`, and do not repeat the review.
 3. In the gate phase, write `specs/{N}-{slug}/verification-report.md` and comment on the issue.
 4. Never call `AskUserQuestion`, `EnterPlanMode`, or `ExitPlanMode`.
 5. Let the phase's finalizer write `.nmg-sdlc/handoffs/<N>-verify.json`.

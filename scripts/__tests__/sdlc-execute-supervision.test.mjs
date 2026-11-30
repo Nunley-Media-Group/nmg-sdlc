@@ -413,7 +413,7 @@ describe('Opus supervisor decisions (#491)', () => {
     runningWorker(f, { slices: 3, clock, onSlice: (slice) => {
       if (slice !== 1) return;
       fs.mkdirSync(path.dirname(marker), { recursive: true });
-      fs.writeFileSync(marker, 'npm test\n');
+      fs.writeFileSync(marker, 'npm test\nexpected-minutes: 120\n');
       const old = new Date(clock.now - 3_600_000);
       fs.utimesSync(marker, old, old);
     } });
@@ -421,7 +421,8 @@ describe('Opus supervisor decisions (#491)', () => {
     expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 600_000 })).toMatchObject({ status: 0 });
     const checkIns = reports.filter((report) => report.kind === 'checkin');
     expect(checkIns).toHaveLength(1);
-    expect(checkIns[0]).toMatchObject({ reason: 'waiting_marker_stale', waiting: { command: 'npm test' },
+    expect(checkIns[0]).toMatchObject({ reason: 'waiting_marker_stale',
+      waiting: { command: 'npm test', expectedSeconds: 7200, overdueSeconds: 0 },
       activity: { status: 'running' } });
     expect(checkIns[0]).not.toHaveProperty('paneTail');
     expect(checkIns[0].waiting.ageSeconds).toBeGreaterThanOrEqual(3600);
@@ -466,8 +467,8 @@ describe('Opus supervisor decisions (#491)', () => {
       fs.utimesSync(marker, at, at);
     };
     runningWorker(f, { slices: 40, clock, onSlice: (slice) => {
-      if (slice === 1) write('build the dataset\n');
-      if (slice === 30) write('publish the dataset\n');
+      if (slice === 1) write('build the dataset\nexpected-minutes: 60\n');
+      if (slice === 30) write('publish the dataset\nexpected-minutes: 60\n');
     } });
     const { reports, supervise } = supervisor(f);
     // 30 s slices and a 60 s interval. After each `continue` to an interval check-in the wait doubles: 120 s, 240 s,
@@ -481,6 +482,68 @@ describe('Opus supervisor decisions (#491)', () => {
     expect(checkIns[4].waiting.command).toBe('publish the dataset');
   });
 
+  it('@SCN004 @SCN005: bounds a declared wait by its expected duration, then prompts the worker to diagnose and resumes interval check-ins (#655 AC4, AC5)', () => {
+    const f = fixture();
+    const clock = { now: Date.now() };
+    const marker = path.join(f.root, '.nmg-sdlc/handoffs/42-verify.json.waiting');
+    const write = (text) => {
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, text);
+      const at = new Date(clock.now);
+      fs.utimesSync(marker, at, at);
+    };
+    runningWorker(f, { slices: 34, clock, onSlice: (slice, record) => {
+      Object.assign(record, { lastActivityAt: clock.now });
+      if (slice === 1) write('run the device gate\nexpected-minutes: 5\n');
+      if (slice === 22) write('run the device gate\nexpected-minutes: 10\n');
+    } });
+    const { reports, supervise } = supervisor(f);
+    // 30 s slices and a 60 s interval. The marker written at 30 s expects 5 minutes: inside them the wait doubles
+    // (60 s, then 120 s after the stale-marker report at 90 s). At 330 s the marker is 5 minutes old: `wait_overdue`, at
+    // once and one time, and the check-ins return to every 60 s. The marker rewritten at 660 s expects 10 minutes, so
+    // the doubling starts over.
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 60_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin' && report.reason !== 'waiting_marker_stale');
+    expect(checkIns.map((report) => [report.reason, report.sinceDispatchSeconds])).toEqual([
+      ['interval', 60], ['interval', 210], ['wait_overdue', 330], ['interval', 390], ['interval', 450], ['interval', 510],
+      ['interval', 570], ['interval', 630], ['interval', 690], ['interval', 840]]);
+    expect(checkIns[1].waiting).toEqual({ command: 'run the device gate', ageSeconds: 180, expectedSeconds: 300, overdueSeconds: 0 });
+    expect(checkIns[2]).toMatchObject({ decisions: ['continue', 'prompt', 'redispatch', 'halt'],
+      waiting: { command: 'run the device gate', ageSeconds: 300, expectedSeconds: 300, overdueSeconds: 0, workerPrompted: true } });
+    expect(checkIns[3].waiting).toEqual({ command: 'run the device gate', ageSeconds: 360, expectedSeconds: 300, overdueSeconds: 60 });
+    expect(checkIns[8].waiting).toMatchObject({ ageSeconds: 30, expectedSeconds: 600, overdueSeconds: 0 });
+    const diagnose = f.state.appends.filter((entry) => entry.prompt.includes('Diagnose now instead of waiting'));
+    expect(diagnose).toHaveLength(1);
+    expect(diagnose[0].prompt).toContain('.nmg-sdlc/handoffs/42-verify.json.waiting ("run the device gate") is 5 minutes old and it declared 5 minutes');
+    for (const phrase of ['A process that is alive is not evidence of progress', "output or log is still growing",
+      'per-case results are still appearing', 'which live process, if any, holds that lock', '`expected-minutes: N`']) {
+      expect(diagnose[0].prompt).toContain(phrase);
+    }
+  });
+
+  it('@SCN004 @SCN005: bounds a marker that declares no expected duration by the check-in interval and reports an undelivered prompt (#655 AC4, AC5)', () => {
+    const f = fixture();
+    const clock = { now: Date.now() };
+    const marker = path.join(f.root, '.nmg-sdlc/handoffs/42-verify.json.waiting');
+    f.hooks.onAppend = () => false;
+    runningWorker(f, { slices: 8, clock, onSlice: (slice, record) => {
+      Object.assign(record, { lastActivityAt: clock.now });
+      if (slice !== 1) return;
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, 'npm test\nexpected-minutes: 0\n');
+      const at = new Date(clock.now);
+      fs.utimesSync(marker, at, at);
+    } });
+    const { reports, supervise } = supervisor(f);
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 60_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    // No valid expectation: the bound is the 60 s interval, so the wait is overdue at 90 s and is never doubled.
+    expect(checkIns.map((report) => [report.reason, report.sinceDispatchSeconds])).toEqual([
+      ['interval', 60], ['wait_overdue', 90], ['interval', 150], ['interval', 210]]);
+    expect(checkIns[1].waiting).toEqual({ command: 'npm test', ageSeconds: 60, expectedSeconds: null, overdueSeconds: 0, workerPrompted: false });
+    expect(f.state.appends[0].prompt).toContain('is 1 minutes old and it declares no expected duration');
+  });
+
   it('caps the doubled wait (#648 AC2)', () => {
     const f = fixture();
     const clock = { now: Date.now() };
@@ -488,7 +551,7 @@ describe('Opus supervisor decisions (#491)', () => {
     runningWorker(f, { slices: 20, clock, onSlice: (slice, record) => {
       // Fresh activity and a fresh marker time keep the stall reports out of this sequence.
       Object.assign(record, { lastActivityAt: clock.now });
-      if (slice === 1) { fs.mkdirSync(path.dirname(marker), { recursive: true }); fs.writeFileSync(marker, 'build\n'); }
+      if (slice === 1) { fs.mkdirSync(path.dirname(marker), { recursive: true }); fs.writeFileSync(marker, 'build\nexpected-minutes: 60\n'); }
     } });
     const { reports, supervise } = supervisor(f);
     const result = f.execute('#42', { supervise, now: () => clock.now, checkInMs: 60_000, waitingCheckInCapMs: 150_000 });

@@ -117,7 +117,7 @@ Keep the session id. Answer every report before doing anything else, because the
 | Decision | Offered at | Use it when |
 |----------|------------|-------------|
 | `accept` | stage | The result is sound (passed or truthfully failed) and the controller's routing should proceed: next stage, or the implement repair after a failure |
-| `continue` | check-in | The worker is making progress on work the approved spec requires; the next check-in follows after the interval, or later while the worker waits behind an unchanged waiting marker (see **Long-running stages**) |
+| `continue` | check-in | The worker is making progress on work the approved spec requires; the next check-in follows after the interval, or later while the worker waits behind an unchanged waiting marker that is inside its expected duration (see **Long-running stages** and **Overdue waits**) |
 | `prompt --text "..."` | both, while the subagent is running | The live worker needs a correction it can apply in place, such as the missing step, the real cause, or a scope reminder. The text joins the running subagent's conversation, and the controller then waits for its fresh handoff |
 | `redispatch --text "..."` | both | The worker should be replaced: it is stuck, drifting, or out of context, or its stage must run again with your guidance. The controller starts the same stage (or implement when the branch needs it) as a new subagent with your guidance and the failure evidence. On a failed verify report this runs verify again at the same head; `accept` is what sends the branch to the implement repair, and you can then `prompt` that worker at its first check-in |
 | `halt --text "<diagnosis>"` | both | Only for a login or credential the person must enter interactively; a product or spec decision; an action that is destructive, irreversible, or touches shared or production systems; or a blocker still present after a remediation based on a different hypothesis. The run stops non-zero with your diagnosis; the branch, worktree and remote stay as they are |
@@ -173,7 +173,19 @@ Before you answer it, name the one operation that is taking the time, from `wait
 - `halt --text "<elapsed time, the operation, why it is needed, the options>"` when the approved spec does not require the operation, when it will take hours more, or when it builds for or publishes to a shared or production system. Whether to spend that time, or to change the plan, is the person's decision. Do not make it for them because the worker already started.
 - `prompt` the worker to stop the operation first when it should not keep running after the halt.
 
-While a worker waits behind an unchanged waiting marker and you answer its `interval` check-ins with `continue`, the controller doubles the wait before the next one, up to 30 minutes, so a declared wait is not asked about every interval. The wait returns to the interval when the marker changes or is removed. `activity_unchanged`, `waiting_marker_stale` and `long_running` reports are never delayed.
+While a worker waits behind an unchanged waiting marker and you answer its `interval` check-ins with `continue`, the controller doubles the wait before the next one, up to 30 minutes, so a declared wait is not asked about every interval. The doubling applies only while the marker is inside its expected duration (see **Overdue waits**). The wait returns to the interval when the marker changes or is removed. `activity_unchanged`, `waiting_marker_stale` and `long_running` reports are never delayed.
+
+### Overdue waits
+
+A waiting marker names the awaited command on its first line and its expected duration on a line `expected-minutes: N`. Every check-in's `waiting` object carries `command`, `ageSeconds`, `expectedSeconds` (null when the marker declares none) and `overdueSeconds`. A marker with no expected duration is bounded by the check-in interval.
+
+When a marker is older than its bound, the controller does two things once for that marker, without delay. It prompts the worker to diagnose instead of waiting (`waiting.workerPrompted` says whether the prompt was delivered), and it sends you a check-in whose reason is `wait_overdue`. From then on the check-ins come every interval again until the worker writes the marker again.
+
+A declared wait says the worker intends to wait. It is not evidence that the awaited command is progressing: processes that spin on a lock left by a cancelled run are alive and produce nothing. So on `wait_overdue`, and on any `interval` check-in whose `overdueSeconds` is above zero:
+
+- Do not answer `continue` unless you have evidence of progress since the last report: the command's output or log has grown, per-case results have been added, or the worker has just reported such a measurement.
+- Without that evidence, measure it read-only yourself, or `prompt` the worker to (when `workerPrompted` is false the worker has not been told). Check which process holds any lock the command waits on and whether that process is alive.
+- A command that is not progressing is handled as under **Hung worker processes**: stop it under **Safe actions**, or `prompt` the worker to stop it, clear the cause and rerun it.
 
 ### A finding that the spec is wrong
 
