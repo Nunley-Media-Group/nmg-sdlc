@@ -340,6 +340,27 @@ A run checks the ref (the remote default branch when none is given) out in a tem
 
 The steering command stages and validates the candidate runtime before applying an approved plan. A stale source digest requires revisiting the proposed changes, not overwriting the intervening work. Unregistered files are not loaded implicitly. `/sdlc-run-retro` separately maintains `steering/retrospective.md`.
 
+### Audit the fallback paths
+
+```text
+node scripts/fallback-replay-audit.mjs [N] [--root DIR] [--out PATH]
+```
+
+The audit replays the last N merged pull requests into the default branch (default 40, or all of them when fewer exist) against the whole-suite fallback paths: the top-level `selection.fallbackPaths` plus the `fallbackPaths` of each validation that opts into selection. It lists the pull requests with `gh` and reads each one's changed paths from local git (its merge commit against its first parent), so it needs a GitHub-hosted project and a checkout that holds those merges. It runs no test and makes no model call, and it changes no tracked file.
+
+It writes the JSON report to `.nmg-sdlc/fallback-replay.json`, or to `--out PATH`, and prints one table row per fallback glob that at least one pull request hit:
+
+| Column | Meaning |
+|---|---|
+| Fallback glob | The glob that matched |
+| Pull requests hit | Replayed pull requests with a changed path matching the glob |
+| Non-code-only | Of those, the pull requests whose matching paths are all non-code |
+| Non-code-only share | Non-code-only divided by pull requests hit, as a whole percentage |
+
+The last line states how many replayed pull requests hit any fallback glob. A count that is not a positive whole number exits 2 with the usage line. A failed `gh` listing or a missing merge commit or first parent exits 1, names what could not be read, and writes no report.
+
+A changed path is non-code when it is `VERSION`; an ignore file such as `.gitignore` or `.npmignore`; a workflow file (`.github/workflows/*.yml` or `*.yaml`, or a `.md` file under `workflows/`); a `.md` or `.txt` file under `steering/`; or documentation (a `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc` or `.txt` file, a `LICENSE`, `LICENSE.*` or `COPYING` file, or any file under `docs/`). Every other path is code.
+
 ## Draft and approve executable work
 
 ### Draft an issue
