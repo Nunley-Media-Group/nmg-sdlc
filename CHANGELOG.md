@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.32.0] - 2026-11-30
+
+### Added
+
+- `node scripts/run-sdlc-commands.mjs --cwd <project> [--out <dir>] [--model <model>] -- "/sdlc-<command>" ...` runs an ordered list of `/sdlc-*` commands headless through `runExercise`, records one JSON result per command under `<project>/.nmg-sdlc/smoke-runs/` (or `--out`), records interactive-only commands as `interactive_only` and continues, and stops at the first failure (#661)
+
 ## [4.31.0] - 2026-11-30
 
 ### Added
