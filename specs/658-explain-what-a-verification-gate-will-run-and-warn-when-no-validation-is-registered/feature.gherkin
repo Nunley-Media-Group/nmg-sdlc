@@ -1,0 +1,52 @@
+**Issue**: #658
+**Date**: 2026-11-29
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/test-selection-gate.test.mjs
+# Generated from: specs/658-explain-what-a-verification-gate-will-run-and-warn-when-no-validation-is-registered/requirements.md
+Feature: Explain what a verification gate will run and warn when no validation is registered
+
+  @SCN001
+  Scenario: The selection is explained before any validation runs
+    Given a project manifest with registered validations and a changed path
+    When the gate resolves its selection, in a gate run or with --mode select
+    Then an explanation lists each registered validation and each selected test with its reason
+    And the explanation is produced before any validation runs
+
+  @SCN002
+  Scenario: A fallback-forced whole-suite run names the path and the glob
+    Given a changed path that matches a fallback glob
+    When the selection is explained
+    Then the explanation states that every test runs
+    And it names the changed path and the fallback glob it matched
+
+  @SCN003
+  Scenario Outline: A whole-suite run forced only by non-code files is flagged
+    Given the only fallback-forcing changed path is "<path>"
+    When the selection is explained
+    Then the path is classified as "<kind>"
+    And the explanation flags that only non-code files forced the whole-suite run
+
+    Examples:
+      | path                        | kind          |
+      | docs/guide.md               | documentation |
+      | steering/product.md         | steering text |
+      | .github/workflows/ci.yml    | workflow file |
+      | .gitignore                  | ignore file   |
+      | VERSION                     | VERSION       |
+
+  @SCN004
+  Scenario: A manifest with zero validations warns without failing
+    Given a project whose steering/manifest.json registers zero validations
+    When the gate runs
+    Then the gate artifact records a no_validation_registered warning
+    And the gate CLI prints that warning
+    And the gate ceiling is null
+
+  @SCN005
+  Scenario: The --mode select JSON stays compatible
+    Given a consumer that reads stdout from --mode select
+    When the explanation is added
+    Then stdout parses as a JSON object with exactly the keys ok and selection
+    And the explanation appears only on stderr
