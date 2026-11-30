@@ -11,10 +11,10 @@ Feature: Report acceptance evidence, skipped validations, and open related issue
   @SCN001
   Scenario: Each acceptance criterion is listed with its evidence
     Given a delivered issue 42 whose spec has AC1, AC2 and AC3
-    And its review record passes AC1 with evidence "@SCN001 in a.test.mjs"
+    And its review record passes AC1 with evidence "scenario 1 in a.test.mjs"
     And its verification report has a Pass row for AC2 with evidence "check ci/build"
     When the closing report is produced
-    Then it has "#42: AC1 <title> — @SCN001 in a.test.mjs"
+    Then it has "#42: AC1 <title> — scenario 1 in a.test.mjs"
     And it has "#42: AC2 <title> — check ci/build"
     And it has "#42: AC3 <title> — not verified"
 
