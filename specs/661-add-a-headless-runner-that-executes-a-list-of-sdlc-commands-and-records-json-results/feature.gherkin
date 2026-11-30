@@ -1,0 +1,47 @@
+**Issue**: #661
+**Date**: 2026-11-29
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/run-sdlc-commands.test.mjs
+# Generated from: specs/661-add-a-headless-runner-that-executes-a-list-of-sdlc-commands-and-records-json-results/requirements.md
+Feature: Run a list of /sdlc commands headless and record JSON results
+
+  @SCN001
+  Scenario: Commands run in order
+    Given a project directory and the commands "/sdlc-execute #1", "/sdlc-status", "/sdlc-verify-code", "/sdlc-verify-full"
+    When the runner executes the list
+    Then each command is run headless in the project directory in the given order
+
+  @SCN002
+  Scenario Outline: One JSON result file per run
+    Given a command has finished
+    When the runner is started <out option>
+    Then one JSON file per run records the command, status, exit code, duration and result text under <directory>
+
+    Examples:
+      | out option          | directory                         |
+      | without "--out"     | "<project>/.nmg-sdlc/smoke-runs/" |
+      | with "--out <dir>"  | "<dir>"                           |
+
+  @SCN003
+  Scenario: Stop at the first failure
+    Given the second of three listed commands fails with a reason other than "interactive_only"
+    When the runner records it
+    Then its result has status "failed"
+    And the third command is never run
+    And the runner exits non-zero
+
+  @SCN004
+  Scenario: Interactive-only commands are skipped
+    Given the list "/sdlc-draft-issue", "/sdlc-execute #1", "/sdlc-status"
+    When the runner reaches "/sdlc-draft-issue"
+    Then its result has status "interactive_only" and exit code 2 and Claude Code is not launched for it
+    And "/sdlc-execute #1" is run headless
+    And "/sdlc-status" still runs
+
+  @SCN005
+  Scenario: All succeed
+    Given every listed command succeeds or is "interactive_only"
+    When the list completes
+    Then the runner exits zero
