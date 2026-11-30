@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { canonicalJson, loadSteeringRuntime, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
 import { acquireHeavySlot } from "./heavy-pool.mjs";
 import { globRegex, matches } from "./sdlc-glob.mjs";
+import { explainSelection } from "./sdlc-selection-explanation.mjs";
 import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, unaccountedPaths, fallbackPathsOf, versionOnlyBetween, versionOnlyChanges } from "./sdlc-test-selection.mjs";
 import { StageModelsError } from "./stage-models.mjs";
 import { loadStageModels } from "./stage-models-file.mjs";
@@ -13,6 +14,8 @@ import { CANCEL_GRACE_MS, terminateOwnedProcessGroup, terminateOwnedProcessGroup
 
 const SAFE_ENV = ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
 const RESULT_STATUSES = new Set(["passed", "failed", "incomplete", "skipped", "not_applicable"]);
+// The artifact warning of a manifest that registers no validation: the gate passes with nothing run, and says so.
+const noValidationWarnings = () => [{ reasonCode: "no_validation_registered", summary: "steering/manifest.json registers no validation, so the gate ran nothing" }];
 function hash(value) { return `sha256:${createHash("sha256").update(value).digest("hex")}`; }
 // The last `size` characters of a stream, behind a marker that counts what was cut.
 function tailBounded(value, size = 65536) {
@@ -573,7 +576,7 @@ function selectionModels(projectRoot) {
 }
 export async function runSteeringValidations({ projectRoot, issue, specDir, baseRef = "main", verificationRunId = null, signal, spawnCommand,
   tier: requestedTier = "pre-merge", acquireSlot = acquireHeavySlot, runCoverage = runCoverageCommand, runSelection, models, selectOnly = false,
-  limits = {}, reuse = true } = {}) {
+  limits = {}, reuse = true, onExplain = () => {} } = {}) {
   const root = resolve(projectRoot);
   // `pre-merge` runs the untiered and `change` validations; `full` runs only the `full` ones.
   const tier = requestedTier === "full" ? "full" : "change";
@@ -597,6 +600,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     const selectionPaths = versionOnly.length ? paths.filter((path) => !versionOnly.includes(path)) : paths;
     const applies = (validation) => runsInTier(runtime.tiered, validation, tier)
       && ((whole && validation.when.kind === "changed_paths") || evaluateCondition(validation.when, { projectRoot: root, paths }));
+    // Prints the selection explanation through `onExplain`. A throw there never changes the gate's result.
+    const explain = (build) => { try { onExplain(build()); } catch { /* printing is advisory */ } };
     const resultById = new Map();
     const base = (validation) => ({ id: validation.id, provider: validation.provider, required: validation.required,
       tier: validation.tier ?? null, selection: null });
@@ -646,6 +651,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           carried: { fromHeadSha: carry.fromHeadSha, generatedAt: carry.artifact.generatedAt ?? null, changedSince: carry.changedSince },
           ...(carry.artifact.selection ? { selection: { ...carry.artifact.selection, ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
           results: entries };
+        explain(() => explainSelection({ issue, runtime, paths, selectionPaths, versionOnly, applies, carriedFrom: carry.fromHeadSha }));
         writeVerificationArtifact(root, key, artifact);
         return artifact;
       }
@@ -670,8 +676,10 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         }
       }
     }
-    if (selectOnly) return { selection };
     const selectedSurfaces = !selection ? null : docsOnly ? [] : selection.surfaces;
+    explain(() => explainSelection({ issue: whole ? null : issue, runtime, paths, selectionPaths, versionOnly, applies, selection,
+      selectedSurfaces, docsOnly, rejection }));
+    if (selectOnly) return { selection };
     const boundSurfaces = (validation) => runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).map((surface) => surface.id);
     const optedIn = (validation) => Boolean(selection) && validation.selection === true;
     const surfaceBound = (validation) => Boolean(selection) && boundSurfaces(validation).length > 0;
@@ -850,6 +858,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     const coverage = validationResultCoverage(runtime.validations, results);
     if (rejection) selectionCeiling = worseCeiling(selectionCeiling, "Fail");
     const artifact = { schemaVersion: 1, issue: whole ? null : Number(issue), generatedAt: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(), durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef: whole ? null : baseRef, ...(runtime.tiered || whole ? { tier: recordedTier } : {}), ceiling: worseCeiling(verificationCeiling(results, coverage), selectionCeiling), changedPaths: paths, coverage,
+      ...(runtime.validations.length === 0 ? { warnings: noValidationWarnings() } : {}),
       ...(selection ? { selection: { prompt: selection.prompt, model: selection.model, effort: selection.effort, mode: selection.mode,
         reason: docsOnly ? "selection_empty" : selection.reason, fallbackPath: selection.fallbackPath, tests: selection.tests, surfaces: selectedSurfaces,
         requiredSurfaces: selection.requiredSurfaces, guidanceSupplied: selection.guidanceSupplied, reused: selection.reused, detail: selection.detail, rejection,

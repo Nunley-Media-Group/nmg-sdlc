@@ -62,12 +62,17 @@ export async function main(argv = process.argv.slice(2), { signal, runSelection,
       models,
       selectOnly: options.mode === "select",
       reuse: options.fresh !== "true",
+      // The explanation goes to stderr, so stdout stays the JSON object a consumer parses.
+      onExplain: (text) => process.stderr.write(`${text}\n`),
     });
     if (options.mode === "select") {
       process.stdout.write(`${JSON.stringify({ ok: true, selection: artifact.selection }, null, 2)}\n`);
       return;
     }
-    process.stdout.write(`${JSON.stringify({ ok: artifact.ceiling === null, ceiling: artifact.ceiling, issue: artifact.issue, coverage: artifact.coverage ?? null }, null, 2)}\n`);
+    const warnings = artifact.warnings ?? [];
+    for (const warning of warnings) process.stderr.write(`warning: ${warning.reasonCode}: ${warning.summary}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: artifact.ceiling === null, ceiling: artifact.ceiling, issue: artifact.issue, coverage: artifact.coverage ?? null,
+      ...(warnings.length ? { warnings } : {}) }, null, 2)}\n`);
     if (artifact.ceiling) process.exitCode = 1;
   } finally {
     if (leaseContext.owned) releaseControllerLease(leaseContext.lease);
