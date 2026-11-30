@@ -1,5 +1,6 @@
 // The pre-merge gate's selection checks and surface binding: @SCN001, @SCN002, @SCN004-@SCN010
-// (#584 AC1, AC2, AC4, AC5, AC5a, AC6, AC7, AC8, AC9), plus `--mode select`.
+// (#584 AC1, AC2, AC4, AC5, AC5a, AC6, AC7, AC8, AC9), plus `--mode select`. The selection explanation scenarios
+// are the describes tagged `@SCN001`-`@SCN005 (#658 ACn)`; their tags reuse numbers from the #584 scenarios.
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,6 +11,7 @@ import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { MAX_UNTRACKED_FILE_BYTES, writeGuidance } from '../../src/sdlc-test-selection.mjs';
 import { main as verifySteering } from '../sdlc-verify-steering.mjs';
+import { explainSelection, nonCodeKind } from '../../src/sdlc-selection-explanation.mjs';
 import { matchesRegisteredResults } from '../sdlc-finalize-verification.mjs';
 import { inspectVerificationArtifactRepair } from '../verification-readiness.mjs';
 
@@ -1273,5 +1275,177 @@ describe('a passed result is carried to a later head when nothing it depends on 
     const third = await verify(root, { verificationRunId: 'run-3' });
     expect(ranScoped(root)).toBe(true);
     expect(byId(third)['scoped.tests'].carried).toBeUndefined();
+  }, TIMEOUT);
+});
+
+// Captures what `fn` writes to stdout and stderr, so a CLI's output can be asserted without printing it.
+async function captureOutput(fn) {
+  const out = [];
+  const err = [];
+  const stdoutWrite = process.stdout.write;
+  const stderrWrite = process.stderr.write;
+  process.stdout.write = (chunk) => { out.push(String(chunk)); return true; };
+  process.stderr.write = (chunk) => { err.push(String(chunk)); return true; };
+  try {
+    await fn();
+  } finally {
+    process.stdout.write = stdoutWrite;
+    process.stderr.write = stderrWrite;
+  }
+  return { stdout: out.join(''), stderr: err.join('') };
+}
+
+// A project whose manifest registers no validation and no selection: the gate has nothing to run or to select.
+async function emptyProject() {
+  const root = await project();
+  const file = path.join(root, 'steering/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  manifest.validations = [];
+  delete manifest.selection;
+  manifest.surfaces = [{ id: 'app', sources: ['src/**'] }];
+  fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
+  git(root, 'add', '.');
+  git(root, 'commit', '-m', 'register no validation');
+  return root;
+}
+
+describe('@SCN001 the selection is explained before any validation runs (#658 AC1)', () => {
+  it('prints one explanation before the first provider request, naming each validation and selected test with its reason', async () => {
+    const root = await project();
+    change(root, 'src/app.js');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, { version: 1, tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines: ['src/app.js:1', 'src/app.js:2'], branches: [], outcomes: [] }] });
+    const explained = [];
+    const artifact = await verify(root, { onExplain: (text) => explained.push({ text, requests: providerRequests.length, ranBefore: ranWith(root) }) });
+    expect(explained).toHaveLength(1);
+    expect(explained[0]).toMatchObject({ requests: 0, ranBefore: null });
+    const { text } = explained[0];
+    expect(text).toMatch(/^Gate selection for #42: 1 changed path\(s\)\n/);
+    expect(text).toContain('Surfaces: app (required)');
+    expect(text).toContain('1 test(s) selected by the gate:selection call (claude:');
+    expect(text).toContain('\n    tests/app.test.js\n');
+    expect(text).toContain('  unit.tests: runs the 1 selected test(s)');
+    expect(text).toContain('  site.smoke: passes without running: no bound surface selected');
+    expect(text).toContain('  lint: runs: always');
+    expect(artifact.selection).toMatchObject({ mode: 'selected', tests: ['tests/app.test.js'] });
+    // The explanation is advisory: a hook that throws leaves the gate's result unchanged.
+    const again = await verify(root, { onExplain: () => { throw new Error('printing failed'); } });
+    expect(again.ceiling).toBe(artifact.ceiling);
+  }, TIMEOUT);
+
+  it('gives --mode select the same explanation on stderr', async () => {
+    const root = await project();
+    change(root, 'src/app.js');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    const { stderr } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main', '--mode', 'select'], { runSelection, models: {} }));
+    expect(stderr).toMatch(/^Gate selection for #42: 1 changed path\(s\)\n/);
+    expect(stderr).toContain('  unit.tests: runs the 1 selected test(s)');
+    expect(stderr).toContain('  lint: runs: always');
+    expect(ranWith(root)).toBeNull();
+  }, TIMEOUT);
+
+  it('lists each registered validation with whether it runs and why', () => {
+    const runtime = { selection: null, surfaces: [], validations: [
+      { id: 'docs.lint', when: { kind: 'changed_paths', include: ['docs/**'] } },
+      { id: 'never.runs', when: { kind: 'changed_paths', include: ['zzz/**'] } },
+      { id: 'always.runs', when: { kind: 'always' } },
+      { id: 'exists.runs', when: { kind: 'path_exists', path: 'x' } },
+    ] };
+    const text = explainSelection({ issue: 42, runtime, paths: ['docs/guide.md'], applies: (validation) => validation.id !== 'never.runs' });
+    expect(text).toContain('  docs.lint: runs: changed path `docs/guide.md` matches its condition');
+    expect(text).toContain('  never.runs: not run: not applicable to this change');
+    expect(text).toContain('  always.runs: runs: always');
+    expect(text).toContain('  exists.runs: runs: condition path_exists holds');
+  });
+
+  it('explains a whole-suite selection by its reason: a call that answered all, or one that failed', () => {
+    const runtime = { selection: { docPaths: [] }, surfaces: [], validations: [{ id: 'unit.tests', when: { kind: 'always' } }] };
+    const whole = (reason, extra = {}) => ({ mode: 'all', reason, tests: [], surfaces: [], requiredSurfaces: [], model: 'opus', fallbackPath: null, ...extra });
+    const answered = explainSelection({ issue: 42, runtime, paths: ['src/app.js'], applies: () => true,
+      selection: whole('selection_all'), selectedSurfaces: [] });
+    expect(answered).toContain('Tests:\n  every test runs: the selection call answered all\n');
+    const failed = explainSelection({ issue: 42, runtime, paths: ['src/app.js'], applies: () => true,
+      selection: whole('selection_failed', { detail: 'claude exited 1' }), selectedSurfaces: [] });
+    expect(failed).toContain('Tests:\n  every test runs: the selection call failed: claude exited 1\n');
+  });
+});
+
+describe('@SCN002 a fallback-forced whole-suite run names the path and the glob (#658 AC2)', () => {
+  it('states that every test runs and names each changed path with the fallback glob it matched', async () => {
+    const root = await project({ selection: { docPaths: ['docs/**'], fallbackPaths: ['package.json', 'config/**'] } });
+    change(root, 'package.json', '{}\n');
+    change(root, 'config/app.json', '{}\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['other'] };
+    const explained = [];
+    const artifact = await verify(root, { onExplain: (text) => explained.push(text) });
+    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path' });
+    expect(explained).toHaveLength(1);
+    expect(explained[0]).toContain('Tests:\n  every test runs\n');
+    expect(explained[0]).toContain('  changed path `package.json` matches fallback glob `package.json`');
+    expect(explained[0]).toContain('  changed path `config/app.json` matches fallback glob `config/**`');
+    expect(explained[0]).not.toContain('only non-code files forced the whole-suite run');
+  }, TIMEOUT);
+});
+
+describe('@SCN003 a whole-suite run forced only by non-code files is flagged (#658 AC3)', () => {
+  // The explanation of a whole-suite run forced by `paths`, each named by its own fallback glob.
+  const forcedBy = (paths) => explainSelection({
+    issue: 42,
+    runtime: { selection: { fallbackPaths: paths }, surfaces: [], validations: [{ id: 'unit.tests', when: { kind: 'always' } }] },
+    paths,
+    applies: () => true,
+    selection: { mode: 'all', reason: 'fallback_path', tests: [], surfaces: [], requiredSurfaces: [], model: 'opus', fallbackPath: paths[0] },
+    selectedSurfaces: [],
+  });
+
+  it.each([
+    ['docs/guide.md', 'documentation'],
+    ['steering/product.md', 'steering text'],
+    ['.github/workflows/ci.yml', 'workflow file'],
+    ['.gitignore', 'ignore file'],
+    ['VERSION', 'VERSION'],
+  ])('classifies %s as %s and flags a whole-suite run that only it forced', (file, kind) => {
+    expect(nonCodeKind(file)).toBe(kind);
+    expect(forcedBy([file])).toContain(`only non-code files forced the whole-suite run: ${file} (${kind})`);
+  });
+
+  it('classifies a code path as not non-code, and does not flag a whole-suite run a code path forced', () => {
+    expect(nonCodeKind('src/app.js')).toBeNull();
+    const code = forcedBy(['src/app.js']);
+    expect(code).toContain('changed path `src/app.js` matches fallback glob `src/app.js`');
+    expect(code).not.toContain('only non-code files');
+    expect(forcedBy(['docs/guide.md', 'src/app.js'])).not.toContain('only non-code files');
+  });
+});
+
+describe('@SCN004 a manifest with zero validations warns without failing (#658 AC4)', () => {
+  it('records no_validation_registered in the artifact, prints it on the CLI, and leaves the ceiling null', async () => {
+    const root = await emptyProject();
+    change(root, 'src/app.js');
+    const explained = [];
+    const artifact = await verify(root, { onExplain: (text) => explained.push(text) });
+    const warning = { reasonCode: 'no_validation_registered', summary: 'steering/manifest.json registers no validation, so the gate ran nothing' };
+    expect(artifact.warnings).toEqual([warning]);
+    expect(artifact.ceiling).toBeNull();
+    expect(artifact.results).toEqual([]);
+    expect(explained[0]).toContain('Tests:\n  no change selection is declared');
+    expect(explained[0]).toContain('warning: no_validation_registered: steering/manifest.json registers no validation, so the gate runs nothing');
+    const { stdout, stderr } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main'], { runSelection, models: {} }));
+    expect(stderr).toContain(`warning: ${warning.reasonCode}: ${warning.summary}\n`);
+    expect(JSON.parse(stdout)).toMatchObject({ ok: true, ceiling: null, warnings: [warning] });
+  }, TIMEOUT);
+});
+
+describe('@SCN005 the --mode select JSON stays compatible (#658 AC5)', () => {
+  it('prints exactly the keys ok and selection on stdout, and the explanation only on stderr', async () => {
+    const root = await project();
+    change(root, 'src/app.js');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    const { stdout, stderr } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main', '--mode', 'select'], { runSelection, models: {} }));
+    const printed = JSON.parse(stdout);
+    expect(Object.keys(printed).sort()).toEqual(['ok', 'selection']);
+    expect(printed).toMatchObject({ ok: true, selection: { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] } });
+    expect(stdout).not.toContain('Gate selection');
+    expect(stderr).toContain('Gate selection for #42: 1 changed path(s)');
   }, TIMEOUT);
 });
