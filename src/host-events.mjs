@@ -393,3 +393,200 @@ export function materializePluginRootToolInput(input, root) {
   const path = materializePluginRootPath(input.path, root);
   return path === input.path ? input : { ...input, path };
 }
+
+// Merge guard (#657): every `gh pr merge` in a Bash command is read against its pull request's checks before the
+// command runs. Classification is pure; the hooks module runs the lookup and applies the verdict.
+
+// Options of `gh pr merge` that take a value, so the word after them is not the target.
+const MERGE_VALUE_LONG = new Set(["--subject", "--body", "--body-file", "--author-email", "--match-head-commit", "--repo"]);
+const MERGE_VALUE_SHORT = new Set(["-t", "-b", "-F", "-A", "-R"]);
+// Words that may precede a command in command position without changing which command runs.
+const MERGE_LEADING_WORDS = new Set(["!", "{", "if", "then", "else", "elif", "do", "while", "until", "exec"]);
+const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// Unquoted characters that end one command and start the next.
+const SHELL_SEPARATORS = new Set([";", "&", "|", "(", ")", "`", "\n", "\r"]);
+const MERGE_GREEN_BUCKETS = new Set(["pass", "skipping"]);
+
+/**
+ * The words and command separators of a Bash command. Quotes group their text into one word and hide separators
+ * inside it; a backslash escapes the next character outside single quotes. A word keeps its raw spelling, which
+ * shows whether it is an assignment, and its unquoted value.
+ */
+function shellTokens(command) {
+  const tokens = [];
+  let word = null;
+  const endWord = () => {
+    if (word !== null) tokens.push(word);
+    word = null;
+  };
+  const append = (raw, value) => {
+    word ??= { raw: "", value: "" };
+    word.raw += raw;
+    word.value += value;
+  };
+  let at = 0;
+  while (at < command.length) {
+    const char = command[at];
+    if (char === " " || char === "\t") {
+      endWord();
+      at += 1;
+    } else if (SHELL_SEPARATORS.has(char)) {
+      endWord();
+      tokens.push({ separator: true });
+      at += 1;
+    } else if (char === "\\") {
+      // A backslash before a line break continues the line; any other backslash escapes the next character.
+      if (command[at + 1] !== "\n") append(command.slice(at, at + 2), command[at + 1] ?? "");
+      at += 2;
+    } else if (char === "'") {
+      const close = command.indexOf("'", at + 1);
+      const end = close === -1 ? command.length : close + 1;
+      append(command.slice(at, end), command.slice(at + 1, close === -1 ? command.length : close));
+      at = end;
+    } else if (char === '"') {
+      let end = at + 1;
+      let value = "";
+      while (end < command.length && command[end] !== '"') {
+        if (command[end] === "\\" && end + 1 < command.length) {
+          value += command[end + 1];
+          end += 2;
+        } else {
+          value += command[end];
+          end += 1;
+        }
+      }
+      append(command.slice(at, Math.min(end + 1, command.length)), value);
+      at = end + 1;
+    } else {
+      append(char, char);
+      at += 1;
+    }
+  }
+  endWord();
+  return tokens;
+}
+
+/** The commands of a Bash command as word lists, split at every separator. */
+function commandWordLists(command) {
+  const lists = [[]];
+  for (const token of shellTokens(command)) {
+    if (token.separator === true) lists.push([]);
+    else lists.at(-1).push(token);
+  }
+  return lists;
+}
+
+/**
+ * The option at `words[index]` and the value it takes, if any: `end` is the index of the last word it used. A long
+ * option takes its value after `=` or as the next word; a short option takes the rest of its word or the next word,
+ * so `-Rowner/repo`, `-R owner/repo` and `-sR owner/repo` all give the repository.
+ */
+function readMergeOption(words, index) {
+  const value = words[index].value;
+  if (value.startsWith("--")) {
+    const equals = value.indexOf("=");
+    const name = equals === -1 ? value : value.slice(0, equals);
+    if (!MERGE_VALUE_LONG.has(name)) return { name, value: null, end: index };
+    if (equals !== -1) return { name, value: value.slice(equals + 1), end: index };
+    return { name, value: words[index + 1]?.value ?? null, end: index + 1 };
+  }
+  for (let at = 1; at < value.length; at += 1) {
+    const name = `-${value[at]}`;
+    if (!MERGE_VALUE_SHORT.has(name)) continue;
+    const rest = value.slice(at + 1);
+    if (rest.length > 0) return { name, value: rest, end: index };
+    return { name, value: words[index + 1]?.value ?? null, end: index + 1 };
+  }
+  return { name: null, value: null, end: index };
+}
+
+/** The `gh pr merge` invocation a command's words make, or null when they make none. */
+function mergeInvocation(words) {
+  let start = 0;
+  while (start < words.length && (SHELL_ASSIGNMENT.test(words[start].raw) || MERGE_LEADING_WORDS.has(words[start].value))) {
+    start += 1;
+  }
+  const [program, subcommand, verb] = words.slice(start, start + 3).map(word => word.value);
+  if (!/(^|\/)gh$/.test(program ?? "") || subcommand !== "pr" || verb !== "merge") return null;
+  let target = null;
+  let repo = null;
+  let operandsOnly = false;
+  for (let index = start + 3; index < words.length; index += 1) {
+    const value = words[index].value;
+    if (!operandsOnly && value === "--") {
+      operandsOnly = true;
+    } else if (!operandsOnly && value.startsWith("-") && value !== "-") {
+      const option = readMergeOption(words, index);
+      if (option.name === "-R" || option.name === "--repo") repo = option.value;
+      index = option.end;
+    } else if (target === null) {
+      target = value;
+    }
+  }
+  return { target, repo };
+}
+
+/**
+ * One entry per `gh pr merge` in command position of a Bash command, with its target (a number, URL or branch, or
+ * null for the current branch) and its `-R`/`--repo` value (or null). Text inside quotes is never a separator, and a
+ * command that merges nothing, including the controller and publication helper commands, yields `[]`.
+ */
+export function mergeGuardInvocations(command) {
+  if (typeof command !== "string") return [];
+  const invocations = [];
+  for (const words of commandWordLists(command)) {
+    const invocation = mergeInvocation(words);
+    if (invocation !== null) invocations.push(invocation);
+  }
+  return invocations;
+}
+
+/** The `gh pr checks` argv that reads the checks of a guarded merge's pull request. */
+export function mergeChecksArgv(invocation) {
+  const { target = null, repo = null } = invocation ?? {};
+  return [
+    "gh", "pr", "checks",
+    ...(target === null ? [] : [target]),
+    ...(repo === null ? [] : ["--repo", repo]),
+    "--json", "name,bucket",
+  ];
+}
+
+/** The JSON array `text` holds, or null when it holds none. */
+function jsonArray(text) {
+  if (!text.startsWith("[")) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The verdict on one guarded merge from the result of its `gh pr checks` lookup. A JSON array of checks is read
+ * whatever the exit code, since gh exits nonzero for pending or failing checks: a check whose bucket is not `pass`
+ * or `skipping` denies the merge and is named with its bucket. No array with a "no checks reported" error allows
+ * it. Any other result denies it, naming the lookup error, so an unreadable check state fails closed.
+ */
+export function mergeChecksVerdict(invocation, result) {
+  const who = invocation?.target ?? "the current branch";
+  const stdout = typeof result?.stdout === "string" ? result.stdout.trim() : "";
+  const stderr = typeof result?.stderr === "string" ? result.stderr : "";
+  const rows = jsonArray(stdout);
+  const isCheck = (row) => row !== null && typeof row === "object" && !Array.isArray(row);
+  if (rows !== null && rows.every(isCheck)) {
+    const notGreen = rows
+      .filter(row => !MERGE_GREEN_BUCKETS.has(row.bucket))
+      .map(row => `${row.name ?? "unnamed check"} (${String(row.bucket ?? "unknown")})`);
+    return notGreen.length === 0
+      ? { allow: true }
+      : { deny: `NMG SDLC: gh pr merge denied for ${who}: checks not green: ${notGreen.join(", ")}` };
+  }
+  if (rows === null && /no checks reported/i.test(stderr)) return { allow: true };
+  const firstLine = stderr.split(/\r?\n/).map(line => line.trim()).find(line => line.length > 0);
+  const reason = rows === null
+    ? (firstLine ?? `exit ${result?.exitCode ?? "unknown"}`)
+    : "gh returned a check that is not an object";
+  return { deny: `NMG SDLC: gh pr merge denied for ${who}: could not read checks: ${reason}` };
+}

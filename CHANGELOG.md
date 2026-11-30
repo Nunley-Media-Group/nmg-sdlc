@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Added
+
+- A session with the plugin loaded cannot run `gh pr merge` while any check on the pull request is failing, cancelled or pending, required or not, or while its checks cannot be read: the Bash call is denied before it runs, and the denial names each such check with its bucket, or the pull request and the lookup error (#657)
+
 ## [4.28.3] - 2026-11-29
 
 ### Changed

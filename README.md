@@ -74,6 +74,10 @@ Replace `42` with the actual GitHub issue number. Review and approve the interac
 
 The stage permission mode defaults to `auto`. Set `NMG_SDLC_WORKER_PERMISSION_MODE` in the controller's environment to `default`, `acceptEdits`, `auto`, `dontAsk`, or `bypassPermissions` to override it; any other value falls back to `auto`. Stage subagents inherit your Claude Code settings and permission rules, so a stricter mode can stop a stage at a permission prompt.
 
+### Merge guard
+
+A session with the plugin loaded cannot run `gh pr merge` while any check on the pull request is failing, cancelled or pending, required or not, or while its checks cannot be read. Before a Bash command runs, the hooks module reads the checks of each `gh pr merge` in it with `gh pr checks` and denies the call when a check is not green, naming each such check and its bucket. It also denies the call when the checks cannot be read, naming the pull request and the lookup error. A pull request whose checks all pass or are skipped, or that has no checks, merges as written. Commands that do not merge, and the controller's own merges (`sdlc-deliver.mjs` and `publish-approved-spec.mjs merge`), are not looked up. A merge without a target reads the branch of the session's working directory, and no session setting overrides the guard.
+
 ### Models
 
 Every step runs on the Claude Code model suited to its workload, and your session model is never changed. Execute stage subagents run on the model and effort that `steering/sdlc-models.json` sets for their stage. The four command files declare `model`, and `effort` when set, in their frontmatter. For the six interactive commands, the hooks module rewrites the model of each main-loop request, including the turns the plugin submits for the command, such as the write-spec Continue prompt. `/sdlc-execute` is not rewritten: its supervisor runs on your Opus or Fable session model. Subagent requests and the effort setting of those commands are left alone.

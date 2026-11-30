@@ -61,6 +61,9 @@ type World = {
   stops: string[]
   stopStatus: string
   listFails: boolean
+  // How the merge guard's `gh pr checks` lookup answers: its exit code, stdout and stderr, or a thrown error. Unset,
+  // the lookup throws, so a test that expects no lookup or a denial fails on an unexpected one (#657).
+  checks?: { exitCode: number; stdout: string; stderr: string } | { throws: string }
   agents: Record<string, string>
   messages: Record<string, { role: 'user' | 'assistant'; text: string; toolUses: never[] }[]>
   clock: ReturnType<typeof mock.clock>
@@ -159,6 +162,13 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   on('ui.log', () => ({ value: undefined }))
   on('process.run', (_, e) => {
     world.renders.push([...e.argv])
+    if (e.argv[0] === 'gh' && e.argv[1] === 'pr' && e.argv[2] === 'checks') {
+      // A refusal stands for a command that cannot start, so the run rejects with its reason.
+      const answer = world.checks
+      if (answer === undefined) return { deny: 'gh pr checks is not stubbed' } as never
+      if ('throws' in answer) return { deny: answer.throws } as never
+      return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (world.renderFails) {
       const stderr = world.renderStderr ?? '{"ok":false,"reasonCode":"project_runtime_invalid"}'
       return { value: { exitCode: 2, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } }
@@ -1726,4 +1736,93 @@ describe('write-spec publication recognition', () => {
     expect(world.prompts.map(({ text }) => text).join('\n')).not.toContain(CONTINUE_HEAD)
     expect(world.prompts[0]?.text).toContain('call ExitPlanMode now')
   })
+})
+
+describe('merge guard (#657)', () => {
+  const MERGE = 'gh pr merge 42 --squash'
+  const CHECKS_ARGV = ['gh', 'pr', 'checks', '42', '--json', 'name,bucket']
+  // The `gh` commands the hooks module looked up, in order.
+  const lookups = (world: World) => world.renders.filter(argv => argv[0] === 'gh')
+
+  for (const bucket of ['fail', 'cancel', 'pending']) {
+    test(`@SCN001 #657: a merge is denied while a check is in the ${bucket} bucket`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      world.checks = {
+        exitCode: 1,
+        stdout: JSON.stringify([{ name: 'Validate contribution evidence', bucket }, { name: 'build', bucket: 'pass' }]),
+        stderr: '',
+      }
+      const result = await $.tool.call({ tool: 'Bash', command: MERGE } as never)
+      expect(result).toEqual(expect.objectContaining({
+        deny: expect.stringContaining(`Validate contribution evidence (${bucket})`),
+      }))
+      expect(world.seen).not.toContain(MERGE)
+      expect(lookups(world)).toEqual([CHECKS_ARGV])
+    })
+  }
+
+  const greenAnswers: [string, NonNullable<World['checks']>][] = [
+    ['rows in the pass and skipping buckets', { exitCode: 0, stdout: JSON.stringify([{ name: 'build', bucket: 'pass' }, { name: 'docs', bucket: 'skipping' }]), stderr: '' }],
+    ['an empty array', { exitCode: 0, stdout: '[]', stderr: '' }],
+    ['"no checks reported on the \'x\' branch"', { exitCode: 1, stdout: '', stderr: "no checks reported on the 'x' branch" }],
+  ]
+  for (const [answer, checks] of greenAnswers) {
+    test(`@SCN002 #657: a merge answered by ${answer} runs exactly as written`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      world.checks = checks
+      const result = await $.tool.call({ tool: 'Bash', command: MERGE } as never)
+      expect((result as { deny?: unknown }).deny).toBeUndefined()
+      expect(world.seen.at(-1)).toBe(MERGE)
+      expect(lookups(world)).toEqual([CHECKS_ARGV])
+    })
+  }
+
+  const unreadableAnswers: [string, NonNullable<World['checks']>, string][] = [
+    ['exits 1 with "could not resolve to a PullRequest"', { exitCode: 1, stdout: '', stderr: 'could not resolve to a PullRequest' }, 'could not resolve to a PullRequest'],
+    ['throws "gh: command not found"', { throws: 'gh: command not found' }, 'gh: command not found'],
+    ['prints output that is not a JSON array', { exitCode: 0, stdout: '{"checks":[]}', stderr: '' }, 'exit 0'],
+  ]
+  for (const [failure, checks, error] of unreadableAnswers) {
+    test(`@SCN003 #657: a merge is denied when the check lookup ${failure}`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      world.checks = checks
+      const result = await $.tool.call({ tool: 'Bash', command: MERGE } as never)
+      // The denial names pull request 42 and the lookup's error, which a host may wrap in its own prefix.
+      expect(result).toEqual(expect.objectContaining({
+        deny: expect.stringMatching(/gh pr merge denied for 42: could not read checks: .*/),
+      }))
+      expect((result as { deny: string }).deny).toContain(error)
+      expect(world.seen).not.toContain(MERGE)
+    })
+  }
+
+  const controllerMerges = [
+    'node /plugin/scripts/sdlc-deliver.mjs deliver --issue 42',
+    'node /plugin/scripts/publish-approved-spec.mjs merge --issue 42 --dir specs/42-example',
+  ]
+  for (const command of controllerMerges) {
+    test(`@SCN004 #657: the controller command ${command} runs without a check lookup`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      const result = await $.tool.call({ tool: 'Bash', command, tool_use_id: 'controller' } as never)
+      expect((result as { deny?: unknown }).deny).toBeUndefined()
+      expect(world.seen.at(-1)).toBe(command)
+      expect(lookups(world)).toEqual([])
+    })
+  }
+
+  const notMerges = ['gh pr view 5', 'gh pr checks 5', 'git commit -m "gh pr merge 5"']
+  for (const command of notMerges) {
+    test(`@SCN005 #657: the command ${command} is not a merge and runs without a check lookup`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      const result = await $.tool.call({ tool: 'Bash', command } as never)
+      expect((result as { deny?: unknown }).deny).toBeUndefined()
+      expect(world.seen.at(-1)).toBe(command)
+      expect(lookups(world)).toEqual([])
+    })
+  }
 })
