@@ -306,6 +306,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
       id: 'repository.nmg-sdlc-smoke',
       provider: 'project.nmg-sdlc-smoke',
       required: true,
+      preparedBy: 'verify',
       when: { kind: 'always' },
       config: {
         issuesEnv: 'NMG_SDLC_SMOKE_ISSUES',
