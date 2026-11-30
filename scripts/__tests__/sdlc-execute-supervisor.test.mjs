@@ -846,9 +846,25 @@ describe('resultLines', () => {
       .toEqual(['/sdlc-execute stopped: worker_stop_failed: nmg-sdlc: stop refused by fixture', unconfirmed]);
   });
 
-  it('lists each delivered issue on success, or the output lines when nothing merged', () => {
-    expect(resultLines({ status: 0, stdout: '#42: verify passed\n#42: MERGED and CLOSED\n#42: branch cleanup: deleted 42-example and fast-forwarded main\n', stderr: '' }))
-      .toEqual(['#42: MERGED and CLOSED']);
+  it('@SCN004 keeps the MERGED line, the closing report and the timing line in output order on success (#659 AC4)', () => {
+    const stdout = [
+      '#42: verify passed',
+      '#42: MERGED and CLOSED',
+      '#42: AC1 First criterion — scenario 1 in a.test.mjs',
+      '#42: validations not run: none',
+      '#42: branch cleanup: deleted 42-example and fast-forwarded main',
+      '#42: time 3m00s in 2 stage runs — implement 2m00s, verify 1m00s',
+      '',
+    ].join('\n');
+    expect(resultLines({ status: 0, stdout, stderr: '' })).toEqual([
+      '#42: MERGED and CLOSED',
+      '#42: AC1 First criterion — scenario 1 in a.test.mjs',
+      '#42: validations not run: none',
+      '#42: time 3m00s in 2 stage runs — implement 2m00s, verify 1m00s',
+    ]);
+  });
+
+  it('lists the output lines when nothing merged', () => {
     expect(resultLines({ status: 0, stdout: 'No open spec-created issues.\n', stderr: '' }))
       .toEqual(['No open spec-created issues.']);
     expect(resultLines({ status: 0, stdout: '', stderr: '' })).toEqual([]);

@@ -380,6 +380,8 @@ describe('post-delivery branch cleanup (#523)', () => {
     { cwd: root }).status === 0;
   const delivered = (f) => { f.state.merged = true; f.state.closed = true; };
   const cleaned = '#42: branch cleanup: deleted 42-example and fast-forwarded main\n';
+  // The closing report of this fixture, which has no review record, verification report or gate artifact.
+  const unreadableReport = '#42: closing report: acceptance evidence could not be read\n#42: closing report: verification artifact could not be read\n#42: open related issues: none\n';
   // Fails only the command `when` matches; every other command reaches the fixture.
   const failing = (f, when) => (command, args, options) => (when(command, args)
     ? { status: 1, stdout: '', stderr: 'injected failure\n' } : f.run(command, args, options));
@@ -387,7 +389,7 @@ describe('post-delivery branch cleanup (#523)', () => {
   it('deletes the proven branch remotely and locally and fast-forwards the default branch (AC1, bare re-entry)', () => {
     const f = fixture();
     delivered(f);
-    expect(f.execute('')).toEqual({ status: 0, stdout: `#42: MERGED and CLOSED\n${cleaned}`, stderr: '' });
+    expect(f.execute('')).toEqual({ status: 0, stdout: `#42: MERGED and CLOSED\n${unreadableReport}${cleaned}`, stderr: '' });
     expect(remoteBranchExists(f.root)).toBe(false);
     expect(localBranchExists(f.root)).toBe(false);
     expect(git(f.root, 'branch', '--show-current')).toBe('main');
@@ -399,7 +401,7 @@ describe('post-delivery branch cleanup (#523)', () => {
     const f = fixture();
     delivered(f);
     git(f.root, 'push', 'origin', '--delete', '42-example');
-    expect(f.execute('')).toEqual({ status: 0, stdout: `#42: MERGED and CLOSED\n${cleaned}`, stderr: '' });
+    expect(f.execute('')).toEqual({ status: 0, stdout: `#42: MERGED and CLOSED\n${unreadableReport}${cleaned}`, stderr: '' });
     expect(localBranchExists(f.root)).toBe(false);
     expect(git(f.root, 'branch', '--show-current')).toBe('main');
   });
@@ -408,7 +410,7 @@ describe('post-delivery branch cleanup (#523)', () => {
     const f = fixture({ dirty: true });
     delivered(f);
     expect(f.execute('')).toEqual({ status: 0,
-      stdout: '#42: MERGED and CLOSED\n#42: branch cleanup skipped: worktree_dirty\n', stderr: '' });
+      stdout: `#42: MERGED and CLOSED\n${unreadableReport}#42: branch cleanup skipped: worktree_dirty\n`, stderr: '' });
     expect(git(f.root, 'branch', '--show-current')).toBe('42-example');
     expect(localBranchExists(f.root)).toBe(true);
     expect(remoteBranchExists(f.root)).toBe(true);
@@ -425,7 +427,7 @@ describe('post-delivery branch cleanup (#523)', () => {
       return response;
     };
     expect(f.execute('', { run })).toEqual({ status: 0,
-      stdout: '#42: MERGED and CLOSED\n#42: branch cleanup skipped: local_head_mismatch\n', stderr: '' });
+      stdout: `#42: MERGED and CLOSED\n${unreadableReport}#42: branch cleanup skipped: local_head_mismatch\n`, stderr: '' });
     expect(git(f.root, 'branch', '--show-current')).toBe('42-example');
     expect(remoteBranchExists(f.root)).toBe(true);
   });
@@ -441,7 +443,7 @@ describe('post-delivery branch cleanup (#523)', () => {
     git(f.root, 'checkout', '42-example');
     advanceOrigin(f.root);
     expect(f.execute('')).toEqual({ status: 0,
-      stdout: '#42: MERGED and CLOSED\n#42: branch cleanup skipped: pull_not_fast_forward\n', stderr: '' });
+      stdout: `#42: MERGED and CLOSED\n${unreadableReport}#42: branch cleanup skipped: pull_not_fast_forward\n`, stderr: '' });
     expect(git(f.root, 'branch', '--show-current')).toBe('main');
     expect(localBranchExists(f.root)).toBe(true);
   });
@@ -460,7 +462,7 @@ describe('post-delivery branch cleanup (#523)', () => {
   ])('reports %s and keeps only what the failed step leaves in place', (_reason, when, tail, kept) => {
     const f = fixture();
     delivered(f);
-    expect(f.execute('', { run: failing(f, when) })).toEqual({ status: 0, stdout: `#42: MERGED and CLOSED\n${tail}`, stderr: '' });
+    expect(f.execute('', { run: failing(f, when) })).toEqual({ status: 0, stdout: `#42: MERGED and CLOSED\n${unreadableReport}${tail}`, stderr: '' });
     expect(localBranchExists(f.root)).toBe(kept.localKept);
     expect(remoteBranchExists(f.root)).toBe(kept.remoteKept);
   });
@@ -470,7 +472,7 @@ describe('post-delivery branch cleanup (#523)', () => {
     delivered(f);
     git(f.root, 'push', '--force', 'origin', 'HEAD~1:refs/heads/42-example');
     expect(f.execute('')).toEqual({ status: 0,
-      stdout: `#42: MERGED and CLOSED\n#42: remote branch cleanup skipped: remote_head_mismatch\n${cleaned}`, stderr: '' });
+      stdout: `#42: MERGED and CLOSED\n${unreadableReport}#42: remote branch cleanup skipped: remote_head_mismatch\n${cleaned}`, stderr: '' });
     expect(remoteBranchExists(f.root)).toBe(true);
     expect(localBranchExists(f.root)).toBe(false);
     expect(git(f.root, 'branch', '--show-current')).toBe('main');
@@ -484,7 +486,7 @@ describe('post-delivery branch cleanup (#523)', () => {
       prs: { 10: mergedPr(10, 43, '43-next') },
     });
     expect(f.execute('#42 #43', { run })).toEqual({ status: 0,
-      stdout: `#42: MERGED and CLOSED\n${cleaned}#43: MERGED and CLOSED\n`, stderr: '' });
+      stdout: `#42: MERGED and CLOSED\n${unreadableReport}${cleaned}#43: MERGED and CLOSED\n#43: closing report: acceptance criteria could not be read\n#43: closing report: verification artifact could not be read\n#43: open related issues: none\n`, stderr: '' });
     expect(git(f.root, 'branch', '--show-current')).toBe('main');
     expect(f.state.starts).toEqual([]);
   });

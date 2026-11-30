@@ -20,7 +20,7 @@ describe('branch-first execute', () => {
   it('starts verification immediately from a clean implemented feature branch despite stale checkpoint', () => {
     const f = fixture();
     const response = f.execute('');
-    expect(response).toEqual({ status: 0, stdout: '#42: verify passed\n#42: deliver passed\n#42: MERGED and CLOSED\n#42: branch cleanup: deleted 42-example and fast-forwarded main\n', stderr: '' });
+    expect(response).toEqual({ status: 0, stdout: '#42: verify passed\n#42: deliver passed\n#42: MERGED and CLOSED\n#42: validations not run: none\n#42: open related issues: none\n#42: branch cleanup: deleted 42-example and fast-forwarded main\n', stderr: '' });
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['verify', 'deliver']);
     expect(f.state.merged && f.state.closed).toBe(true);
     expect(fs.readFileSync(path.join(f.root, '.nmg-sdlc/run.json'), 'utf8')).toContain('stale corrupted');
@@ -194,7 +194,7 @@ describe('branch-first execute', () => {
     f.state.merged = true;
     f.state.closed = true;
     f.state.labels = [];
-    expect(f.execute('')).toEqual({ status: 0, stdout: '#42: MERGED and CLOSED\n#42: branch cleanup: deleted 42-example and fast-forwarded main\n', stderr: '' });
+    expect(f.execute('')).toEqual({ status: 0, stdout: '#42: MERGED and CLOSED\n#42: closing report: acceptance evidence could not be read\n#42: closing report: verification artifact could not be read\n#42: open related issues: none\n#42: branch cleanup: deleted 42-example and fast-forwarded main\n', stderr: '' });
     expect(f.state.starts).toEqual([]);
   });
 
@@ -245,7 +245,7 @@ describe('branch-first execute', () => {
       prs: { 9: mergedPr(9, 42, '42-example'), 10: mergedPr(10, 43, '43-next') },
     });
     expect(f.execute('#42 #43', { run })).toEqual({ status: 0,
-      stdout: '#42: MERGED and CLOSED\n#43: MERGED and CLOSED\n', stderr: '' });
+      stdout: '#42: MERGED and CLOSED\n#42: closing report: acceptance evidence could not be read\n#42: closing report: verification artifact could not be read\n#42: open related issues: none\n#43: MERGED and CLOSED\n#43: closing report: acceptance criteria could not be read\n#43: closing report: verification artifact could not be read\n#43: open related issues: none\n', stderr: '' });
     expect(f.state.starts).toEqual([]);
     expect(git(f.root, 'branch', '--show-current')).toBe('main');
   });
@@ -461,7 +461,7 @@ describe('branch-first execute', () => {
       throw new Error(step);
     });
     expect(f.execute('#42')).toEqual({ status: 0,
-      stdout: '#42: implement passed\n#42: verify passed\n#42: deliver passed\n#42: MERGED and CLOSED\n#42: branch cleanup: deleted 42-example and fast-forwarded main\n', stderr: '' });
+      stdout: '#42: implement passed\n#42: verify passed\n#42: deliver passed\n#42: MERGED and CLOSED\n#42: validations not run: none\n#42: open related issues: none\n#42: branch cleanup: deleted 42-example and fast-forwarded main\n', stderr: '' });
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual([
       'verify', 'implement', 'verify', 'deliver',
     ]);
@@ -652,7 +652,7 @@ describe('branch-first execute', () => {
       issues: { 42: closedIssue(42, [closingRef(9)]) },
       prs: { 9: mergedPr(9, 42, '42-example') },
     });
-    expect(f.execute('#42', { run })).toEqual({ status: 0, stdout: '#42: MERGED and CLOSED\n', stderr: '' });
+    expect(f.execute('#42', { run })).toEqual({ status: 0, stdout: '#42: MERGED and CLOSED\n#42: closing report: acceptance criteria could not be read\n#42: validations not run: none\n#42: open related issues: none\n', stderr: '' });
     expect(deliveryCalls).toBe(1);
   });
 });

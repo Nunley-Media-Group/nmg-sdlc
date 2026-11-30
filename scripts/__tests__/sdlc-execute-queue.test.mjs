@@ -44,7 +44,7 @@ describe('parallel delivery: worktrees, review-first verify and the merge queue 
     });
     const response = f.execute('#42');
     expect(response).toMatchObject({ status: 0, stderr: '' });
-    expect(response.stdout).toContain('#42: MERGED and CLOSED\n#42: worktree cleanup: removed 42-example');
+    expect(response.stdout).toContain('#42: MERGED and CLOSED\n#42: validations not run: none\n#42: open related issues: none\n#42: worktree cleanup: removed 42-example');
     for (const reason of ['default_checkout_failed', 'issue_branch_unreadable', 'branch_checkout_failed', 'active_issue_conflict']) {
       expect(response.stdout + response.stderr).not.toContain(reason);
     }

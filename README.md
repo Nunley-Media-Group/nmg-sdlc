@@ -549,6 +549,18 @@ claude -p --resume <uuid> "/sdlc-execute --result"
 
 The result record is `.nmg-sdlc/execute/results/<uuid>.json`.
 
+### Closing report
+
+Right after `#N: MERGED and CLOSED`, and before any cleanup, the controller prints a closing report for the delivered issue. It reads the evidence from the issue's checkout before the delivered worktree is removed:
+
+- `#N: ACk <title> — <evidence>` for each acceptance criterion. The evidence is the passing review-record row's evidence, else the Pass row's Evidence cell in the spec's `verification-report.md`, else `not verified`.
+- `#N: validations not run: <id> (<status>), ...` naming each registered validation in the gate artifact whose effective status is not `passed`, or `#N: validations not run: none`.
+- `#N: open related issues: #M, ...` listing, in ascending order, the issues that the spec files or the issue body reference and that are still open (not pull requests), or `#N: open related issues: none`.
+
+A source that cannot be read is reported in place of its lines as `#N: closing report: <part> could not be read`, where `<part>` is `acceptance criteria`, `acceptance evidence`, `verification artifact` or `related issues`. The delivery still ends as `#N: MERGED and CLOSED` with exit status 0.
+
+The headless result record (`.nmg-sdlc/execute/results/<session>.json`) keeps, for each delivered issue, the `#N: MERGED and CLOSED` line, its closing report lines and its `#N: time ...` timing line, in output order. It drops the other progress lines, such as branch cleanup.
+
 ### Post-delivery branch cleanup
 
 When the controller proves an issue delivered on its own issue branch (exact-head merged pull request and issue `CLOSED`), it prints `#N: MERGED and CLOSED` and then cleans up in this order:

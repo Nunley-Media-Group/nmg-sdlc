@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Added
+
+- `/sdlc-execute` prints a closing report after each `#N: MERGED and CLOSED` line: one `#N: ACk <title> — <evidence>` line per acceptance criterion, `#N: validations not run: ...` naming each registered validation that did not pass, and `#N: open related issues: ...` listing the referenced issues that are still open; a source that cannot be read is reported in place of its lines, and the headless result keeps the report with the timing line (#659)
+
 ## [4.32.0] - 2026-11-30
 
 ### Added

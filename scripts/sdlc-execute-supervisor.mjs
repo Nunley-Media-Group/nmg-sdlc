@@ -16,6 +16,7 @@ import {
   releaseControllerLease,
 } from './sdlc-controller-lease.mjs';
 import { createFileHost } from './sdlc-execute-host.mjs';
+import { CLOSING_REPORT_LINE } from './sdlc-closing-report.mjs';
 import { leaveMergeQueue } from './sdlc-shared-state.mjs';
 import {
   parseArgs,
@@ -184,15 +185,19 @@ function workerOutput(worker) {
   return `NMG_SDLC_EXECUTE_WORKER: ${JSON.stringify({ issue: worker.issue, stage: worker.stage, agentId: worker.agentId })}\n`;
 }
 const UNCONFIRMED_STOP_LINE = /^stage worker \S+: stop not confirmed$/;
-/** The controller's final result lines: each delivered issue's `MERGED and CLOSED` line on success, otherwise one
- * `/sdlc-execute stopped:` line naming the diagnosis. Every stage worker whose stop was not confirmed is named after
- * those lines, on either branch. */
+const MERGED_LINE = /^#\d+: MERGED and CLOSED$/;
+const TIMING_LINE = /^#\d+: time .+$/;
+/** The controller's final result lines: on success, each delivered issue's `MERGED and CLOSED` line with its closing
+ * report lines and timing line, in output order, and no other progress line; otherwise one `/sdlc-execute stopped:`
+ * line naming the diagnosis. Every stage worker whose stop was not confirmed is named after those lines, on either
+ * branch. */
 export function resultLines(result) {
   const lines = result.stdout.split(/\r?\n/);
   const unconfirmed = lines.filter((line) => UNCONFIRMED_STOP_LINE.test(line));
   if (result.status === 0) {
-    const merged = lines.filter((line) => /^#\d+: MERGED and CLOSED$/.test(line));
-    const delivered = merged.length ? merged : lines.filter((line) => line.trim().length > 0 && !UNCONFIRMED_STOP_LINE.test(line));
+    const delivered = lines.some((line) => MERGED_LINE.test(line))
+      ? lines.filter((line) => MERGED_LINE.test(line) || TIMING_LINE.test(line) || CLOSING_REPORT_LINE.test(line))
+      : lines.filter((line) => line.trim().length > 0 && !UNCONFIRMED_STOP_LINE.test(line));
     return [...delivered, ...unconfirmed];
   }
   const detail = `${result.stderr}\n${result.stdout}`.split(/\r?\n/)
