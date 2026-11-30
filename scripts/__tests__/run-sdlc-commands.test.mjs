@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { INTERACTIVE_ONLY_EXIT } from '../exercise-claude.mjs';
-import { canRunHeadless, main, parseRunnerArgs, runCommandList } from '../run-sdlc-commands.mjs';
+import { canRunHeadless, main, parseRunnerArgs, runCommandList, usage } from '../run-sdlc-commands.mjs';
 
 let workdir;
 beforeEach(() => {
@@ -107,6 +107,25 @@ describe('@SCN002 One JSON result file per run (#661 AC2)', () => {
       resultText: 'status report',
       startedAt: expect.any(String),
     });
+  });
+
+  // A malformed "--out" starts no run, so no result file or directory is written; the usage error is the failure side of this start option.
+  it.each([
+    ['with no directory', ['--out']],
+    ['followed by "--" instead of a directory', ['--out', '--', '/sdlc-status']],
+  ])('records no result file and exits 2 with the usage on stderr when "--out" is given %s', async (_label, outArgs) => {
+    const project = makeProject();
+    const stub = stubRunner();
+    const stdout = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    const code = await main(['--cwd', project, ...outArgs], { runCommand: stub.runCommand });
+
+    expect(code).toBe(2);
+    expect(stderr.mock.calls.map(([text]) => text).join('')).toBe(`--out requires a value\n${usage()}`);
+    expect(stub.calls).toEqual([]);
+    expect(stdout).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(project, '.nmg-sdlc'))).toBe(false);
   });
 });
 
