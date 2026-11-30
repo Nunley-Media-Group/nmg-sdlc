@@ -33,7 +33,6 @@
     "scripts/__tests__/sdlc-review.test.mjs",
     "scripts/__tests__/sdlc-shared-state.test.mjs",
     "scripts/__tests__/sdlc-status.test.mjs",
-    "scripts/__tests__/sdlc-verification-runtime.test.mjs",
     "scripts/__tests__/sdlc-verify-full.test.mjs",
     "scripts/__tests__/sdlc-worktree.test.mjs",
     "scripts/__tests__/skill-creator-resolution.test.mjs",

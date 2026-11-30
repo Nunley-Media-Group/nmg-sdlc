@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { canonicalJson, loadSteeringRuntime, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
+import { canonicalJson, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
 import { acquireHeavySlot } from "./heavy-pool.mjs";
 import { globRegex, matches } from "./sdlc-glob.mjs";
 import { explainSelection } from "./sdlc-selection-explanation.mjs";
@@ -14,6 +14,8 @@ import { CANCEL_GRACE_MS, terminateOwnedProcessGroup, terminateOwnedProcessGroup
 
 const SAFE_ENV = ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
 const RESULT_STATUSES = new Set(["passed", "failed", "incomplete", "skipped", "not_applicable"]);
+// An implement-stage entry for a `preparedBy: "verify"` validation: not run, not a result, and it caps nothing.
+const LEFT_FOR_VERIFY = "left_for_verify";
 // The artifact warning of a manifest that registers no validation: the gate passes with nothing run, and says so.
 const noValidationWarnings = () => [{ reasonCode: "no_validation_registered", summary: "steering/manifest.json registers no validation, so the gate ran nothing" }];
 function hash(value) { return `sha256:${createHash("sha256").update(value).digest("hex")}`; }
@@ -303,7 +305,7 @@ function worseCeiling(first, second) {
 }
 export function verificationCeiling(results, coverage = { complete: true }) {
   if (!coverage.complete) return "Incomplete";
-  const required = results.filter((result) => result.required && result.applicable);
+  const required = results.filter((result) => result.required && result.applicable && result.effectiveStatus !== LEFT_FOR_VERIFY);
   if (required.some((result) => result.effectiveStatus === "incomplete")) return "Incomplete";
   if (required.some((result) => result.effectiveStatus !== "passed")) return "Fail";
   return null;
@@ -576,8 +578,10 @@ function selectionModels(projectRoot) {
 }
 export async function runSteeringValidations({ projectRoot, issue, specDir, baseRef = "main", verificationRunId = null, signal, spawnCommand,
   tier: requestedTier = "pre-merge", acquireSlot = acquireHeavySlot, runCoverage = runCoverageCommand, runSelection, models, selectOnly = false,
-  limits = {}, reuse = true, onExplain = () => {} } = {}) {
+  limits = {}, reuse = true, onExplain = () => {}, stage = null } = {}) {
   const root = resolve(projectRoot);
+  // The implement worker's run leaves each `preparedBy: "verify"` validation for verify, which prepares it; no other stage is named.
+  const implementStage = stage === "implement";
   // `pre-merge` runs the untiered and `change` validations; `full` runs only the `full` ones.
   const tier = requestedTier === "full" ? "full" : "change";
   const recordedTier = tier === "full" ? "full" : "pre-merge";
@@ -640,6 +644,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       && !carry.artifact.selection?.rejection) {
       const entries = runtime.validations.map((validation) => {
         if (!applies(validation)) return { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null };
+        // An implement run leaves a verify-prepared validation for verify, so no earlier passed result stands in for it.
+        if (implementStage && validation.preparedBy === PREPARED_BY_VERIFY) return null;
         const earlier = carriable(validation);
         return earlier ? carried(validation, earlier, earlier.entry.selection ? { selection: earlier.entry.selection } : {}) : null;
       });
@@ -724,6 +730,10 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           result: resultEnvelope("passed", "no bound surface is selected for this change", request.identity,
             [{ kind: "selection", summary: "surface_not_selected: no bound surface selected", headSha: request.identity.headSha }]) };
       }
+      // Not run and not deferred: verify prepares and runs it at the head that merges. It takes no heavy-job slot.
+      if (implementStage && validation.preparedBy === PREPARED_BY_VERIFY) {
+        return { ...base(validation), applicable: true, effectiveStatus: LEFT_FOR_VERIFY, preparedBy: PREPARED_BY_VERIFY, request, result: null };
+      }
       if (deferred) {
         const defer = resultEnvelope("incomplete", "deferred until required local validations pass", request.identity);
         return { ...base(validation), applicable: true, effectiveStatus: "incomplete", request, result: defer };
@@ -770,6 +780,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     // The ceiling the selection itself sets: a rejection fails the gate even when it fails no applicable validation,
     // and a selection whose checks could not run (an opted-in result that did not pass) never passes it.
     let selectionCeiling = null;
+    // A required result that is not yet passing defers the project providers. One left for verify is not a failure to wait on.
+    const unfinished = (entry) => entry.effectiveStatus !== "passed" && entry.effectiveStatus !== LEFT_FOR_VERIFY;
     for (const validation of runtime.validations) {
       if (!applies(validation)) {
         resultById.set(validation.id, { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null });
@@ -778,7 +790,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       if (validation.provider === "builtin.command" && (validation.required || optedIn(validation))) {
         const entry = await execute(validation);
         resultById.set(validation.id, entry);
-        if (validation.required && entry.effectiveStatus !== "passed") requiredLocalPassed = false;
+        if (validation.required && unfinished(entry)) requiredLocalPassed = false;
       }
     }
     // The selection checks: changed lines covered by the selected tests, then every changed path accounted for.
@@ -835,7 +847,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       }
       // A required result the checks failed defers the project providers, as a failed local command does.
       if (runtime.validations.some((validation) => validation.required && resultById.get(validation.id)?.applicable
-        && resultById.get(validation.id).effectiveStatus !== "passed")) requiredLocalPassed = false;
+        && unfinished(resultById.get(validation.id)))) requiredLocalPassed = false;
     }
     // Phase 2: non-local-required applicable validations. Unflagged ones run one at a time in manifest order;
     // the `concurrent: true` ones all start together at the first one's position. `execute` never rejects,
@@ -857,7 +869,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       .map((entry) => (entry.request && Object.hasOwn(entry.request, "changedPaths") ? { ...entry, request: withoutChangedPaths(entry.request) } : entry));
     const coverage = validationResultCoverage(runtime.validations, results);
     if (rejection) selectionCeiling = worseCeiling(selectionCeiling, "Fail");
+    const leftForVerify = results.filter((entry) => entry.effectiveStatus === LEFT_FOR_VERIFY).map((entry) => entry.id);
     const artifact = { schemaVersion: 1, issue: whole ? null : Number(issue), generatedAt: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(), durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef: whole ? null : baseRef, ...(runtime.tiered || whole ? { tier: recordedTier } : {}), ceiling: worseCeiling(verificationCeiling(results, coverage), selectionCeiling), changedPaths: paths, coverage,
+      ...(leftForVerify.length ? { leftForVerify } : {}),
       ...(runtime.validations.length === 0 ? { warnings: noValidationWarnings() } : {}),
       ...(selection ? { selection: { prompt: selection.prompt, model: selection.model, effort: selection.effort, mode: selection.mode,
         reason: docsOnly ? "selection_empty" : selection.reason, fallbackPath: selection.fallbackPath, tests: selection.tests, surfaces: selectedSurfaces,

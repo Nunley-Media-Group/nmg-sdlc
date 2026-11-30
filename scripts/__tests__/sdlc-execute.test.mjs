@@ -655,4 +655,87 @@ describe('branch-first execute', () => {
     expect(f.execute('#42', { run })).toEqual({ status: 0, stdout: '#42: MERGED and CLOSED\n#42: closing report: acceptance criteria could not be read\n#42: validations not run: none\n#42: open related issues: none\n', stderr: '' });
     expect(deliveryCalls).toBe(1);
   });
+
+  it('@SCN002 routes a published head whose gate left a validation for verify to verify, with no failure recorded', () => {
+    const f = fixture();
+    // A failing gate at the starting head sends the branch to implement first.
+    failSmokeGate(f);
+    f.setWorker(({ step, passGate, state }) => {
+      if (step === 'implement') {
+        commitSource(f, 'fix: smoke #42');
+        writeGateRecord(f, [['repository.tests', 'passed'], ['repository.nmg-sdlc-smoke', 'left_for_verify']], null);
+        return { status: 'passed', next: 'verify' };
+      }
+      if (step === 'verify') { passGate(); return { status: 'passed', next: 'deliver' }; }
+      if (step === 'deliver') { state.merged = true; state.closed = true; return { status: 'passed', next: null }; }
+      throw new Error(step);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['implement', 'verify', 'deliver']);
+  });
+
+  it('@SCN005 routes a gate with one left-for-verify result and one failed required validation to implement, naming only the failed one', () => {
+    const f = fixture();
+    failSmokeGate(f);
+    let implementations = 0;
+    f.setWorker(({ step, passGate, state }) => {
+      if (step === 'implement') {
+        implementations += 1;
+        commitSource(f, `fix: attempt ${implementations} #42`);
+        if (implementations === 1) {
+          writeGateRecord(f, [['repository.tests', 'failed'], ['repository.nmg-sdlc-smoke', 'left_for_verify']], 'Fail');
+        } else {
+          writeGateRecord(f, [['repository.tests', 'passed'], ['repository.nmg-sdlc-smoke', 'left_for_verify']], null);
+        }
+        return { status: 'passed', next: 'verify' };
+      }
+      if (step === 'verify') { passGate(); return { status: 'passed', next: 'deliver' }; }
+      if (step === 'deliver') { state.merged = true; state.closed = true; return { status: 'passed', next: null }; }
+      throw new Error(step);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['implement', 'implement', 'verify', 'deliver']);
+    // The repair names the failed validation alone; the one left for verify is not in the recorded failure.
+    const repair = f.state.prompts[1].prompt;
+    expect(repair).toContain('Current registered gate is Fail: repository.tests');
+    expect(repair).not.toContain('Current registered gate is Fail: repository.tests, repository.nmg-sdlc-smoke');
+  });
 });
+
+// Makes the checkout's gate fail on the smoke validation at its current head, as a previous implement left it.
+function failSmokeGate(f) {
+  f.passGate();
+  const artifactPath = path.join(f.root, '.nmg-sdlc/verification/42.json');
+  const artifact = JSON.parse(fs.readFileSync(artifactPath, 'utf8'));
+  artifact.results[1].effectiveStatus = 'failed';
+  artifact.results[1].result.status = 'failed';
+  artifact.ceiling = 'Fail';
+  fs.writeFileSync(artifactPath, JSON.stringify(artifact));
+}
+// Commits one source change on the issue branch and pushes it, leaving the untracked runtime state alone.
+function commitSource(f, message) {
+  fs.writeFileSync(path.join(f.root, 'implemented.txt'), `${message}\n`);
+  git(f.root, 'add', 'implemented.txt');
+  git(f.root, 'commit', '-m', message);
+  git(f.root, 'push', 'origin', 'HEAD:42-example');
+}
+// The gate record an implement run writes at its head: `statuses` are [id, effectiveStatus] pairs.
+function writeGateRecord(f, statuses, ceiling) {
+  const head = git(f.root, 'rev-parse', 'HEAD');
+  const results = statuses.map(([id, effectiveStatus]) => ({
+    id,
+    provider: id === 'repository.nmg-sdlc-smoke' ? 'project.nmg-sdlc-smoke' : 'builtin.command',
+    required: true,
+    applicable: true,
+    effectiveStatus,
+    ...(effectiveStatus === 'left_for_verify'
+      ? { preparedBy: 'verify', result: null }
+      : { result: { schemaVersion: 1, status: effectiveStatus, summary: `${id} ${effectiveStatus}`, evidence: [] } }),
+  }));
+  const leftForVerify = results.filter((item) => item.effectiveStatus === 'left_for_verify').map((item) => item.id);
+  fs.mkdirSync(path.join(f.root, '.nmg-sdlc/verification'), { recursive: true });
+  fs.writeFileSync(path.join(f.root, '.nmg-sdlc/verification/42.json'), `${JSON.stringify({ schemaVersion: 1, issue: 42,
+    identity: { headSha: head },
+    coverage: { complete: true, declared: results.length, recorded: results.length, missing: [], duplicate: [], unknown: [] },
+    results, ceiling, ...(leftForVerify.length ? { leftForVerify } : {}) })}\n`);
+}
