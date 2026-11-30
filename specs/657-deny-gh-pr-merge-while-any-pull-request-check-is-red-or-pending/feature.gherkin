@@ -1,0 +1,70 @@
+**Issue**: #657
+**Date**: 2026-11-29
+**Status**: Approved
+**Author**: Rich Nunley
+
+# File: hooks/register.test.ts
+# Generated from: specs/657-deny-gh-pr-merge-while-any-pull-request-check-is-red-or-pending/requirements.md
+Feature: Deny gh pr merge while any pull request check is red or pending
+
+  @SCN001
+  Scenario Outline: A merge is denied while a check is not green
+    Given pull request 42 has a check "Validate contribution evidence" in the "<bucket>" bucket that is not required
+    When a session runs "gh pr merge 42 --squash"
+    Then the call is denied
+    And the denial names "Validate contribution evidence (<bucket>)"
+
+    Examples:
+      | bucket  |
+      | fail    |
+      | cancel  |
+      | pending |
+
+  @SCN002
+  Scenario Outline: A green or check-less pull request merges unchanged
+    Given gh pr checks for pull request 42 answers <answer>
+    When a session runs "gh pr merge 42 --squash"
+    Then the command runs exactly as written
+
+    Examples:
+      | answer                                     |
+      | rows in the "pass" and "skipping" buckets  |
+      | an empty array                             |
+      | "no checks reported on the 'x' branch"     |
+
+  @SCN003
+  Scenario Outline: An unreadable check state fails closed
+    Given the check lookup for pull request 42 <failure>
+    When a session runs "gh pr merge 42 --squash"
+    Then the call is denied
+    And the denial names pull request 42 and the lookup error
+
+    Examples:
+      | failure                                              |
+      | exits 1 with "could not resolve to a PullRequest"    |
+      | throws "gh: command not found"                       |
+
+  @SCN004
+  Scenario Outline: Controller merge commands pass through without a lookup
+    Given a session runs "<command>"
+    When the hooks module handles the Bash call
+    Then no gh pr checks lookup runs
+    And the command runs exactly as written
+
+    Examples:
+      | command                                                                               |
+      | node /plugin/scripts/sdlc-deliver.mjs deliver --issue 42                              |
+      | node /plugin/scripts/publish-approved-spec.mjs merge --issue 42 --dir specs/42-example |
+
+  @SCN005
+  Scenario Outline: Commands that are not merges are untouched
+    Given a session runs "<command>"
+    When the hooks module handles the Bash call
+    Then no gh pr checks lookup runs
+    And the command runs exactly as written
+
+    Examples:
+      | command                          |
+      | gh pr view 5                     |
+      | gh pr checks 5                   |
+      | git commit -m "gh pr merge 5"    |
