@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.31.0] - 2026-11-30
+
 ### Added
 
 - `node scripts/fallback-replay-audit.mjs [N]` replays the last N (default 40) merged pull requests against the manifest's whole-suite fallback paths and reports, per fallback glob, how many pull requests it forced and how many of those touched only non-code files; it writes a JSON report and prints a table, and changes no tracked file (#660)
