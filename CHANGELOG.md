@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.30.0] - 2026-11-30
+
 ### Added
 
 - The verification gate prints an explanation of its change selection on stderr before any validation runs: each validation and selected test with its reason, the fallback glob that forced a whole-suite run (flagged when only non-code files forced it), and a `no_validation_registered` warning when the manifest registers no validation (#658)
