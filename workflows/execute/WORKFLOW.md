@@ -49,6 +49,8 @@ Every `supervise`, `decide` and `wait` call returns within nine minutes, inside 
 
 The controller validates `steering/sdlc-models.json` before it calls Git, GitHub, or any stage worker. When that file is absent or lacks keys, a finished controller's output starts with one `Warning: steering/sdlc-models.json …` line. Pass it through with the rest of the output: it means plugin defaults are in use, not a failure, and it does not change the exit code. When the controller exits 2 with stderr beginning `steering/sdlc-models.json:`, the stage configuration is invalid. Stop and print that line, which names the file, the key, and the value, so the person can fix that key. This session never edits the file. `steering/test-layers.json` is checked the same way, with no defaults warning: an exit 2 with stderr beginning `steering/test-layers.json:`, or a run that stops with `test_layers_invalid: steering/test-layers.json: …` because the issue worktree's copy is invalid, names the file and the offending field. Stop and print that line; this session never edits that file either.
 
+Right after `#N: MERGED and CLOSED`, a finished controller's stdout carries that issue's closing report: one `#N: ACk <title> — <evidence>` line per acceptance criterion, `#N: validations not run: ...`, `#N: open related issues: ...`, and `#N: closing report: <part> could not be read` for a source it could not read. The issue's `#N: time ...` timing line follows. Pass these lines through and repeat them in your reply: they are the person's summary of what was proven and what remains open. An unreadable part is not a delivery failure and does not change the exit code.
+
 A finished controller's stdout may also include post-delivery cleanup lines after `#N: MERGED and CLOSED`: `#N: branch cleanup: deleted <branch> and fast-forwarded <default>` on success, or a warning `#N: branch cleanup skipped: <reasonCode>` or `#N: remote branch cleanup skipped: <reasonCode>`. Pass these lines through with the rest of the output. A cleanup warning is not a delivery failure: it does not change the exit code or the delivery result, so do not rerun, repair, or halt because of it. Do not clean up the branch or the default checkout by hand; the controller owns that step.
 
 ## Parallel delivery
@@ -91,7 +93,7 @@ A run that resolves no issue set stops in **Select specified issues** and never 
 
 The goal is judged from your replies alone, so print the completion lines in the reply itself:
 
-- After the controller finishes, repeat every `#N: MERGED and CLOSED` line from its output verbatim in your reply.
+- After the controller finishes, repeat every `#N: MERGED and CLOSED` line from its output verbatim in your reply, each followed by that issue's closing report lines.
 - On a `halt` decision or a non-remediable controller exit, print `/sdlc-execute stopped: <diagnosis>` as the reply's last line.
 - The person can run `/goal clear` to stop the goal-driven continuation.
 
@@ -102,7 +104,7 @@ A headless run starts the controller from the command line and stays alive until
 - If the session is lost anyway, its heartbeat goes stale. The supervisor then stops the controller, releases its lease and merge-queue entry, and records `/sdlc-execute stopped: supervising_session_lost`. Rerun `/sdlc-execute #N`: it resumes from branch evidence, and a gate that the lost session cut off (every non-passing required check `incomplete`, none `failed`) runs again at the same head rather than going back to implement.
 
 - Start one with `claude -p --session-id <uuid> --plugin-dir <nmg-sdlc checkout> "/sdlc-execute #N"` on an Opus or Fable model. Choose the `<uuid>` yourself so the result can be recovered later.
-- The run's last output is the controller's final result lines: `#N: MERGED and CLOSED` for each delivered issue, or `/sdlc-execute stopped: <diagnosis>`.
+- The run's last output is the controller's final result lines: for each delivered issue, `#N: MERGED and CLOSED` followed by its closing report lines and its `#N: time ...` line, or `/sdlc-execute stopped: <diagnosis>`.
 - `claude -p --resume <uuid> "/sdlc-execute --result"` prints those recorded lines and exits with the controller's exit status. The record is `.nmg-sdlc/execute/results/<uuid>.json`. When no record exists, it prints `No /sdlc-execute result is recorded for session <uuid>.` and exits 2. It changes nothing.
 - Only `/sdlc-execute` runs headless. Interactive commands, such as `/sdlc-draft-issue` and `/sdlc-write-spec`, need the TUI's plan and question tools: headless, they print `Run /<name> in the TUI.` and exit 2.
 

@@ -84,13 +84,14 @@ function deliveredCheckout({ requirements = REQUIREMENTS, design = '# Design\n' 
 }
 
 // A fake `gh issue view` that answers the body and the state of each referenced issue.
-function fakeGh({ body = '', states = {}, fail = () => false } = {}) {
+function fakeGh({ body = '', states = {}, pulls = [], fail = () => false } = {}) {
   return (command, args) => {
     if (command !== 'gh' || args[0] !== 'issue' || args[1] !== 'view') throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
     if (fail(args)) return { status: 1, stdout: '', stderr: 'fixture lookup failed' };
     if (args[4] === 'body') return { status: 0, stdout: JSON.stringify({ body }), stderr: '' };
     const number = Number(args[2]);
-    return { status: 0, stdout: JSON.stringify({ number, state: states[number] ?? 'OPEN', url: `https://github.com/example/repo/issues/${number}` }), stderr: '' };
+    const kind = pulls.includes(number) ? 'pull' : 'issues';
+    return { status: 0, stdout: JSON.stringify({ number, state: states[number] ?? 'OPEN', url: `https://github.com/example/repo/${kind}/${number}` }), stderr: '' };
   };
 }
 
@@ -113,7 +114,8 @@ describe('closingReport', () => {
 
   it('@SCN003 lists referenced issues that are still open, excluding the delivered issue (#659 AC3)', () => {
     const cwd = deliveredCheckout({ requirements: `${REQUIREMENTS}\nDepends on #7, #9 and #42.\n` });
-    const run = fakeGh({ body: 'Follows #12.', states: { 7: 'OPEN', 9: 'CLOSED', 12: 'OPEN' } });
+    // #15 is an open pull request, which is not a related issue.
+    const run = fakeGh({ body: 'Follows #12 and #15 in colour #1e1e1e.', states: { 7: 'OPEN', 9: 'CLOSED', 12: 'OPEN', 15: 'OPEN' }, pulls: [15] });
     const lines = closingReport({ cwd, issue: 42, run });
     expect(lines).toContain('#42: open related issues: #7, #12');
   });

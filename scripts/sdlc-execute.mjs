@@ -1250,10 +1250,11 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         const evidence = branchIssue ? statusEvidence(at, run, sleep) : null;
         if (branchIssue && completed(at, run, issue, current.branch, current.head)) {
           output.push(`#${issue}: MERGED and CLOSED`);
-          // The report reads the delivered checkout, so it is written before any worktree or branch cleanup.
-          output.push(...closingReport({ cwd: at, issue, run }));
           leaveQueue();
           try { clearInFlight(cwd, issue, { run, env }); } catch { /* nothing recorded */ }
+          // The report reads the delivered checkout, so it is written after the queue is released but before any
+          // worktree or branch cleanup.
+          output.push(...closingReport({ cwd: at, issue, run }));
           let linked = false;
           try { linked = isLinkedWorktree(cwd, run); } catch { /* treated as the primary checkout */ }
           if (!samePath(at, cwd)) {

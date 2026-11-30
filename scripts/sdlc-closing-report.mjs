@@ -112,7 +112,8 @@ function referencedNumbers(texts, issue) {
   const numbers = new Set();
   const self = Number(issue);
   for (const text of texts) {
-    for (const match of String(text).matchAll(/#(\d+)/g)) {
+    // A whole `#N` token only, so a hex colour such as `#1e1e1e` or an `&#39;` entity is not looked up.
+    for (const match of String(text).matchAll(/(?<![\w&])#(\d+)\b/g)) {
       const number = Number(match[1]);
       if (number > 0 && number !== self) numbers.add(number);
     }
