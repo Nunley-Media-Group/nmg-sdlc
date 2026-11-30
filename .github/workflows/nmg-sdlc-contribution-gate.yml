@@ -1,5 +1,5 @@
 # nmg-sdlc-managed: contribution-gate
-# nmg-sdlc-managed-version: 8
+# nmg-sdlc-managed-version: 9
 name: nmg-sdlc contribution gate
 
 on:
@@ -13,6 +13,7 @@ permissions:
 jobs:
   contribution-gate:
     name: Validate nmg-sdlc contribution evidence
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - name: Check issue, spec, path, steering, and verification evidence

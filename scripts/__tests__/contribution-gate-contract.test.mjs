@@ -16,13 +16,13 @@ function workflowTemplate() {
 }
 
 describe('@SCN002 contribution gate contract (issues #125, #143, and current repository rewrite)', () => {
-  test('shared reference defines managed version 8, lifecycle status, and collision rules', () => {
+  test('shared reference defines managed version 9, lifecycle status, and collision rules', () => {
     const contract = read('references/contribution-gate.md');
 
     expect(contract).toContain('.github/workflows/nmg-sdlc-contribution-gate.yml');
     expect(contract).toContain('# nmg-sdlc-managed: contribution-gate');
-    expect(contract).toContain('# nmg-sdlc-managed-version: 8');
-    expect(contract).toContain('| Current numeric version | `8` |');
+    expect(contract).toContain('# nmg-sdlc-managed-version: 9');
+    expect(contract).toContain('| Current numeric version | `9` |');
     expect(contract).toContain('Workflow: created | updated | already present | skipped');
     expect(contract).toContain('skipped (unmanaged file at path)');
     expect(contract).toContain('skipped (newer managed version)');
@@ -97,5 +97,30 @@ describe('@SCN002 contribution gate contract (issues #125, #143, and current rep
     expect(guide).toContain('Spec-only write-spec');
     expect(guide).not.toContain('Spike/ADR');
     expect(changelog).toContain('issue #143');
+  });
+});
+
+describe('skip the contribution gate on draft pull requests (issue #674)', () => {
+  function jobBlock(workflow) {
+    const start = workflow.indexOf('  contribution-gate:\n');
+    expect(start).toBeGreaterThanOrEqual(0);
+    return workflow.slice(start, workflow.indexOf('    steps:\n', start));
+  }
+
+  test('@SCN001 #674: the template and the live gate skip the job for draft pull requests', () => {
+    for (const workflow of [workflowTemplate(), read('.github/workflows/nmg-sdlc-contribution-gate.yml')]) {
+      expect(jobBlock(workflow)).toContain('    if: github.event.pull_request.draft == false\n');
+    }
+  });
+
+  test('@SCN002 #674: the gate still runs when a draft is marked ready for review', () => {
+    expect(workflowTemplate()).toContain('types: [opened, synchronize, reopened, edited, ready_for_review]');
+  });
+
+  test('@SCN003 #674: the managed version is 9 so version 8 gates are upgraded', () => {
+    const template = workflowTemplate();
+    expect(template).toContain('# nmg-sdlc-managed-version: 9');
+    expect(template).not.toContain('# nmg-sdlc-managed-version: 8');
+    expect(read('references/contribution-gate.md')).toContain('Outdated managed workflow | Marker present and numeric version lower than current');
   });
 });

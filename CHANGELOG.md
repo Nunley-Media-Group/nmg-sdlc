@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Changed
+
+- The managed contribution gate (managed version 9) skips draft pull requests and runs when a pull request is marked ready for review, so a draft whose evidence is still being written reports skipped instead of failing; `/sdlc-upgrade-project` updates version 8 gates (#674)
+
 ## [4.33.0] - 2026-11-30
 
 ### Added

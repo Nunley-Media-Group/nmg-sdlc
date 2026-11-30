@@ -78,6 +78,7 @@ Generated content must cover:
 - `/sdlc-upgrade-project` reconciles contracts and proposes legacy layout repairs (never silently).
 - PRs should include a readiness checklist covering issue linkage, spec artifacts, steering alignment, implementation scope, verification evidence, and review readiness.
 - The managed GitHub Actions contribution gate checks for issue, spec, steering, verification, and guide evidence; failures should name the missing category and point contributors back to this guide.
+- The gate skips draft pull requests and runs when a pull request is marked ready for review; open a pull request as a draft while its evidence is still being written.
 - Existing code and reconciled specs are contribution context for brownfield projects.
 - Project-specific expectations should be summarized from steering where safe. If steering does not contain stack-specific guidance, keep the language stack-agnostic.
 

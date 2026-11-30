@@ -184,11 +184,11 @@ function normalScenario({
 }
 
 describe('contribution gate lifecycle coverage (issues #125, #143, and #177)', () => {
-  test('onboarding-style setup creates version 8 and rerun is idempotent', () => {
+  test('onboarding-style setup creates version 9 and rerun is idempotent', () => {
     const project = scaffoldProject();
 
     expect(ensureContributionGate(project)).toEqual({ workflow: 'created', path: WORKFLOW_RELATIVE_PATH, gaps: [] });
-    expect(fs.readFileSync(workflowPath(project), 'utf8')).toContain('# nmg-sdlc-managed-version: 8');
+    expect(fs.readFileSync(workflowPath(project), 'utf8')).toContain('# nmg-sdlc-managed-version: 9');
     expect(ensureContributionGate(project)).toEqual({ workflow: 'already present', path: WORKFLOW_RELATIVE_PATH, gaps: [] });
   });
 
@@ -201,8 +201,19 @@ describe('contribution gate lifecycle coverage (issues #125, #143, and #177)', (
     fs.writeFileSync(unrelated, 'name: project ci\non: [push]\n');
 
     expect(ensureContributionGate(project)).toEqual({ workflow: 'updated', path: WORKFLOW_RELATIVE_PATH, gaps: [] });
-    expect(fs.readFileSync(target, 'utf8')).toContain('# nmg-sdlc-managed-version: 8');
+    expect(fs.readFileSync(target, 'utf8')).toContain('# nmg-sdlc-managed-version: 9');
     expect(fs.readFileSync(unrelated, 'utf8')).toBe('name: project ci\non: [push]\n');
+  });
+
+  test('upgrade updates a version 8 gate to version 9 that skips drafts (issue #674)', () => {
+    const project = scaffoldProject();
+    const target = workflowPath(project);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, `${MANAGED_MARKER}\n# nmg-sdlc-managed-version: 8\nname: nmg-sdlc contribution gate\n`);
+
+    expect(ensureContributionGate(project)).toEqual({ workflow: 'updated', path: WORKFLOW_RELATIVE_PATH, gaps: [] });
+    expect(fs.readFileSync(target, 'utf8')).toContain('# nmg-sdlc-managed-version: 9');
+    expect(fs.readFileSync(target, 'utf8')).toContain('if: github.event.pull_request.draft == false');
   });
 
   test('unmanaged file at approved path is not overwritten and records a gap', () => {

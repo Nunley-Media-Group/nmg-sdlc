@@ -10,8 +10,8 @@ Use this reference to install or reconcile the nmg-sdlc-managed GitHub Actions c
 |------|-------|
 | Approved workflow path | `.github/workflows/nmg-sdlc-contribution-gate.yml` |
 | Managed marker | `# nmg-sdlc-managed: contribution-gate` |
-| Managed version | `# nmg-sdlc-managed-version: 8` |
-| Current numeric version | `8` |
+| Managed version | `# nmg-sdlc-managed-version: 9` |
+| Current numeric version | `9` |
 | Maximum selected spec directories | `5` |
 | Expected artifacts per selected spec | `requirements.md`, `design.md`, `tasks.md`, `feature.gherkin` |
 | Maximum paths per diagnostic | `20` |
@@ -38,7 +38,7 @@ Write this exact workflow to the approved path when the gate is missing or when 
 
 ```yaml
 # nmg-sdlc-managed: contribution-gate
-# nmg-sdlc-managed-version: 8
+# nmg-sdlc-managed-version: 9
 name: nmg-sdlc contribution gate
 
 on:
@@ -52,6 +52,7 @@ permissions:
 jobs:
   contribution-gate:
     name: Validate nmg-sdlc contribution evidence
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - name: Check issue, spec, path, steering, and verification evidence
@@ -419,6 +420,7 @@ Preserve every unrelated workflow under `.github/workflows/` byte-for-byte. Do n
 ## Lifecycle Behavior
 
 - `onboard-project` applies the gate after steering exists because the workflow is a managed setup artifact.
+- The gate job is skipped while a pull request is a draft and runs when the pull request is marked ready for review, so a draft whose evidence is still being written reports `skipped`, not a failure.
 - `upgrade-project` presents missing or outdated managed workflow findings in its normal non-destructive upgrade batch.
 - Path collisions are reported as gaps and left for manual remediation.
 - Record every created, updated, already-present, or skipped outcome in the final summary.

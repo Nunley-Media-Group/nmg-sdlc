@@ -78,6 +78,8 @@ Before requesting review, confirm the pull request is ready for the managed nmg-
 - Summarize verification evidence from tests, exercise runs, verification results, or a committed `verification-report.md`.
 - Include reviewer context for known gaps, intentionally deferred work, or follow-up issues.
 
+The gate skips draft pull requests and runs when a pull request is marked ready for review, so open a pull request as a draft while its evidence is still being written.
+
 If the contribution gate fails, fix the missing evidence category instead of bypassing the workflow. Missing issue, spec, steering, verification, or guide evidence should be remediated in the PR body or committed artifacts before re-running the gate.
 
 ### Evidence Consistency
