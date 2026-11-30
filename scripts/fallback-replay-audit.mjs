@@ -205,13 +205,8 @@ export async function main(argv, deps = {}) {
     return 1;
   }
 
-  try {
-    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
-    fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
-  } catch {
-    stderr(`fallback-replay-audit: could not write ${reportPath}\n`);
-    return 1;
-  }
+  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+  fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
   stdout(renderTable(report));
   stdout(`Report written to ${reportPath}\n`);
   return 0;

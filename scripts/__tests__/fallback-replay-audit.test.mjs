@@ -150,11 +150,12 @@ describe('fallback replay audit', () => {
     expect(await main(['3'], { run: first.run, stdout: capture().stdout, stderr: capture().stderr, cwd: root })).toBe(0);
     expect(readJson(reportPathOf(root)).pullRequests.map((entry) => entry.number)).toEqual([210, 209, 208]);
 
-    for (const bad of ['0', '-1', 'abc']) {
+    // Any other argument, such as an unknown option, is the same usage error.
+    for (const argv of [['0'], ['-1'], ['abc'], ['--bogus']]) {
       fs.rmSync(reportPathOf(root), { force: true });
       const attempt = runner({ prList: () => ok(JSON.stringify(listed(pullRequests))) });
       const io = capture();
-      expect(await main([bad], { run: attempt.run, stdout: io.stdout, stderr: io.stderr, cwd: root })).toBe(2);
+      expect(await main(argv, { run: attempt.run, stdout: io.stdout, stderr: io.stderr, cwd: root })).toBe(2);
       expect(io.err.join('')).toContain(USAGE);
       expect(attempt.calls).toEqual([]);
       expect(fs.existsSync(reportPathOf(root))).toBe(false);
@@ -247,7 +248,7 @@ describe('fallback replay audit', () => {
     expect(git(root, 'status', '--porcelain')).toBe('');
   });
 
-  it('@SCN006 exits 1 naming the history that could not be read and writes no report', async () => {
+  it('@SCN006 exits 1 naming what could not be read and writes no report', async () => {
     const pullRequests = [pr(601, ['hooks/d.ts'])];
     const root = await project({ fallbackPaths: ['hooks/**'], pullRequests });
 
@@ -269,5 +270,19 @@ describe('fallback replay audit', () => {
     expect(await main([], { run: noMergeCommit.run, stdout: noMergeIo.stdout, stderr: noMergeIo.stderr, cwd: root })).toBe(1);
     expect(noMergeIo.err.join('')).toContain('could not read git history for #603 (none)');
     expect(fs.existsSync(reportPathOf(root))).toBe(false);
+
+    const notJson = runner({ prList: () => ok('not a list') });
+    const notJsonIo = capture();
+    expect(await main([], { run: notJson.run, stdout: notJsonIo.stdout, stderr: notJsonIo.stderr, cwd: root })).toBe(1);
+    expect(notJsonIo.err.join('')).toContain('could not read gh pr list');
+    expect(fs.existsSync(reportPathOf(root))).toBe(false);
+
+    // Without the manifest the replay cannot name the fallback globs it matches, so the audit names it and stops.
+    const bare = await project({ fallbackPaths: ['hooks/**'] });
+    fs.rmSync(path.join(bare, 'steering/manifest.json'));
+    const manifestIo = capture();
+    expect(await main([], { run: runner({ prList: () => ok('[]') }).run, stdout: manifestIo.stdout, stderr: manifestIo.stderr, cwd: bare })).toBe(1);
+    expect(manifestIo.err.join('')).toContain('could not read steering/manifest.json (steering_manifest_missing)');
+    expect(fs.existsSync(reportPathOf(bare))).toBe(false);
   });
 });
