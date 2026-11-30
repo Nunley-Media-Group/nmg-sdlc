@@ -12,6 +12,9 @@ import {
   materializePluginRootCommand,
   materializePluginRootPath,
   materializePluginRootToolInput,
+  mergeChecksArgv,
+  mergeChecksVerdict,
+  mergeGuardInvocations,
   parseInteractiveSlash,
   writeSpecFinishedSelection,
   writeSpecMergeIssue,
@@ -115,6 +118,8 @@ const FINISHED_EXIT_NOTICE =
 const FINISHED_EXIT_PROMPT =
   'write-spec Finished: call ExitPlanMode now as your only action, with no other output.'
 const RENDER_TIMEOUT_MS = 120_000
+// The merge guard's check lookup for one `gh pr merge` (#657).
+const MERGE_CHECKS_TIMEOUT_MS = 30_000
 
 // The stage subagent bridge: the controller's request channel is serviced at this tick, the heartbeat is
 // written at HEARTBEAT_MS, a worker's latest text refreshed at LATEST_TEXT_MS, and a waiting report is
@@ -193,6 +198,22 @@ function errorText(error: unknown): string {
 
 function refusal(deny: string): Fields {
   return { ok: false, deny }
+}
+
+// The first denial for a `gh pr merge` in a Bash command, or null when every merge in it may run (#657). Each
+// merge's checks are read first; a lookup that throws is an unreadable check state.
+async function mergeDenial($: Engine, command: string): Promise<string | null> {
+  for (const invocation of mergeGuardInvocations(command)) {
+    let result: { exitCode: number; stdout: string; stderr: string }
+    try {
+      result = await $.process.run(mergeChecksArgv(invocation), { timeoutMs: MERGE_CHECKS_TIMEOUT_MS })
+    } catch (error) {
+      result = { exitCode: -1, stdout: '', stderr: errorText(error) }
+    }
+    const verdict = mergeChecksVerdict(invocation, result)
+    if (verdict.deny !== undefined) return verdict.deny
+  }
+  return null
 }
 
 async function render($: Engine, args: string[]): Promise<Rendered> {
@@ -895,6 +916,9 @@ export const register: Register = on => {
   // sees it.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     let command = materializePluginRootCommand(e.command, $.plugin.root)
+    // A `gh pr merge` runs only when every check on its pull request is green (#657).
+    const merge = await mergeDenial($, command)
+    if (merge !== null) return { deny: merge }
     const supervising = isExecuteSuperviseCommand(command)
     if (execute.active && !execute.goalSet && supervising) {
       return { deny: 'NMG SDLC: /sdlc-execute sets its /goal before supervise. Run sdlc-execute.mjs goal with the resolved issues and end your turn.' }
