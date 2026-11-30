@@ -1,0 +1,53 @@
+**Issue**: #659
+**Date**: 2026-11-29
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/650-make-delivery-fast-validate-in-implement-carry-passed-results-forward-and-show-where-the-time-went/
+
+# File: scripts/__tests__/sdlc-closing-report.test.mjs (SCN001, SCN002, SCN003, SCN005); scripts/__tests__/sdlc-execute-supervisor.test.mjs (SCN004)
+# Generated from: specs/659-report-acceptance-evidence-skipped-validations-and-open-related-issues-after-each-delivery/requirements.md
+Feature: Report acceptance evidence, skipped validations, and open related issues after each delivery
+
+  @SCN001
+  Scenario: Each acceptance criterion is listed with its evidence
+    Given a delivered issue 42 whose spec has AC1, AC2 and AC3
+    And its review record passes AC1 with evidence "@SCN001 in a.test.mjs"
+    And its verification report has a Pass row for AC2 with evidence "check ci/build"
+    When the closing report is produced
+    Then it has "#42: AC1 <title> — @SCN001 in a.test.mjs"
+    And it has "#42: AC2 <title> — check ci/build"
+    And it has "#42: AC3 <title> — not verified"
+
+  @SCN002
+  Scenario: Validations that did not run are named
+    Given the gate artifact for issue 42 records "repository.tests" passed, "repository.nmg-sdlc-smoke" skipped and "repository.exercise" incomplete
+    When the closing report is produced
+    Then it has "#42: validations not run: repository.nmg-sdlc-smoke (skipped), repository.exercise (incomplete)"
+
+  @SCN003
+  Scenario: Referenced issues that are still open are listed
+    Given the spec files of issue 42 reference #42, #7 and #9 and the issue body references #12
+    And #7 and #12 are open issues and #9 is closed
+    When the closing report is produced
+    Then it has "#42: open related issues: #7, #12"
+
+  @SCN004
+  Scenario: The headless result keeps the report and the timing line
+    Given controller output with "#42: MERGED and CLOSED", closing report lines, a branch cleanup line and "#42: time 3m00s in 2 stage runs — implement 2m00s, verify 1m00s"
+    When resultLines reads a successful result
+    Then it returns the MERGED line, the closing report lines and the timing line in output order
+    And it leaves out the branch cleanup line
+
+  @SCN005
+  Scenario Outline: An unreadable source is reported and delivery is not blocked
+    Given a delivered issue 42 whose <source> cannot be read
+    When the closing report is produced
+    Then it has "#42: closing report: <part> could not be read"
+    And the call returns without throwing
+
+    Examples:
+      | source                                   | part                 |
+      | spec directory                           | acceptance criteria  |
+      | review record and verification report    | acceptance evidence  |
+      | gate artifact                            | verification artifact |
+      | gh issue view lookup                     | related issues       |
