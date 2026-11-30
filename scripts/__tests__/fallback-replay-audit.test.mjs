@@ -163,15 +163,17 @@ describe('fallback replay audit', () => {
   });
 
   it.each([
-    ['VERSION', 'VERSION', 'yes'],
-    ['.gitignore', '.gitignore', 'yes'],
-    ['.github/workflows/**', '.github/workflows/ci.yml', 'yes'],
-    ['steering/**', 'steering/snippets/notes.md', 'yes'],
-    ['docs/**', 'docs/decisions/0001.md', 'yes'],
-    ['steering/manifest.json', 'steering/manifest.json', 'no'],
-    ['hooks/**', 'hooks/register.ts', 'no'],
-  ])('@SCN003 groups a hit on %s by that glob with its non-code-only share (path %s, non-code %s)', async (glob, changed, nonCode) => {
-    const pullRequest = pr(301, [changed]);
+    ['VERSION', ['VERSION'], 'yes'],
+    ['.gitignore', ['.gitignore'], 'yes'],
+    ['.github/workflows/**', ['.github/workflows/ci.yml'], 'yes'],
+    ['steering/**', ['steering/snippets/notes.md'], 'yes'],
+    ['docs/**', ['docs/decisions/0001.md'], 'yes'],
+    ['steering/manifest.json', ['steering/manifest.json'], 'no'],
+    ['hooks/**', ['hooks/register.ts'], 'no'],
+    // One glob matched by a non-code and a code path: non-code-only needs every forcing path to be non-code.
+    ['steering/**', ['steering/snippets/notes.md', 'steering/manifest.json'], 'no'],
+  ])('@SCN003 groups a hit on %s by that glob with its non-code-only share (paths %j, non-code %s)', async (glob, changed, nonCode) => {
+    const pullRequest = pr(301, changed);
     const root = await project({ fallbackPaths: [glob], pullRequests: [pullRequest] });
     const { run } = runner({ prList: () => ok(JSON.stringify(listed([pullRequest]))) });
 
