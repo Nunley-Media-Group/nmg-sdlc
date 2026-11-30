@@ -1,0 +1,62 @@
+**Issue**: #660
+**Date**: 2026-11-29
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/fallback-replay-audit.test.mjs
+# Generated from: specs/660-add-a-replay-audit-that-shows-which-merged-pull-requests-hit-whole-suite-fallback-paths/requirements.md
+Feature: Replay merged pull requests against whole-suite fallback paths
+
+  @SCN001
+  Scenario: The last 40 merged pull requests are replayed by default
+    Given a project whose manifest declares the fallback globs "hooks/**" and ".gitignore"
+    And 45 pull requests merged into the default branch
+    When the audit runs with no count argument
+    Then the 40 most recently merged pull requests are replayed
+    And each replayed pull request reports the fallback globs its changed paths match
+
+  @SCN002
+  Scenario: A count argument sets how many pull requests are replayed
+    Given a project with 10 merged pull requests
+    When the audit runs with the count "3"
+    Then the 3 most recently merged pull requests are replayed
+    And a count of "0", "-1" or "abc" exits with status 2, prints the usage line and reads no history
+
+  @SCN003
+  Scenario Outline: Hits are grouped by fallback glob with the non-code-only share
+    Given a merged pull request whose only path matching the fallback glob "<glob>" is "<path>"
+    When the report is produced
+    Then the group for "<glob>" lists that pull request
+    And the pull request counts as non-code-only for "<glob>": <nonCode>
+
+    Examples:
+      | glob                  | path                         | nonCode |
+      | VERSION               | VERSION                      | yes     |
+      | .gitignore            | .gitignore                   | yes     |
+      | .github/workflows/**  | .github/workflows/ci.yml     | yes     |
+      | steering/**           | steering/snippets/notes.md   | yes     |
+      | docs/**               | docs/decisions/0001.md       | yes     |
+      | steering/manifest.json | steering/manifest.json      | no      |
+      | hooks/**              | hooks/register.ts            | no      |
+
+  @SCN004
+  Scenario: The replay writes a JSON report and prints a text table
+    Given a completed replay with hits on two fallback globs
+    When the audit finishes
+    Then the JSON report is written to ".nmg-sdlc/fallback-replay.json", or to the path given with "--out"
+    And stdout shows one table row per group with the glob, pull requests hit, non-code-only pull requests and share
+    And stdout states how many replayed pull requests hit a fallback path
+
+  @SCN005
+  Scenario: The audit is read-only
+    Given a project with merged pull requests
+    When the audit completes, and when it fails
+    Then every command it ran is a "git" or "gh" read, and none runs a test or "claude"
+    And "steering/manifest.json" and every tracked file are byte-for-byte unchanged
+
+  @SCN006
+  Scenario: Unreadable history fails with a named error
+    Given the "gh pr list" call fails, or a replayed pull request's merge commit is missing from git history
+    When the audit runs
+    Then it exits with status 1 and an error naming the "gh" command or the pull request number and commit
+    And no report file is written
