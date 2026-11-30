@@ -97,6 +97,23 @@ function capture() {
   return { out, err, stdout: (text) => out.push(text), stderr: (text) => err.push(text) };
 }
 
+/**
+ * Puts a `gh` first on PATH that answers `repo view` and `pr list` with the given JSON, for a run that uses the audit's
+ * own runner (git stays the real git). Returns the function that restores PATH.
+ */
+function fakeGhOnPath({ repo, pullRequests }) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-660-gh-'));
+  roots.push(bin);
+  fs.writeFileSync(path.join(bin, 'repo.json'), JSON.stringify(repo));
+  fs.writeFileSync(path.join(bin, 'pr.json'), JSON.stringify(pullRequests));
+  const script = path.join(bin, 'gh');
+  fs.writeFileSync(script, `#!/bin/sh\ncase "$1" in\n  repo) cat "${bin}/repo.json" ;;\n  pr) cat "${bin}/pr.json" ;;\n  *) echo "unexpected gh $*" >&2; exit 1 ;;\nesac\n`);
+  fs.chmodSync(script, 0o755);
+  const previous = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${previous}`;
+  return () => { process.env.PATH = previous; };
+}
+
 const reportPathOf = (root) => path.join(root, '.nmg-sdlc', 'fallback-replay.json');
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
@@ -172,10 +189,17 @@ describe('fallback replay audit', () => {
   it('@SCN004 writes the JSON report to the default or --out path and prints the table and hit line', async () => {
     const pullRequests = [pr(401, ['hooks/a.ts']), pr(402, ['.gitignore']), pr(403, ['hooks/b.ts', 'README.md'])];
     const root = await project({ fallbackPaths: ['hooks/**', '.gitignore'], pullRequests });
-    const { run } = runner({ prList: () => ok(JSON.stringify(listed(pullRequests))) });
-
+    // The default path runs with the audit's own runner: real git, and a gh on PATH that answers from the fixture.
+    const restorePath = fakeGhOnPath({ repo: { defaultBranchRef: { name: 'main' } }, pullRequests: listed(pullRequests) });
     const defaultIo = capture();
-    expect(await main([], { run, stdout: defaultIo.stdout, stderr: defaultIo.stderr, cwd: root })).toBe(0);
+    let defaultStatus;
+    try {
+      defaultStatus = await main([], { stdout: defaultIo.stdout, stderr: defaultIo.stderr, cwd: root });
+    } finally {
+      restorePath();
+    }
+    expect(defaultStatus).toBe(0);
+    const { run } = runner({ prList: () => ok(JSON.stringify(listed(pullRequests))) });
     const report = readJson(reportPathOf(root));
     expect(Object.keys(report).sort()).toEqual(['count', 'defaultBranch', 'fallbackPaths', 'groups', 'hitPullRequests', 'pullRequests', 'replayed', 'schemaVersion']);
     expect(report).toMatchObject({

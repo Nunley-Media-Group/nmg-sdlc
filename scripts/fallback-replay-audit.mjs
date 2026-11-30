@@ -34,9 +34,11 @@ class AuditError extends Error {
   }
 }
 
+// The environment is passed explicitly, so a harness that swaps process.env (the test runner does) reaches the child too.
 function defaultRun(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
+    env: process.env,
     encoding: "utf8",
     maxBuffer: MAX_OUTPUT_BYTES,
     stdio: ["ignore", "pipe", "pipe"],
@@ -215,8 +217,4 @@ export async function main(argv, deps = {}) {
   return 0;
 }
 
-if (isCliEntry(import.meta.url)) {
-  main(process.argv.slice(2)).then((status) => {
-    process.exitCode = status;
-  });
-}
+if (isCliEntry(import.meta.url)) main(process.argv.slice(2)).then((status) => { process.exitCode = status; });
