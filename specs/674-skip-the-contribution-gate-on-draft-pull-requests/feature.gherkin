@@ -1,0 +1,27 @@
+**Issue**: #674
+**Date**: 2026-11-30
+**Status**: Approved
+**Author**: Rich Nunley
+
+# File: scripts/__tests__/contribution-gate-contract.test.mjs
+# Generated from: specs/674-skip-the-contribution-gate-on-draft-pull-requests/requirements.md
+Feature: Skip the contribution gate on draft pull requests
+
+  @SCN001
+  Scenario: The gate job is skipped for draft pull requests
+    Given the managed contribution gate template and this repository's gate workflow
+    When the contribution-gate job definition is read
+    Then it carries the condition "github.event.pull_request.draft == false"
+
+  @SCN002
+  Scenario: The gate runs when a draft is marked ready
+    Given the managed contribution gate template
+    When its pull_request trigger types are read
+    Then they include "ready_for_review"
+
+  @SCN003
+  Scenario: Version 8 gates are upgraded to version 9
+    Given a project whose gate carries "# nmg-sdlc-managed-version: 8"
+    When the managed contribution gate is reconciled
+    Then the workflow carries "# nmg-sdlc-managed-version: 9"
+    And the outcome is "updated"
