@@ -48,3 +48,4 @@ None. The report reads existing artifacts only and is printed to controller stdo
 | Issue | Date | Summary |
 |-------|------|---------|
 | #659 | 2026-11-29 | Initial feature design |
+| #659 | 2026-11-29 | Spec revised before delivery |

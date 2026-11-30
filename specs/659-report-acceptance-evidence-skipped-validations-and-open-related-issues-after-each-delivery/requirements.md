@@ -71,3 +71,4 @@ The evidence sources are the issue's review record (`.nmg-sdlc/verification/<N>-
 | Issue | Date | Summary |
 |-------|------|---------|
 | #659 | 2026-11-29 | Initial feature spec |
+| #659 | 2026-11-29 | Spec revised before delivery |

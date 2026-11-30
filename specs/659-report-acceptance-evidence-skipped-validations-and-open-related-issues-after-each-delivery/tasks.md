@@ -50,3 +50,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #659 | 2026-11-29 | Initial feature tasks |
+| #659 | 2026-11-29 | Spec revised before delivery |
