@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-14T02:15:36.810Z",
+  "generated_at": "2026-11-30T17:14:56.887Z",
   "generator": "skill-inventory-audit@1",
   "items": [
     {
@@ -175,69 +175,69 @@
     },
     {
       "id": "cbc05ff950ed",
-      "source_before": "references/contribution-gate.md:407",
+      "source_before": "references/contribution-gate.md:408",
       "normalized": "classify the approved workflow path before writing:",
-      "destination": "references/contribution-gate.md:407"
+      "destination": "references/contribution-gate.md:408"
     },
     {
       "id": "5170ccb2e3ab",
-      "source_before": "references/contribution-gate.md:409",
+      "source_before": "references/contribution-gate.md:410",
       "normalized": "| state | detection | action | status |",
-      "destination": "references/contribution-gate.md:409",
+      "destination": "references/contribution-gate.md:410",
       "additional_destinations": [
         "references/issue-form.md:21"
       ]
     },
     {
       "id": "77e0eb1f3c00",
-      "source_before": "references/contribution-gate.md:411",
-      "normalized": "| missing workflow | approved path absent | create .github/workflows/ and write ",
-      "destination": "references/contribution-gate.md:411"
-    },
-    {
-      "id": "315a64db3b91",
       "source_before": "references/contribution-gate.md:412",
-      "normalized": "| current managed workflow | marker present and version equals current | leave u",
+      "normalized": "| missing workflow | approved path absent | create .github/workflows/ and write ",
       "destination": "references/contribution-gate.md:412"
     },
     {
-      "id": "2192e94d4b53",
+      "id": "315a64db3b91",
       "source_before": "references/contribution-gate.md:413",
-      "normalized": "| outdated managed workflow | marker present and numeric version lower than curr",
+      "normalized": "| current managed workflow | marker present and version equals current | leave u",
       "destination": "references/contribution-gate.md:413"
     },
     {
-      "id": "995606a2fd61",
+      "id": "2192e94d4b53",
       "source_before": "references/contribution-gate.md:414",
-      "normalized": "| future managed workflow | marker present and numeric version higher than curre",
+      "normalized": "| outdated managed workflow | marker present and numeric version lower than curr",
       "destination": "references/contribution-gate.md:414"
     },
     {
-      "id": "f54c5e1e9959",
+      "id": "995606a2fd61",
       "source_before": "references/contribution-gate.md:415",
-      "normalized": "| unmanaged path collision | approved path exists without marker | leave unchang",
+      "normalized": "| future managed workflow | marker present and numeric version higher than curre",
       "destination": "references/contribution-gate.md:415"
     },
     {
+      "id": "f54c5e1e9959",
+      "source_before": "references/contribution-gate.md:416",
+      "normalized": "| unmanaged path collision | approved path exists without marker | leave unchang",
+      "destination": "references/contribution-gate.md:416"
+    },
+    {
       "id": "fc2fa1c0b2ca",
-      "source_before": "references/contribution-gate.md:417",
+      "source_before": "references/contribution-gate.md:418",
       "normalized": "preserve every unrelated workflow under .github/workflows/ byte-for-byte. do not",
-      "destination": "references/contribution-gate.md:417"
+      "destination": "references/contribution-gate.md:418"
     },
     {
       "id": "44f16e69f709",
-      "source_before": "references/contribution-gate.md:428",
+      "source_before": "references/contribution-gate.md:430",
       "normalized": "return this stable result shape to the calling skill:",
-      "destination": "references/contribution-gate.md:428",
+      "destination": "references/contribution-gate.md:430",
       "additional_destinations": [
         "references/issue-form.md:73"
       ]
     },
     {
       "id": "40a524f34bf4",
-      "source_before": "references/contribution-gate.md:437",
+      "source_before": "references/contribution-gate.md:439",
       "normalized": "use these exact status words so summaries and tests can compare results consiste",
-      "destination": "references/contribution-gate.md:437",
+      "destination": "references/contribution-gate.md:439",
       "additional_destinations": [
         "references/issue-form.md:82"
       ]
