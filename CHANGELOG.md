@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.33.1] - 2026-11-30
+
 ### Fixed
 
 - Implement no longer fails or loops on a validation that only verify can prepare: a `preparedBy: "verify"` validation is left for verify (`left_for_verify`) by the implement run, so a branch whose other validations pass goes on to verify (#673)
