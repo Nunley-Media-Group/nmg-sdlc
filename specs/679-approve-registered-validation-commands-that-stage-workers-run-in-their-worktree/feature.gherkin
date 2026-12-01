@@ -1,0 +1,92 @@
+**Issue**: #679
+**Date**: 2026-12-01
+**Status**: Approved
+**Author**: Claude Code
+
+# File: hooks/register.test.ts
+# Generated from: specs/679-approve-registered-validation-commands-that-stage-workers-run-in-their-worktree/requirements.md
+Feature: Approve registered validation commands that stage workers run in their worktree
+
+  Background:
+    Given a running stage worker for issue 42 spawned in worktree "/work/wt-42"
+    And "/work/wt-42/steering/manifest.json" registers builtin.command "repository.tests" with program "npm", args "test --", cwd "scripts" and selection true
+    And it registers builtin.command "repository.lint" with program "npm", args "run lint" and no cwd
+    And the engine's own verdict for a Bash call is "ask"
+
+  @SCN001
+  Scenario Outline: A registered command with its registered directory is allowed
+    When the worker runs the Bash command <command>
+    Then the command runs without a permission request
+
+    Examples:
+      | command                                   |
+      | cd /work/wt-42/scripts && npm test --     |
+      | cd scripts && npm test --                 |
+      | cd "/work/wt-42/./scripts/" && npm test -- |
+
+  @SCN002
+  Scenario: A bare command is allowed only for a validation registered at the worktree root
+    When the worker runs the Bash command "npm run lint"
+    Then the command runs without a permission request
+    When the worker runs the Bash command "npm test --"
+    Then the hook returns the engine's "ask" verdict
+
+  @SCN003
+  Scenario: Selected test paths are allowed only for a selection validation
+    When the worker runs the Bash command "cd scripts && npm test -- __tests__/a.test.mjs __tests__/b.test.mjs"
+    Then the command runs without a permission request
+    When the worker runs the Bash command "npm run lint src/a.mjs"
+    Then the hook returns the engine's "ask" verdict
+    When the worker runs the Bash command "cd scripts && npm test -- ../outside.test.mjs"
+    Then the hook returns the engine's "ask" verdict
+
+  @SCN004
+  Scenario: The heavy-job pool wrapper around a registered command is allowed
+    When the worker runs the Bash command "cd scripts && node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label 'implement #42' -- npm test --" with the plugin root materialized
+    Then the command runs without a permission request
+    When the worker runs the Bash command "cd scripts && node /tmp/sdlc-heavy-pool.mjs run --label x -- npm test --"
+    Then the hook returns the engine's "ask" verdict
+
+  @SCN005
+  Scenario Outline: Any other command gets the engine's verdict
+    When <actor> runs the Bash command <command>
+    Then the hook returns the engine's "ask" verdict
+
+    Examples:
+      | actor                         | command                                        |
+      | the worker                    | cd scripts && npm test -- ; rm -rf .           |
+      | the worker                    | cd scripts && npm test -- \| tee out.log        |
+      | the worker                    | cd scripts && npm test -- > out.log            |
+      | the worker                    | cd scripts && npm test -- $(cat list)          |
+      | the worker                    | cd scripts && npm install                      |
+      | the worker                    | cd /work/other && npm test --                  |
+      | the worker                    | cd /work/wt-42/scripts/../.. && npm run lint   |
+      | the worker                    | CI=1 npm run lint                              |
+      | the main session              | npm run lint                                   |
+      | a subagent that is no worker  | npm run lint                                   |
+      | the worker after it stopped   | npm run lint                                   |
+
+  @SCN006
+  Scenario Outline: An unreadable manifest allows nothing
+    Given "/work/wt-42/steering/manifest.json" <state>
+    When the worker runs the Bash command "npm run lint"
+    Then the hook returns the engine's "ask" verdict
+
+    Examples:
+      | state                                              |
+      | is missing                                         |
+      | is not valid JSON                                  |
+      | has no validations array                           |
+      | has a builtin.command entry whose program is "bash" |
+
+  @SCN007
+  Scenario: The engine's deny is returned unchanged
+    Given the engine's own verdict for a Bash call is "deny"
+    When the worker runs the Bash command "npm run lint"
+    Then the hook returns the engine's "deny" verdict
+    And the command does not run
+
+  @SCN008
+  Scenario: An allow is recorded on the worker's agent record
+    When the worker runs the Bash command "npm run lint"
+    Then the worker's agent record has a Bash tool call with summary "auto-approved validation repository.lint"
