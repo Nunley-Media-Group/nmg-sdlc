@@ -1,0 +1,54 @@
+**Issue**: #678
+**Date**: 2026-12-01
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/638-run-interactive-commands-in-claude-desktop-and-remote-sessions-and-dispose-of-finished-sdlc-execute-stage-workers/
+
+# File: hooks/register.test.ts
+# Generated from: specs/678-notify-the-person-when-sdlc-execute-finishes-or-stops/requirements.md
+Feature: Notify the person when /sdlc-execute finishes or stops
+
+  @SCN001
+  Scenario Outline: A merged run raises a notification naming each merged issue
+    Given a session on a <roster> roster supervising /sdlc-execute
+    And the result record for its supervised session has status 0 and lines "#638: MERGED and CLOSED" and "#639: MERGED and CLOSED"
+    When the session directory's result.json appears
+    Then $.ui.notify is called once with title "nmg-sdlc" and text "#638, #639 merged and closed"
+
+    Examples:
+      | roster   |
+      | terminal |
+      | desktop  |
+
+  @SCN002
+  Scenario: A stopped run raises a notification with its stop line
+    Given a session on a terminal roster supervising /sdlc-execute
+    And the result record for its supervised session has status 1 and first line "/sdlc-execute stopped: verify_failed: #42"
+    When the session directory's result.json appears
+    Then $.ui.notify is called once with title "nmg-sdlc" and text "/sdlc-execute stopped: verify_failed: #42"
+
+  @SCN003
+  Scenario: A session with no surface raises nothing
+    Given a session whose surface roster is empty supervising /sdlc-execute
+    When the session directory's result.json appears
+    Then $.ui.notify is not called
+    And no toast is shown
+
+  @SCN004
+  Scenario: A session result is notified only once
+    Given a session on a terminal roster whose supervised session result was already notified
+    When a bridge for the same supervised session sees its result.json again
+    Then $.ui.notify was called only once in total
+    And that call used the supervised session id as key and untilBack true
+
+  @SCN005
+  Scenario Outline: An undelivered notification falls back to a toast
+    Given a session on a terminal roster supervising /sdlc-execute
+    And $.ui.notify <answer>
+    When the session directory's result.json appears with status 1
+    Then a toast with the same text as the notification is shown once
+
+    Examples:
+      | answer                             |
+      | resolves isSent false as "refused" |
+      | rejects with a deny                |
