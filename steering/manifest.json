@@ -140,6 +140,34 @@
       "heavy": true
     },
     {
+      "id": "repository.plugin-tests",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "changed_paths",
+        "include": [
+          "hooks/**",
+          "src/host-events.mjs",
+          "src/execute-host.mjs",
+          "src/stage-models.mjs",
+          "src/*.d.mts"
+        ]
+      },
+      "config": {
+        "program": "claude",
+        "args": [
+          "plugin",
+          "test",
+          "."
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
       "id": "repository.nmg-sdlc-smoke",
       "provider": "project.nmg-sdlc-smoke",
       "required": true,
@@ -175,6 +203,27 @@
       },
       "tier": "full",
       "heavy": true
+    },
+    {
+      "id": "repository.plugin-tests.full",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "claude",
+        "args": [
+          "plugin",
+          "test",
+          "."
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "full"
     },
     {
       "id": "repository.nmg-sdlc-smoke.full",
