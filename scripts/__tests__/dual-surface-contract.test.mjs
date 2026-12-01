@@ -58,11 +58,17 @@ describe('@SCN009 the Desktop-and-CLI rule is stated in project instructions and
 
 // #638 AC8 / FR9: the hooks module shows UI only through `$.ui.toast` and `$.ui.log`, which every surface renders. A static
 // scan keeps any other `$.ui` member, which needs a roster-aware fallback, from landing without one. The hooks test kit
-// forbids Node built-ins in its own files, so the scan runs here.
+// forbids Node built-ins in its own files, so the scan runs here. #678 adds `$.ui.notify`, the one member allowed beside
+// them, because its outcome notice falls back to `$.ui.toast` after a refused or rejected notification.
 describe('@SCN008 the hooks module calls no $.ui member other than toast and log (#638 AC8)', () => {
-  it('finds only toast and log among the $.ui members the hooks module calls', () => {
-    const members = new Set([...read('hooks/register.ts').matchAll(/\$\.ui\.(\w+)/g)].map((match) => match[1]));
+  it('finds only toast and log among the $.ui members the hooks module calls, and notify only beside its toast fallback', () => {
+    const source = read('hooks/register.ts');
+    const members = new Set([...source.matchAll(/\$\.ui\.(\w+)/g)].map((match) => match[1]));
     expect(members.size).toBeGreaterThan(0);
-    expect([...members].filter((member) => member !== 'toast' && member !== 'log')).toEqual([]);
+    expect([...members].filter((member) => !['toast', 'log', 'notify'].includes(member))).toEqual([]);
+    if (members.has('notify')) {
+      const notified = source.indexOf('$.ui.notify(');
+      expect(source.indexOf('$.ui.toast(', notified)).toBeGreaterThan(notified);
+    }
   });
 });

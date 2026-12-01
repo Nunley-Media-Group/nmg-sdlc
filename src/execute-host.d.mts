@@ -75,3 +75,4 @@ export type ExecuteResult = { text: string; exitCode: number };
 export function executeResultText(record: unknown): ExecuteResult | null;
 export function executeResultPath(claudeSessionId: string): string;
 export function missingResultText(claudeSessionId: string): ExecuteResult;
+export function executeOutcomeNotice(outcome: { status?: unknown; lines?: unknown } | null | undefined): string | null;

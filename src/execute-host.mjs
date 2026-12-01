@@ -208,3 +208,22 @@ export function executeResultPath(claudeSessionId) {
 export function missingResultText(claudeSessionId) {
   return { text: `No /sdlc-execute result is recorded for session ${claudeSessionId}.`, exitCode: 2 };
 }
+
+/** The notice that closes a supervised run's outcome (#678), or null for a malformed status or lines. A zero status
+ * names the issues whose `#N: MERGED and CLOSED` lines it recorded, in line order and without repeats; without such a
+ * line it reads `/sdlc-execute finished`, with the first non-empty line when one exists. A non-zero status reads
+ * `/sdlc-execute stopped: <detail>`, where the detail is the first non-empty line without its stop prefix. */
+export function executeOutcomeNotice(outcome) {
+  const { status, lines } = outcome ?? {};
+  if (!Number.isInteger(status) || !Array.isArray(lines) || !lines.every((line) => typeof line === 'string')) return null;
+  const rows = lines.map((line) => line.trim()).filter((line) => line.length > 0);
+  if (status === 0) {
+    const issues = [...new Set(rows.map((row) => /^#(\d+): MERGED and CLOSED$/.exec(row)?.[1])
+      .filter((issue) => issue !== undefined))];
+    if (issues.length > 0) return `${issues.map((issue) => `#${issue}`).join(', ')} merged and closed`;
+    return rows.length > 0 ? `/sdlc-execute finished: ${rows[0]}` : '/sdlc-execute finished';
+  }
+  const detail = rows.map((row) => row.replace(/^\/sdlc-execute stopped:\s*/, ''))
+    .find((row) => row.length > 0) ?? 'controller_failed';
+  return `/sdlc-execute stopped: ${detail}`;
+}
