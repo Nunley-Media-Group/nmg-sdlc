@@ -1,0 +1,67 @@
+**Issue**: #687
+**Date**: 2026-12-01
+**Status**: Approved
+**Author**: Claude Code
+
+# Generated from: specs/687-add-a-delivery-board-pane-for-in-flight-issues/requirements.md
+Feature: Add a delivery board pane for in-flight issues
+
+  # File: hooks/register.test.ts
+  @SCN001
+  Scenario: The board pane lists in-flight issues and leftover worktrees
+    Given the board script reports issue 686 at stage "verify", queue position 2, updated 65 seconds ago, controller alive, holding heavy slot 1 labelled "implement #686"
+    And issue 690 at stage "implement", not queued, updated 42 seconds ago, controller not alive
+    And a leftover worktree "/wt/688" on branch "688-x"
+    And the surface places the pane
+    When the person runs /sdlc-board
+    Then the "sdlc-board" pane draws "#686 verify · queue 2 · updated 1m 05s ago · controller running · heavy slot 1 (implement #686)"
+    And then "#690 implement · not queued · updated 42s ago · controller not running"
+    And then "Leftover worktree: /wt/688 (688-x)"
+
+  # File: hooks/register.test.ts
+  @SCN002
+  Scenario: The open board refreshes within 5 seconds
+    Given the board pane is open showing issue 686 at stage "verify"
+    And the board script now reports issue 686 at stage "deliver"
+    When 5 seconds pass
+    Then the pane draws issue 686 at stage "deliver"
+
+  # File: hooks/register.test.ts
+  @SCN003
+  Scenario: A surface that cannot place the pane gets the rows as text
+    Given the board script reports issue 686 at stage "verify"
+    And the pane open answers isPlaced false
+    When the person runs /sdlc-board
+    Then the pane is closed
+    And the command prints the same rows the pane would draw
+
+  # File: hooks/register.test.ts
+  @SCN004
+  Scenario: Nothing in flight
+    Given the board script reports no in-flight issue and no leftover worktree
+    When the person runs /sdlc-board
+    Then the board reads "No in-flight delivery."
+
+  # File: hooks/register.test.ts
+  @SCN005
+  Scenario: Closing the pane stops the refresh
+    Given the board pane is open
+    When the person closes the pane and 10 seconds pass
+    Then the board script is not run again
+
+  # File: scripts/__tests__/sdlc-board.test.mjs
+  @SCN006
+  Scenario: The board script builds rows through the delivery snapshot
+    Given in-flight records for issues 690 and 686 with updatedAt values and live and dead controllers
+    And a merge queue of issue 690 then 686
+    And alive heavy-pool holders labelled "implement #686" and "implement #6860"
+    When sdlc-board.mjs --json runs
+    Then issues are listed 686 then 690 with their queue positions, updatedAt and controllerAlive
+    And only the "implement #686" holder is attached to issue 686
+
+  # File: scripts/__tests__/sdlc-board.test.mjs
+  @SCN007
+  Scenario: Documentation and steering name the board
+    When README.md and steering/snippets/project-product.md are read
+    Then the README commands reference lists /sdlc-board
+    And the product Won't Have list contains "A standalone or web workflow dashboard" and not "A visual workflow dashboard"
