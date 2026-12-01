@@ -1,0 +1,66 @@
+**Issue**: #684
+**Date**: 2026-12-01
+**Status**: Approved
+**Author**: Claude Code
+
+# File: hooks/register.test.ts
+# Generated from: specs/684-offer-to-resume-abandoned-delivery-runs-when-a-session-starts/requirements.md
+Feature: Offer to resume abandoned delivery runs when a session starts
+
+  @SCN001
+  Scenario Outline: One abandoned run is offered at session start
+    Given a session on a <roster> roster
+    And the status script reports in-flight code issue 684 at stage "verify" with leaseHeld false
+    When the session starts
+    Then one toast reads "NMG SDLC: #684 stopped at verify (controller not running); /sdlc-execute #684 resumes it."
+    And $.prompt.suggest is called once with "/sdlc-execute #684"
+
+    Examples:
+      | roster   |
+      | terminal |
+      | desktop  |
+
+  @SCN002
+  Scenario: Several abandoned runs share one toast in ascending order
+    Given a session on a terminal roster
+    And the status script reports in-flight code issues 686 at "implement" and 684 at "verify" with leaseHeld false
+    And it reports in-flight code issue 690 with leaseHeld true and spec issue 685 with leaseHeld false
+    When the session starts
+    Then one toast reads "NMG SDLC: #684 stopped at verify (controller not running); /sdlc-execute #684 resumes it. #686 stopped at implement (controller not running); /sdlc-execute #686 resumes it."
+    And $.prompt.suggest is called once with "/sdlc-execute #684"
+
+  @SCN003
+  Scenario: Nothing abandoned shows nothing
+    Given a session on a terminal roster
+    And the status script reports no in-flight issue with leaseHeld false
+    When the session starts
+    Then no toast is shown
+    And $.prompt.suggest is not called
+
+  @SCN004
+  Scenario Outline: A status failure or non-repository cwd shows nothing
+    Given a session on a terminal roster
+    And the status script <failure>
+    When the session starts
+    Then no toast is shown
+    And $.prompt.suggest is not called
+
+    Examples:
+      | failure                                         |
+      | exits 1 because the cwd is not a git repository |
+      | exits 0 and prints "not json"                   |
+
+  @SCN005
+  Scenario: Startup is not delayed by the check
+    Given a session on a terminal roster
+    And the status script has not answered yet
+    When the session starts
+    Then session.start resolves before the status script answers
+
+  @SCN006
+  Scenario: A headless session skips the check
+    Given a session with an empty surface roster whose tool list lacks AskUserQuestion
+    When the session starts
+    Then the status script does not run
+    And no toast is shown
+    And $.prompt.suggest is not called
