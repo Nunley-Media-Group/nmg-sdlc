@@ -1,0 +1,72 @@
+**Issue**: #685
+**Date**: 2026-12-01
+**Status**: Approved
+**Author**: Claude Code
+
+# File: hooks/register.test.ts
+# Generated from: specs/685-autocomplete-issue-numbers-for-sdlc-execute-and-sdlc-write-spec/requirements.md
+Feature: Autocomplete issue numbers for /sdlc-execute and /sdlc-write-spec
+
+  @SCN001
+  Scenario: /sdlc-execute offers eligible issues matching the typed digits
+    Given a session on a terminal roster whose list-specified answer is issues 683 "Suggest the next command" and 690 "Right-click actions"
+    And the lists have loaded after session start
+    When autocomplete is asked for token "#68" in "/sdlc-execute #68"
+    Then the added rows are exactly "#683" with description "Suggest the next command"
+
+  @SCN002
+  Scenario Outline: /sdlc-write-spec offers issues missing spec-created
+    Given a session on a <roster> roster whose missing-spec-created answer is issues 686 "Status line" and 687 "Delivery board"
+    And the lists have loaded after session start
+    When autocomplete is asked for token "#" in "/sdlc-write-spec #"
+    Then the added rows are "#686" with description "Status line" and "#687" with description "Delivery board", in that order
+
+    Examples:
+      | roster   |
+      | terminal |
+      | desktop  |
+
+  @SCN003
+  Scenario Outline: An unavailable or unloaded list adds nothing
+    Given a session on a terminal roster whose list-specified helper <state>
+    When autocomplete is asked for token "#" in "/sdlc-execute #"
+    Then no rows are added and the result equals next(e)
+
+    Examples:
+      | state                         |
+      | exits 1                       |
+      | exits 0 and prints "not json" |
+      | has not answered yet          |
+
+  @SCN004
+  Scenario Outline: Other prompts pass through unchanged
+    Given a session on a terminal roster whose lists have loaded
+    When autocomplete is asked for token "<token>" in "<text>"
+    Then no rows are added and the result equals next(e)
+
+    Examples:
+      | text             | token |
+      | fix #68          | #68   |
+      | /sdlc-status #68 | #68   |
+      | /sdlc-execute 68 | 68    |
+
+  @SCN005
+  Scenario: Lists load in the background at session start
+    Given a session on a terminal roster whose helpers have not answered yet
+    When the session starts
+    Then session.start resolves before either helper answers
+    And list-specified and missing-spec-created each ran once
+
+  @SCN006
+  Scenario: A stale list reloads once in the background
+    Given a session on a terminal roster whose lists loaded at session start
+    And 5 minutes have passed
+    When autocomplete is asked twice for token "#" in "/sdlc-execute #" before the reload answers
+    Then both answers use the cached list
+    And list-specified ran exactly one more time
+
+  @SCN007
+  Scenario: A headless session loads no list
+    Given a session with an empty surface roster whose tool list lacks AskUserQuestion
+    When the session starts
+    Then neither list-specified nor missing-spec-created runs
