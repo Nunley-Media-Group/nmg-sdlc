@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Added
+
+- `/sdlc-execute` raises one system notification when a supervised run ends: `#638, #639 merged and closed` for the issues it merged, or `/sdlc-execute stopped: <detail>` when it stops. A notification that is refused or fails shows the same text as a toast, and a headless run with no attached surface raises none (#678)
+
 ## [4.33.1] - 2026-11-30
 
 ### Fixed

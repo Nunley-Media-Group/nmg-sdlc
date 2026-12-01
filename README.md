@@ -488,6 +488,10 @@ Each stage runs as a background stage subagent (`nmg-sdlc:execute-<entry>`) that
 
 Before its first `supervise` call, `/sdlc-execute` sets a Claude Code `/goal` that names every queued issue in run order. The goal is met when the session's replies show `#N: MERGED and CLOSED` for each issue, or a `/sdlc-execute stopped: <diagnosis>` line for a halt or a non-remediable controller exit. A run whose goal cannot be set prints `/sdlc-execute stopped: goal_unavailable: <reason>`, and the hooks module refuses every `supervise` call for that run. A run that selects no issues sets no goal. Use `/goal` to see the goal's status and `/goal clear` to stop it.
 
+### Run notification
+
+When a supervised run ends, the supervising session raises one notification titled `nmg-sdlc`: `#42 merged and closed` for one merged issue, `#42, #43 merged and closed` for two or more, `/sdlc-execute finished` when a successful run merged nothing, or `/sdlc-execute stopped: <detail>` when the run stops with a non-zero status. The notification is keyed by the supervised session and stays until you return. When it is refused or fails, the same text shows as a toast. A run whose session has no attached surface, such as a headless `claude -p` run, raises nothing, and the run's output and exit code are unchanged. Each run's result is notified once.
+
 ### Supervision
 
 The `/sdlc-execute` session supervises every stage. `sdlc-execute.mjs supervise` prints `NMG_SDLC_EXECUTE_SESSION: <uuid>` first. The controller runs detached and reports when each stage settles and while a stage runs. It prints `NMG_SDLC_EXECUTE_WORKER` while a stage subagent is running; that line means the supervising session ends its turn, and reports then arrive as prompts to that session. The controller keeps its lease and failure history across those turns.

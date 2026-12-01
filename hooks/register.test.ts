@@ -24,6 +24,9 @@ type World = {
   plans: string[]
   prompts: { text: string; asUser?: true }[]
   toasts: string[]
+  // How `ui.notify` answers (#678): sent, refused as `isSent: false`, or denied so the call rejects.
+  notify: 'sent' | 'refused' | 'denied'
+  notices: Record<string, unknown>[]
   renders: string[][]
   draft: string
   renderFails: boolean
@@ -83,7 +86,7 @@ function fsKey(path: string): string {
 function engine(on: On, { interactive = true, surfaces = interactive ? ['terminal'] : [], env = {} as Record<string, string> }:
   { interactive?: boolean; surfaces?: string[]; env?: Record<string, string> } = {}): World {
   const world: World = {
-    plans: [], prompts: [], toasts: [], renders: [], draft: '', renderFails: false, bash: [], bashInputs: [],
+    plans: [], prompts: [], toasts: [], notify: 'sent', notices: [], renders: [], draft: '', renderFails: false, bash: [], bashInputs: [],
     files: {}, writes: [], seen: [], envSet: {},
     sessionModel: 'claude-sonnet-5-5', surfaces: [...surfaces], toolsFail: false, planFails: false, enterPlanMode: 'entered', enterPlanCalls: 0,
     steps: [], origins: [], configWrites: [], modelFails: false,
@@ -159,6 +162,11 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   })
   on('prompt.read', () => ({ value: { text: world.draft, cursor: world.draft.length } }))
   on('ui.toast', (_, e) => { world.toasts.push(e.text); return { value: undefined } })
+  on('ui.notify', (_, e) => {
+    world.notices.push({ ...e })
+    if (world.notify === 'denied') return { deny: 'the notification was denied' } as never
+    return { value: { isSent: world.notify === 'sent' } as never }
+  })
   on('ui.log', () => ({ value: undefined }))
   on('process.run', (_, e) => {
     world.renders.push([...e.argv])
@@ -707,6 +715,103 @@ describe('/sdlc-execute --result', () => {
     expect(result).toEqual({ text: `No /sdlc-execute result is recorded for session ${SESSION_ID}.`, exitCode: 2 })
     expect(world.renders).toEqual([])
     expect(world.writes).toEqual([])
+  })
+})
+
+// #678: a supervised run's outcome is raised once per session: `$.ui.notify` keyed by the supervised session, a toast
+// when the notification is refused or rejected, and nothing on a roster with no surface. Each test uses its own session
+// id, because a session that was notified stays notified for the whole test process.
+describe('run outcome notifications (#678)', () => {
+  // The controller's result record and the session directory's result.json, as the controller writes them at the end.
+  function finish(world: World, session: string, status: number, lines: string[]): void {
+    world.files[`${CWD}/${executeResultPath(SESSION_ID)}`] = JSON.stringify({
+      schemaVersion: 1, claudeSessionId: SESSION_ID, session, status, lines, completedAt: '2026-12-01T00:00:00.000Z',
+    })
+    world.files[`${executeDir(session)}/result.json`] = JSON.stringify({ schemaVersion: 1, session, status, stdout: lines.join('\n'), stderr: '' })
+  }
+
+  // Starts a supervised /sdlc-execute run on the world's roster and returns its plugin root, with the setup's toasts cleared.
+  async function supervisedRun($: Dollar, world: World, interactive: boolean, session: string): Promise<string> {
+    await start($, world, interactive)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root)
+    await supervise($, world, root, session)
+    world.toasts.length = 0
+    return root
+  }
+
+  // @SCN001 #678 (AC1, FR1): a merged run notifies once, keyed by its supervised session and held until the person is back.
+  const NOTIFYING = ROSTERS.filter(({ label }) => label === 'terminal' || label === 'desktop')
+  NOTIFYING.forEach((roster, index) => {
+    test(`@SCN001 #678 a merged run raises one notification naming each merged issue on a ${roster.label} roster`, async ($, on) => {
+      const world = engine(on, { interactive: roster.interactive, surfaces: roster.surfaces })
+      const session = uuid(41 + index)
+      await supervisedRun($, world, roster.interactive, session)
+      finish(world, session, 0, ['#638: MERGED and CLOSED', '#639: MERGED and CLOSED'])
+      await world.clock.advance(1_000)
+      expect(world.notices).toEqual([expect.objectContaining({ text: '#638, #639 merged and closed', title: 'nmg-sdlc', key: session, untilBack: true })])
+      expect(world.toasts).toEqual([])
+    })
+  })
+
+  // @SCN002 #678 (AC2): a stopped run notifies its first stop line without the repeated prefix.
+  test('@SCN002 #678 a stopped run raises one notification with its first stop line', async ($, on) => {
+    const world = engine(on)
+    const session = uuid(43)
+    await supervisedRun($, world, true, session)
+    finish(world, session, 1, ['/sdlc-execute stopped: verify_failed: #42'])
+    await world.clock.advance(1_000)
+    expect(world.notices).toEqual([expect.objectContaining({ text: '/sdlc-execute stopped: verify_failed: #42', title: 'nmg-sdlc', key: session, untilBack: true })])
+    expect(world.toasts).toEqual([])
+  })
+
+  // @SCN003 #678 (AC3): a session with no attached surface, such as a headless run, raises no notification and no toast.
+  test('@SCN003 #678 a session whose surface roster is empty raises no notification and no toast', async ($, on) => {
+    const world = engine(on, { interactive: false, surfaces: [] })
+    const session = uuid(44)
+    await supervisedRun($, world, false, session)
+    finish(world, session, 0, ['#638: MERGED and CLOSED'])
+    await world.clock.advance(1_000)
+    expect(world.notices).toEqual([])
+    expect(world.toasts).toEqual([])
+  })
+
+  // @SCN004 #678 (AC4): a bridge restarted for an already notified session notifies nothing more.
+  test('@SCN004 #678 a bridge restarted for an already notified session raises no second notification', async ($, on) => {
+    const world = engine(on)
+    const session = uuid(45)
+    const root = await supervisedRun($, world, true, session)
+    finish(world, session, 0, ['#638: MERGED and CLOSED'])
+    await world.clock.advance(1_000)
+    expect(world.notices).toHaveLength(1)
+
+    // A supervise rerun for the same session starts a new bridge, which finds the same result.json.
+    const writesBefore = world.writes.length
+    const command = controller(root, `supervise #42 --session ${session}`)
+    world.bash.push({ command: controller(root, 'supervise #42'), stdout: `NMG_SDLC_EXECUTE_SESSION: ${session}\n` })
+    await $.tool.call({ tool: 'Bash', command, tool_use_id: `supervise-again-${session}` } as never)
+    await world.clock.advance(1_000)
+    expect(world.writes.slice(writesBefore)).toContain(`${executeDir(session)}/host.json`)
+    expect(world.notices).toEqual([expect.objectContaining({ text: '#638 merged and closed', title: 'nmg-sdlc', key: session, untilBack: true })])
+    expect(world.toasts).toEqual([])
+  })
+
+  // @SCN005 #678 (AC5, FR2): a notification that is refused or rejected shows the same text once as a toast.
+  const UNDELIVERED = [
+    { label: 'resolves isSent false as "refused"', notify: 'refused' as const },
+    { label: 'rejects with a deny', notify: 'denied' as const },
+  ]
+  UNDELIVERED.forEach(({ label, notify }, index) => {
+    test(`@SCN005 #678 a notification that ${label} shows the same text once as a toast`, async ($, on) => {
+      const world = engine(on)
+      world.notify = notify
+      const session = uuid(46 + index)
+      await supervisedRun($, world, true, session)
+      finish(world, session, 1, ['/sdlc-execute stopped: verify_failed: #42'])
+      await world.clock.advance(1_000)
+      expect(world.notices).toHaveLength(1)
+      expect(world.toasts).toEqual(['/sdlc-execute stopped: verify_failed: #42'])
+    })
   })
 })
 

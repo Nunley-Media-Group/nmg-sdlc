@@ -27,6 +27,7 @@ import {
   backgroundTaskOf,
   checkInNotice,
   emptyAgentRecord,
+  executeOutcomeNotice,
   executeResultPath,
   executeResultText,
   headlessHold,
@@ -186,6 +187,8 @@ const stopped = new Set<string>()
 // Agent record writes per agent, in order, so concurrent hook events never interleave a read and write.
 const agentQueues = new Map<string, Promise<unknown>>()
 let bridge: Bridge | null = null
+// The supervised sessions whose run outcome was already notified (#678), so a session's result is raised once across bridges.
+const notifiedSessions = new Set<string>()
 // Whether the main loop is mid-turn, and when it last became idle; a report is announced only after idleness.
 let mainBusy = false
 let mainIdleSince = 0
@@ -564,6 +567,7 @@ async function tick($: Engine, state: Bridge): Promise<void> {
     await serviceRequests($, state, names)
     if (names.includes(RESULT_FILE)) {
       stopBridge(state)
+      await notifyOutcome($, state)
       return
     }
     await announceReport($, state, names)
@@ -574,6 +578,40 @@ async function tick($: Engine, state: Bridge): Promise<void> {
     state.busy = false
     if (state.finished) state.cancel()
   }
+}
+
+// The terminal outcome of a supervised run (#678): the result record the controller writes under this Claude session
+// when its session is the bridge's, else the session directory's result.json. Null when neither reads.
+type Outcome = { status: unknown; lines: unknown }
+
+async function executeOutcome($: Engine, state: Bridge): Promise<Outcome | null> {
+  const record = await readJsonFile<{ schemaVersion?: unknown; session?: unknown; status?: unknown; lines?: unknown }>(
+    $, `${state.cwd}/${executeResultPath(state.claudeSessionId)}`)
+  if (record?.schemaVersion === 1 && record.session === state.session) return { status: record.status, lines: record.lines }
+  const result = await readJsonFile<{ status?: unknown; stdout?: unknown; stderr?: unknown }>($, `${state.dir}/result.json`)
+  if (result === null) return null
+  const stdout = typeof result.stdout === 'string' ? result.stdout : ''
+  const stderr = typeof result.stderr === 'string' ? result.stderr : ''
+  return { status: result.status, lines: (result.status === 0 ? stdout : `${stderr}\n${stdout}`).split(/\r?\n/) }
+}
+
+// Raises a supervised run's outcome once per session (#678) as a `$.ui.notify` keyed by the supervised session and held
+// until the person is back. A refused or rejected notification shows the same text as a toast. A session with no
+// attached surface raises nothing. The session is recorded before anything else can fail, so no bridge notifies it twice.
+async function notifyOutcome($: Engine, state: Bridge): Promise<void> {
+  if (notifiedSessions.has(state.session)) return
+  notifiedSessions.add(state.session)
+  if ((await $.session.surfaces()).length === 0) return
+  const outcome = await executeOutcome($, state)
+  const text = outcome === null ? null : executeOutcomeNotice(outcome)
+  if (text === null) return
+  try {
+    const sent = await $.ui.notify(text, { title: 'nmg-sdlc', key: state.session, untilBack: true })
+    if (sent?.isSent !== false) return
+  } catch {
+    // A rejected notification falls through to the toast below.
+  }
+  $.ui.toast(text)
 }
 
 // Answers the controller's requests in number order, once each.
