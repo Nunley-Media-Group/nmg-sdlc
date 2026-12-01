@@ -1,0 +1,96 @@
+**Issue**: #682
+**Date**: 2026-12-01
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/sdlc-execute-routine.test.mjs (SCN002, SCN004, SCN006, SCN008); scripts/__tests__/sdlc-execute-supervisor.test.mjs (SCN001, SCN003, SCN005, SCN007); scripts/__tests__/sdlc-execute-supervision.test.mjs (SCN009)
+
+Feature: Accept routine stage reports and check-ins without a supervisor turn
+
+  @SCN001
+  Scenario: A routine stage report is accepted without decide (AC1)
+    Given a session file supervisor and a passed, fresh implement stage report with no overlaps, no outside-spec paths and accept allowed
+    When the supervisor handles the report
+    Then decision-1.json holds accept with auto true and existed before report-1.json was written
+    And the supervisor returns accept with the line "#42: auto-accepted implement report seq 1 (routine)" without polling
+    And no wait returns report 1 as pending
+
+  @SCN002
+  Scenario Outline: A stage report failing one routine condition is not routine (AC1, AC3)
+    Given an otherwise routine <stage> stage report
+    When <condition>
+    Then routineDecision returns null
+
+    Examples:
+      | stage     | condition                                             |
+      | implement | handoffFresh is false                                 |
+      | implement | the handoff status is failed                          |
+      | verify    | escalation is an object                               |
+      | implement | promptRefusal is an object                            |
+      | implement | overlaps has one entry                                |
+      | implement | outsideSpecPaths has one path                         |
+      | implement | unreadable is true                                    |
+      | implement | accept is not in decisions                            |
+      | verify    | gate is not_green                                     |
+      | verify    | verification.readiness has one gap                    |
+      | verify    | verification.readiness is null                        |
+      | verify    | verification.nonPassing has one entry                 |
+      | verify    | verification.nonPassing is null                       |
+
+  @SCN003
+  Scenario: A routine check-in is continued without decide (AC2)
+    Given a session file supervisor and an interval check-in with activityChanged true, no waiting marker, overBudget false and continue allowed
+    When the supervisor handles the report
+    Then decision-1.json holds continue with auto true
+    And the supervisor returns continue with the line "#42: auto-continued implement check-in seq 1 (routine)"
+
+  @SCN004
+  Scenario Outline: A check-in failing one routine condition is not routine (AC2, AC3)
+    Given an otherwise routine interval check-in
+    When <condition>
+    Then routineDecision returns null
+
+    Examples:
+      | condition                                     |
+      | the reason is activity_unchanged              |
+      | the reason is over_budget                     |
+      | the reason is long_running                    |
+      | the reason is wait_overdue                    |
+      | activityChanged is false                      |
+      | waiting.overdueSeconds is 30                  |
+      | overBudget is true                            |
+      | continue is not in decisions                  |
+
+  @SCN005
+  Scenario: A non-routine report waits for decide (AC3)
+    Given a session file supervisor and a failed verify stage report
+    When the supervisor handles the report
+    Then only report-1.json is written and no decision-1.json exists
+    And the supervisor returns the action a later decide writes
+
+  @SCN006
+  Scenario: Other-tier skips do not block a verify report; other non-passing results do (AC4)
+    Given a pre-merge gate artifact whose change-tier results passed and whose full-tier results are skipped and not applicable
+    When the verify report's nonPassing list is built
+    Then it is empty and an otherwise routine verify report is accepted
+    And when a change-tier result is skipped because its when condition was false, nonPassing lists it and the report is not routine
+
+  @SCN007
+  Scenario: The next session output shows each auto line once (AC5)
+    Given two auto-decided reports and then a report that needs decide
+    When the supervising session runs wait
+    Then the output begins with both auto lines in sequence order followed by the pending report
+    And a second wait output does not repeat them
+
+  @SCN008
+  Scenario: The execute workflow and README describe auto-decided reports (FR3)
+    Given workflows/execute/WORKFLOW.md and README.md
+    When they are read
+    Then each names the auto-accepted and auto-continued lines and states that every other report still needs decide
+
+  @SCN009
+  Scenario: Reports carry the routine inputs (AC2, AC4)
+    Given a supervised controller run whose implement worker shows new activity before its first interval check-in and whose verify gate artifact lists other-tier skips
+    When the controller emits the check-in and the verify stage report
+    Then the check-in carries activityChanged true and overBudget false
+    And the verify report carries verification.nonPassing as an empty list
