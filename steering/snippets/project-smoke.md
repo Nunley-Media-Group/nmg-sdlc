@@ -20,7 +20,7 @@ node <plugin-root>/scripts/sdlc-verify-steering.mjs --project . --issue N --spec
 
 When the worker header provides a non-empty controller run id, replace `[--controller-run-id R]` with `--controller-run-id R` using that exact value: under `/sdlc-execute` the controller lease is held by that run id, so the selection must run under it. Omit the option only for standalone verification.
 
-It prints `{ ok: true, selection }`, and `selection.surfaces` names the selected surfaces. The smoke surfaces are the interactive `draft-issue`, `write-spec`, `onboard-project`, `upgrade-project`, `steering` and `run-retro`, plus `execute`. Ignore any other selected surface id.
+It prints `{ ok: true, selection, explanation }`, and `selection.surfaces` names the selected surfaces. The smoke surfaces are the interactive `draft-issue`, `write-spec`, `onboard-project`, `upgrade-project`, `steering` and `run-retro`, plus `execute`. Ignore any other selected surface id.
 
 - When no smoke surface is selected, do nothing more here: the gate records `surface_not_selected`.
 - Provision (steps 2–5) only when `execute`, `draft-issue` or `write-spec` is selected.

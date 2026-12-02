@@ -102,17 +102,23 @@ export function fixture({ branch = '42-example', dirty = false, existingImplemen
   fs.writeFileSync(path.join(runtime, 'run.json'), '{stale corrupted checkpoint');
   fs.writeFileSync(path.join(runtime, 'safe-recoveries.json'), '{stale corrupted ledger');
   const state = { merged: false, closed: false, starts: [], prompts: [], reminders: [], appends: [], stops: [], log: [],
-    waits: [], finished: 0, sourcePushes: 0, versionPreparations: [], commands: [], workdir: root };
+    waits: [], finished: 0, sourcePushes: 0, versionPreparations: [], commands: [], previews: [], workdir: root };
   // The checkout the issue is worked in: the fixture root, or the worktree a start worker sets as `state.workdir`.
   const at = () => state.workdir;
   const runtimeAt = () => path.join(at(), '.nmg-sdlc');
   // `sdlc-deliver.mjs prepare-version`: synchronized (no commit) unless a test arranges a bump or a failure.
   let onPrepareVersion = () => null;
+  // The gate preview (`sdlc-verify-steering.mjs --mode preview`): answered by the test, unavailable by default.
+  let onPreview = () => result({ ok: false, reasonCode: 'gate_preview_unscripted' }, 1);
   const run = (command, args, options = {}) => {
     state.commands.push(command);
     if (command === 'git') {
       const response = spawnSync('git', args, { cwd: options.cwd ?? root, encoding: 'utf8' });
       return { status: response.status, stdout: response.stdout, stderr: response.stderr };
+    }
+    if (command === process.execPath && String(args[0]).endsWith('sdlc-verify-steering.mjs') && args.includes('preview')) {
+      state.previews.push({ args, head: git(at(), 'rev-parse', 'HEAD'), prompts: state.prompts.length });
+      return onPreview({ state, root: at() });
     }
     if (command === process.execPath && args[1] === 'prepare-version') {
       state.versionPreparations.push({ args, head: git(at(), 'rev-parse', 'HEAD') });
@@ -322,6 +328,7 @@ export function fixture({ branch = '42-example', dirty = false, existingImplemen
   };
   return { root, state, run, host, hooks, publish, passGate, passReview, writeHandoff, setWorker: (fn) => { onWorker = fn; },
     setPrepareVersion: (fn) => { onPrepareVersion = fn; },
+    setPreview: (fn) => { onPreview = fn; },
     setReminder: (fn) => { onReminder = fn; },
     execute: (args = '', options = {}) => runExecute({ args, cwd: root, env, run, host, ...options }) };
 }

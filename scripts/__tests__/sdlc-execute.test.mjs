@@ -39,7 +39,9 @@ describe('branch-first execute', () => {
     const heads = [];
     f.setWorker(phasedWorker(({ step, phase }) => heads.push({ step, phase, head: git(f.root, 'rev-parse', 'HEAD'),
       preparations: f.state.versionPreparations.length })));
-    expect(f.execute('#42')).toMatchObject({ status: 0, stdout: expect.stringContaining('#42: review passed\n#42: verify passed') });
+    // The gate's preview line (#680) may sit between the review and the gate: the fixture answers it as unavailable.
+    expect(f.execute('#42')).toMatchObject({ status: 0,
+      stdout: expect.stringMatching(/#42: review passed\n(#42: gate preview unavailable: [^\n]+\n)?#42: verify passed/) });
     expect(heads.map(({ step, phase }) => phase ?? step)).toEqual(['review', 'gate', 'deliver']);
     // The review ran before any version was claimed; the gate and delivery saw the version commit.
     expect(heads[0].preparations).toBe(0);

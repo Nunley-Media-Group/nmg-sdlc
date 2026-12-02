@@ -48,7 +48,7 @@ A new module `src/sdlc-selection-explanation.mjs` builds a plain-text explanatio
   - When `runtime.validations.length === 0`, the written artifact gets `warnings: [{ reasonCode: "no_validation_registered", summary: "steering/manifest.json registers no validation, so the gate ran nothing" }]`. Otherwise the artifact has no `warnings` key. `ceiling` and `coverage` are computed exactly as today.
 - `scripts/sdlc-verify-steering.mjs`:
   - Passes `onExplain: (text) => process.stderr.write(`${text}\n`)`.
-  - `--mode select` stdout is unchanged: `{ ok: true, selection }`.
+  - `--mode select` stdout keeps `ok` and `selection` unchanged. Since #680 it is `{ ok: true, selection, explanation }`.
   - Gate mode adds `warnings` to its stdout JSON only when the artifact has warnings, and prints each one on stderr as `warning: <reasonCode>: <summary>`.
 
 ## API / Interface Changes
@@ -67,7 +67,7 @@ A new module `src/sdlc-selection-explanation.mjs` builds a plain-text explanatio
 | Option | Decision | Reason |
 |--------|----------|--------|
 | Print the explanation on stderr | Selected | Callers parse stdout as one JSON object (AC5) |
-| Add an `explanation` field to the `--mode select` JSON | Rejected | Stdout must stay exactly `{ ok, selection }` |
+| Add an `explanation` field to the `--mode select` JSON | Rejected in #658, adopted by #680 | #658 kept stdout exactly `{ ok, selection }`; #680 AC8 adds `explanation` beside them |
 | Ask the selection call for a per-test rationale | Rejected | Changes the answer schema, and the issue requires no second call |
 | Fail a gate with zero validations | Rejected | Out of scope; the warning is non-failing |
 
@@ -76,3 +76,4 @@ A new module `src/sdlc-selection-explanation.mjs` builds a plain-text explanatio
 | Issue | Date | Summary |
 |-------|------|---------|
 | #658 | 2026-11-29 | Initial feature design |
+| #680 | 2026-12-01 | `--mode select` stdout is `{ ok, selection, explanation }` (#680 AC8, FR3) |

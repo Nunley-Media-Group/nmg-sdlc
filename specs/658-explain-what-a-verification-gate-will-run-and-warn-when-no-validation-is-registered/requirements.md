@@ -45,7 +45,7 @@
 
 **Given** a consumer that reads `{ ok, selection }` from `--mode select`
 **When** the explanation is added
-**Then** stdout is still exactly the JSON object `{ ok, selection }`, with the same field names and meanings, and the explanation appears only on stderr
+**Then** stdout is still a JSON object whose `ok` and `selection` fields keep the same names and meanings, and the explanation is written to stderr. Since #680 the same explanation text is also carried on stdout as an `explanation` field beside `selection`, so stdout is `{ ok, selection, explanation }`
 
 ## Functional Requirements
 
@@ -55,7 +55,7 @@
 | FR2 | Name every changed path that matches a fallback glob, with the glob, when a fallback path forces every test | Must |
 | FR3 | Flag a fallback-forced run whose forcing paths are all non-code files, classified deterministically from the path (documentation, steering text, workflow file, ignore file, `VERSION`) | Must |
 | FR4 | Record a `no_validation_registered` warning in the gate artifact, print it from the gate CLI, and leave the ceiling unchanged | Must |
-| FR5 | Keep the existing `--mode select` stdout JSON fields unchanged | Must |
+| FR5 | Keep the existing `--mode select` stdout JSON fields `ok` and `selection` unchanged; #680 adds `explanation` beside them | Must |
 
 ## Out of Scope
 
@@ -69,3 +69,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #658 | 2026-11-29 | Initial feature spec |
+| #680 | 2026-12-01 | AC5 and FR5: `--mode select` stdout gains an `explanation` field beside `ok` and `selection` (#680 AC8, FR3) |

@@ -1,6 +1,7 @@
 // The pre-merge gate's selection checks and surface binding: @SCN001, @SCN002, @SCN004-@SCN010
 // (#584 AC1, AC2, AC4, AC5, AC5a, AC6, AC7, AC8, AC9), plus `--mode select`. The selection explanation scenarios
-// are the describes tagged `@SCN001`-`@SCN005 (#658 ACn)`; their tags reuse numbers from the #584 scenarios.
+// are the describes tagged `@SCN001`-`@SCN004 (#658 ACn)`, and the gate preview scenarios those tagged `(#680 ACn)`;
+// their tags reuse numbers from the #584 scenarios. The `--mode select` key set of #658 AC5 is superseded by #680 AC8.
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -56,7 +57,7 @@ const EXTENSION = `export const extension = Object.freeze({ schemaVersion: 1, id
  * site.smoke is bound to the `site` surface.
  */
 async function project({ selection = { docPaths: ['docs/**'], fallbackPaths: ['package.json'] }, coverage = true, baseline = {}, validations = [],
-  surfaces = null } = {}) {
+  registered = null, surfaces = null } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-584-gate-')));
   roots.push(root);
   fs.mkdirSync(path.join(root, 'specs', '42-test'), { recursive: true });
@@ -72,7 +73,8 @@ async function project({ selection = { docPaths: ['docs/**'], fallbackPaths: ['p
   const file = path.join(root, 'steering/manifest.json');
   const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
   manifest.extensions = [{ id: 'test.site', path: 'steering/extensions/site.mjs', providers: ['project.site'] }];
-  manifest.validations = [{ ...tests, selection: true }, ...validations, site, plain];
+  // `registered` replaces the default validations, for a project that registers only the validations a test names.
+  manifest.validations = registered ?? [{ ...tests, selection: true }, ...validations, site, plain];
   manifest.selection = selection;
   manifest.surfaces = surfaces ?? [{ id: 'app', sources: ['src/**'] }, { id: 'site', sources: ['site/**'], validations: ['site.smoke'] }, { id: 'other', sources: ['other/**'] }];
   fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -1436,16 +1438,129 @@ describe('@SCN004 a manifest with zero validations warns without failing (#658 A
   }, TIMEOUT);
 });
 
-describe('@SCN005 the --mode select JSON stays compatible (#658 AC5)', () => {
-  it('prints exactly the keys ok and selection on stdout, and the explanation only on stderr', async () => {
+describe('@SCN004 the preview content follows the selection (#680 AC4)', () => {
+  // A project that registers only the selection validation, so every applicable validation is the one under test.
+  const selectionOnly = (selection, surfaces = [{ id: 'app', sources: ['src/**'] }]) => project({
+    registered: [{ ...tests, selection: true }], surfaces, selection });
+  const fallbacks = { docPaths: ['docs/**'], fallbackPaths: ['.gitignore', 'package.json', 'steering/**'] };
+  const SELECTED_TEST = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+  const NO_TEST = { mode: 'selected', tests: [], surfaces: [] };
+  const ALL = { mode: 'all', tests: [], surfaces: [] };
+
+  // `asks` is whether the selection call is made: a fallback path with no surface-bound validation is never sent to it.
+  it.each([
+    ['a source file with one selected test', () => selectionOnly({ docPaths: ['docs/**'] }), (root) => change(root, 'src/app.js'),
+      SELECTED_TEST, { selected: ['unit.tests'], nonCode: false, empty: false, asks: true }],
+    ['only the fallback paths ".gitignore" and a steering text file', () => selectionOnly(fallbacks),
+      (root) => { change(root, '.gitignore', 'x\n'); change(root, 'steering/notes.md', 'notes\n'); },
+      ALL, { selected: ['unit.tests'], nonCode: true, empty: false, asks: false }],
+    ['a fallback source file and ".gitignore"', () => selectionOnly(fallbacks),
+      (root) => { change(root, 'package.json', '{}\n'); change(root, '.gitignore', 'x\n'); },
+      ALL, { selected: ['unit.tests'], nonCode: false, empty: false, asks: false }],
+    ['only a documentation file', () => selectionOnly({ docPaths: ['docs/**'] }), (root) => change(root, 'docs/readme.md', 'docs\n'),
+      NO_TEST, { selected: [], nonCode: false, empty: true, asks: true }],
+    ['no validation registered', () => emptyProject(), (root) => change(root, 'src/app.js'),
+      null, { selected: [], nonCode: false, empty: true, asks: false }],
+  ])('@SCN004 previews %s with the selected, non-code and empty values the selection gives', async (_name, setup, edit, given, expected) => {
+    const root = await setup();
+    edit(root);
+    answer = given;
+    const { preview, explanation } = await verify(root, { previewOnly: true });
+    expect(preview).toMatchObject({ headSha: git(root, 'rev-parse', 'HEAD'), selected: expected.selected,
+      nonCodeWholeSuite: expected.nonCode, empty: expected.empty });
+    // Each validation's reason is the reason the explanation prints for it.
+    for (const entry of preview.validations) expect(explanation.split('\n')).toContain(`  ${entry.id}: ${entry.reason}`);
+    expect(calls).toHaveLength(expected.asks ? 1 : 0);
+  }, TIMEOUT);
+});
+
+describe('@SCN005 a gate that carries every result is previewed as carried (#680 AC5)', () => {
+  const versioned = { VERSION: '1.0.0\n', 'package.json': '{ "version": "1.0.0" }\n', 'tests/more.test.js': '// more\n' };
+  const selection = { docPaths: ['docs/**'], fallbackPaths: ['package.json', 'build.json'] };
+  it('previews every applicable validation as carried from the earlier head, with no selection call and no empty warning', async () => {
+    const root = await project({ selection, baseline: versioned });
+    change(root, 'build.json', '{}\n');
+    change(root, 'site/index.html', '<p>one</p>\n');
+    answer = { mode: 'selected', tests: [], surfaces: [] };
+    const first = await verify(root);
+    expect(first.ceiling).toBeNull();
+    const asked = calls.length;
+    // The first gate ran the selected tests; the preview must not run them again, so the marker starts clear.
+    fs.rmSync(path.join(root, 'ran.json'), { force: true });
+    fs.writeFileSync(path.join(root, 'VERSION'), '1.1.0\n');
+    fs.writeFileSync(path.join(root, 'package.json'), '{ "version": "1.1.0" }\n');
+    change(root, 'docs/CHANGELOG.md', '## 1.1.0\n');
+    const { preview, explanation } = await verify(root, { previewOnly: true, verificationRunId: 'run-2' });
+    const carriedReason = `carried: passed at ${first.identity.headSha}, nothing it depends on changed`;
+    expect(preview).toMatchObject({ carriedFrom: first.identity.headSha, selected: [], empty: false, nonCodeWholeSuite: false });
+    expect(preview.validations.length).toBeGreaterThan(0);
+    for (const entry of preview.validations) expect(entry).toMatchObject({ runs: false, carried: true, reason: carriedReason });
+    expect(explanation.split('\n')).toContain(`  unit.tests: ${carriedReason}`);
+    expect(explanation).not.toContain('warning');
+    expect(calls).toHaveLength(asked);
+    expect(ranWith(root)).toBeNull();
+    // The preview wrote no gate artifact: the record still names the earlier head.
+    expect(JSON.parse(fs.readFileSync(path.join(root, '.nmg-sdlc/verification/42.json'), 'utf8')).identity.headSha).toBe(first.identity.headSha);
+  }, TIMEOUT);
+});
+
+describe('@SCN006 the preview changes nothing the gate does (#680 AC6)', () => {
+  // A project whose branch changes one source file that the one selected test covers.
+  const selectingProject = async () => {
+    const root = await project();
+    change(root, 'src/app.js');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, { version: 1, tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines: ['src/app.js:1', 'src/app.js:2'], branches: [], outcomes: [] }] });
+    return root;
+  };
+
+  it('@SCN006 writes no gate artifact, leaves one selection call for the gate to reuse, and runs what a gate without a preview runs', async () => {
+    const previewed = await selectingProject();
+    await verify(previewed, { previewOnly: true });
+    expect(fs.existsSync(path.join(previewed, '.nmg-sdlc/verification/42.json'))).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(ranWith(previewed)).toBeNull();
+    const gated = await verify(previewed);
+    expect(calls).toHaveLength(1);
+    expect(gated.selection).toMatchObject({ reused: true, tests: ['tests/app.test.js'] });
+    const plain = await selectingProject();
+    const without = await verify(plain);
+    expect(calls).toHaveLength(2);
+    expect(gated.ceiling).toBe(without.ceiling);
+    expect(gated.results.map(({ id, effectiveStatus }) => [id, effectiveStatus]))
+      .toEqual(without.results.map(({ id, effectiveStatus }) => [id, effectiveStatus]));
+  }, TIMEOUT);
+});
+
+describe('@SCN008 the command line returns the explanation and the preview (#680 AC8)', () => {
+  it('@SCN008 --mode select prints exactly the keys ok, selection and explanation on stdout, and the same explanation on stderr', async () => {
     const root = await project();
     change(root, 'src/app.js');
     answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
     const { stdout, stderr } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main', '--mode', 'select'], { runSelection, models: {} }));
     const printed = JSON.parse(stdout);
-    expect(Object.keys(printed).sort()).toEqual(['ok', 'selection']);
+    expect(Object.keys(printed).sort()).toEqual(['explanation', 'ok', 'selection']);
     expect(printed).toMatchObject({ ok: true, selection: { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] } });
-    expect(stdout).not.toContain('Gate selection');
-    expect(stderr).toContain('Gate selection for #42: 1 changed path(s)');
+    expect(printed.explanation).toMatch(/^Gate selection for #42: 1 changed path\(s\)\n/);
+    expect(stderr).toContain(`${printed.explanation}\n`);
   }, TIMEOUT);
+
+  it('@SCN008 --mode preview prints ok, the preview and the explanation, and runs no validation', async () => {
+    const root = await project();
+    change(root, 'src/app.js');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    const { stdout } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main', '--mode', 'preview'], { runSelection, models: {} }));
+    const printed = JSON.parse(stdout);
+    expect(Object.keys(printed).sort()).toEqual(['explanation', 'ok', 'preview']);
+    expect(printed).toMatchObject({ ok: true, preview: { selected: expect.arrayContaining(['unit.tests']), empty: false, nonCodeWholeSuite: false } });
+    expect(printed.explanation).toMatch(/^Gate selection for #42: 1 changed path\(s\)\n/);
+    expect(ranWith(root)).toBeNull();
+    expect(fs.existsSync(path.join(root, '.nmg-sdlc/verification/42.json'))).toBe(false);
+  }, TIMEOUT);
+
+  it('@SCN008 --mode preview --tier full fails with invalid_arguments', async () => {
+    await expect(verifySteering(['--project', '/nonexistent', '--issue', '42', '--spec', 'specs/42-test', '--mode', 'preview', '--tier', 'full'], { runSelection, models: {} }))
+      .rejects.toThrow('invalid_arguments');
+    expect(calls).toEqual([]);
+  });
 });

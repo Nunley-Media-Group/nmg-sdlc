@@ -31,6 +31,12 @@ export function fallbackForcers(paths, runtime) {
     .map((path) => ({ path, glob: globs.find((glob) => matches(path, [glob])) }));
 }
 
+/** The fallback forcers as `{ path, kind }` when every one of them is a non-code path, otherwise none. */
+function nonCodeForcersOf(paths, runtime) {
+  const forcers = fallbackForcers(paths, runtime).map(({ path }) => ({ path, kind: nonCodeKind(path) }));
+  return forcers.length && forcers.every(({ kind }) => kind !== null) ? forcers : [];
+}
+
 function testLines({ runtime, selectionPaths, versionOnly, selection, docsOnly, carriedFrom }) {
   if (carriedFrom) return ["Tests:", `  none run: the gate passed at ${carriedFrom} and nothing it depends on changed`];
   if (!selection) return ["Tests:", "  no change selection is declared; validations run their full commands"];
@@ -40,9 +46,9 @@ function testLines({ runtime, selectionPaths, versionOnly, selection, docsOnly, 
       lines.push("  every test runs");
       const forcers = fallbackForcers(selectionPaths, runtime);
       for (const { path, glob } of forcers) lines.push(`  changed path \`${path}\` matches fallback glob \`${glob}\``);
-      const kinds = forcers.map(({ path }) => ({ path, kind: nonCodeKind(path) }));
-      if (kinds.length && kinds.every(({ kind }) => kind !== null)) {
-        lines.push(`  only non-code files forced the whole-suite run: ${kinds.map(({ path, kind }) => `${path} (${kind})`).join(", ")}`);
+      const nonCode = nonCodeForcersOf(selectionPaths, runtime);
+      if (nonCode.length) {
+        lines.push(`  only non-code files forced the whole-suite run: ${nonCode.map(({ path, kind }) => `${path} (${kind})`).join(", ")}`);
       }
     } else if (selection.reason === "selection_failed") {
       lines.push(`  every test runs: the selection call failed: ${selection.detail ?? "unknown error"}`);
@@ -65,30 +71,40 @@ function surfacesLine(selectedSurfaces, required) {
   return `Surfaces: ${named.length ? named.join(", ") : "none"}`;
 }
 
-function validationLines({ runtime, paths, applies, selection, selectedSurfaces, carriedFrom }) {
-  if (runtime.validations.length === 0) {
-    return ["warning: no_validation_registered: steering/manifest.json registers no validation, so the gate runs nothing"];
-  }
-  const reasonOf = (validation) => {
-    if (!applies(validation)) return "not run: not applicable to this change";
-    if (carriedFrom) return `carried: passed at ${carriedFrom}, nothing it depends on changed`;
+/**
+ * The reason each registered validation gives for this gate, in registration order, as `{ id, applicable, reason,
+ * runs, carried }`. `runs` is true for the reasons that run the validation (every test, the selected tests, a
+ * `runs: …` condition) and false for the rest; `carried` is true only for a carried result; `applicable` is false when
+ * the tier or the changed paths leave the validation out.
+ */
+export function validationReasons({ runtime, paths, applies, selection = null, selectedSurfaces = null, carriedFrom = null }) {
+  return runtime.validations.map((validation) => {
+    const entry = (reason, runs = false, carried = false) => ({ id: validation.id, applicable: true, reason, runs, carried });
+    if (!applies(validation)) return { id: validation.id, applicable: false, reason: "not run: not applicable to this change", runs: false, carried: false };
+    if (carriedFrom) return entry(`carried: passed at ${carriedFrom}, nothing it depends on changed`, false, true);
     if (selection && validation.selection === true) {
-      if (selection.mode === "all") return "runs every test";
-      return selection.tests.length ? `runs the ${selection.tests.length} selected test(s)` : "runs no test (none selected)";
+      if (selection.mode === "all") return entry("runs every test", true);
+      return selection.tests.length ? entry(`runs the ${selection.tests.length} selected test(s)`, true) : entry("runs no test (none selected)");
     }
     const bound = runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).map((surface) => surface.id);
     if (selection && bound.length) {
       const chosen = bound.filter((id) => (selectedSurfaces ?? []).includes(id));
-      return chosen.length ? `runs: surface ${chosen.join(", ")} selected` : "passes without running: no bound surface selected";
+      return chosen.length ? entry(`runs: surface ${chosen.join(", ")} selected`, true) : entry("passes without running: no bound surface selected");
     }
     if (validation.when.kind === "changed_paths") {
       const { include, exclude } = validation.when;
       const first = paths.find((path) => matches(path, include) && !(exclude && matches(path, exclude)));
-      return first === undefined ? "runs: its changed-path condition holds" : `runs: changed path \`${first}\` matches its condition`;
+      return entry(first === undefined ? "runs: its changed-path condition holds" : `runs: changed path \`${first}\` matches its condition`, true);
     }
-    return validation.when.kind === "always" ? "runs: always" : `runs: condition ${validation.when.kind} holds`;
-  };
-  return ["Validations:", ...runtime.validations.map((validation) => `  ${validation.id}: ${reasonOf(validation)}`)];
+    return entry(validation.when.kind === "always" ? "runs: always" : `runs: condition ${validation.when.kind} holds`, true);
+  });
+}
+
+function validationLines(args) {
+  if (args.runtime.validations.length === 0) {
+    return ["warning: no_validation_registered: steering/manifest.json registers no validation, so the gate runs nothing"];
+  }
+  return ["Validations:", ...validationReasons(args).map(({ id, reason }) => `  ${id}: ${reason}`)];
 }
 
 /**
@@ -105,4 +121,28 @@ export function explainSelection({ issue, runtime, paths, selectionPaths = paths
   lines.push(...validationLines({ runtime, paths, applies, selection, selectedSurfaces, carriedFrom }));
   if (rejection) lines.push(`Rejection: ${rejectionSummary(rejection)}`);
   return lines.join("\n");
+}
+
+/**
+ * The structured preview of one gate's selection, shown before the gate runs. `validations` lists every applicable
+ * validation with the reason the explanation prints for it; `selected` the ids that run; `nonCodePaths` the paths that
+ * alone forced a whole-suite run, with their kind; `empty` is true when nothing runs and nothing is carried. It takes
+ * the explanation's arguments plus `headSha`.
+ */
+export function selectionPreview({ headSha, runtime, paths, selectionPaths = paths, applies, selection = null, selectedSurfaces = null,
+  carriedFrom = null }) {
+  const validations = validationReasons({ runtime, paths, applies, selection, selectedSurfaces, carriedFrom })
+    .filter((entry) => entry.applicable)
+    .map(({ id, reason, runs, carried }) => ({ id, reason, runs, carried }));
+  const nonCodePaths = !carriedFrom && selection?.mode === "all" && selection.reason === "fallback_path"
+    ? nonCodeForcersOf(selectionPaths, runtime) : [];
+  return {
+    headSha,
+    validations,
+    selected: validations.filter((entry) => entry.runs).map((entry) => entry.id),
+    nonCodeWholeSuite: nonCodePaths.length > 0,
+    nonCodePaths,
+    empty: !validations.some((entry) => entry.runs || entry.carried),
+    carriedFrom,
+  };
 }
