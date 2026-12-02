@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -45,3 +47,27 @@ jobs:
         run: node scripts/verify-plugin-surface.mjs --root . --label repository --claude-validate
       - name: Verify current spec archive and rewrite contract
         run: node scripts/verify-current-specs.mjs
+      - name: Check the version moved past the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          base_version="$(git show "origin/${BASE_REF}:VERSION" | tr -d '[:space:]')"
+          head_version="$(tr -d '[:space:]' < VERSION)"
+          shipped="$(git diff --name-only "origin/${BASE_REF}...HEAD" \
+            | grep -vE '^(specs/|\.github/|scripts/__tests__/|docs/)|^(CHANGELOG|README|CONTRIBUTING|CLAUDE)\.md$' || true)"
+          if [ -z "$shipped" ]; then
+            echo "No shipped plugin file changed; no version bump needed."
+            exit 0
+          fi
+          BASE_VERSION="$base_version" HEAD_VERSION="$head_version" node -e '
+            const parse = (v) => v.split(".").map(Number);
+            const [a, b] = [parse(process.env.BASE_VERSION), parse(process.env.HEAD_VERSION)];
+            const cmp = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+            if (!(cmp < 0)) {
+              console.error(`::error::VERSION ${process.env.HEAD_VERSION} must be above ${process.env.BASE_VERSION} on the base branch when shipped plugin files change, or Claude Code will not pick the change up on update. Bump VERSION, package.json and .claude-plugin/plugin.json together.`);
+              process.exit(1);
+            }
+            console.log(`VERSION ${process.env.BASE_VERSION} -> ${process.env.HEAD_VERSION}`);
+          '

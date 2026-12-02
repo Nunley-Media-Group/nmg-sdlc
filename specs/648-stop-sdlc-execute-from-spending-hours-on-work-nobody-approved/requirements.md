@@ -5,6 +5,8 @@
 **Status**: Approved
 **Author**: Claude Code
 
+> **Amended in 4.39.0:** a finding that the spec is wrong is repaired, not halted on: the supervisor accepts the failed review, prompts the repair worker with the fix and tells the person in one line. A long-running stage continues while its work is needed for the change to work properly and is progressing, and a worker may start a command over 30 minutes that the change needs. Only shared or production systems, money, unregenerable data and credentials still halt. Where the text below says otherwise, the scenarios in `feature.gherkin` state the current behavior.
+
 ## User Story
 
 **As a** maintainer delivering issues with `/sdlc-execute`

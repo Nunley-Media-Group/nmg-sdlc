@@ -21,13 +21,14 @@ Feature: Stop /sdlc-execute from spending hours on work nobody approved
   Scenario: The supervising session decides a long-running report deliberately
     Given the execute workflow
     When the supervising session reads the Long-running stages section
-    Then it is told to name the operation and to halt when the spec does not require it
+    Then it is told to name the operation, to continue it while the change needs it and it is progressing, and to halt only for a shared or production system or money
 
   @SCN004
-  Scenario: A finding that the spec is wrong halts for a decision
+  Scenario: A finding that the spec is wrong is repaired without a halt
     Given the execute workflow
     When the supervising session reads the section on a finding that the spec is wrong
-    Then it is told to halt instead of sending the remedy to the repair worker
+    Then it is told to accept the review and prompt the repair worker with the fix
+    And to halt only for a shared or production system, money, unregenerable data or a credential
 
   @SCN005
   Scenario: The decision table says what redispatch does on a failed verify
@@ -36,7 +37,8 @@ Feature: Stop /sdlc-execute from spending hours on work nobody approved
     Then it says redispatch runs verify again and accept routes to the implement repair
 
   @SCN006
-  Scenario: A worker does not start an undeclared long command
+  Scenario: A worker starts a long command only when the change needs it
     Given the stage worker spawn prompt
     When a worker reads it
-    Then it is told not to start a command over 30 minutes that the spec's tasks do not name
+    Then it is told to start a command over 30 minutes only when the change needs it and no faster command proves the same thing
+    And not to start one that builds for or publishes to a shared or production system, or spends money, unless the spec's tasks name it

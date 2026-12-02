@@ -86,7 +86,7 @@ describe('@SCN006 implement validates before it hands off (#650 AC6)', () => {
     }
   });
   it('exempts the runner from the 30-minute rule and keeps the gate with verify', () => {
-    expect(text('src/sdlc-prompt-snippets.mjs')).toContain('The registered pre-merge validation runner (sdlc-verify-steering.mjs) is the one exception');
+    expect(text('src/sdlc-prompt-snippets.mjs')).toContain("The registered pre-merge validation runner (sdlc-verify-steering.mjs) is the project's own gate, so run it when the workflow says to");
     const verify = text('workflows/verify-code/WORKFLOW.md');
     expect(verify).toContain('carried: { fromHeadSha, generatedAt }');
     expect(verify).toContain('is not repeated once the repair lands inside those files');

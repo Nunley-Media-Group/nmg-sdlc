@@ -120,10 +120,10 @@ Keep the session id. Answer every report before doing anything else, because the
 | Decision | Offered at | Use it when |
 |----------|------------|-------------|
 | `accept` | stage | The result is sound (passed or truthfully failed) and the controller's routing should proceed: next stage, or the implement repair after a failure |
-| `continue` | check-in | The worker is making progress on work the approved spec requires; the next check-in follows after the interval, or later while the worker waits behind an unchanged waiting marker that is inside its expected duration (see **Long-running stages** and **Overdue waits**) |
+| `continue` | check-in | The worker is making progress on work the change needs; the next check-in follows after the interval, or later while the worker waits behind an unchanged waiting marker that is inside its expected duration (see **Long-running stages** and **Overdue waits**) |
 | `prompt --text "..."` | both, while the subagent is running | The live worker needs a correction it can apply in place, such as the missing step, the real cause, or a scope reminder. The text joins the running subagent's conversation, and the controller then waits for its fresh handoff |
 | `redispatch --text "..."` | both | The worker should be replaced: it is stuck, drifting, or out of context, or its stage must run again with your guidance. The controller starts the same stage (or implement when the branch needs it) as a new subagent with your guidance and the failure evidence. On a failed verify report this runs verify again at the same head; `accept` is what sends the branch to the implement repair, and you can then `prompt` that worker at its first check-in |
-| `halt --text "<diagnosis>"` | both | Only for a login or credential the person must enter interactively; a product or spec decision; an action that is destructive, irreversible, or touches shared or production systems; or a blocker still present after a remediation based on a different hypothesis. The run stops non-zero with your diagnosis; the branch, worktree and remote stay as they are |
+| `halt --text "<diagnosis>"` | both | Only for a login or credential the person must enter interactively; a product decision that the spec, the issue and the repository cannot settle; an action that spends money, is destructive, irreversible, or touches shared or production systems; or a blocker still present after a remediation based on a different hypothesis. A spec that turns out wrong, and work that takes longer than expected, are not reasons to halt (see **A finding that the spec is wrong** and **Long-running stages**). The run stops non-zero with your diagnosis; the branch, worktree and remote stay as they are |
 
 `prompt` adds guidance to the running subagent's conversation. `redispatch` and `halt` stop the subagent first.
 
@@ -173,9 +173,9 @@ A check-in whose reason is `long_running` carries `longRunning: { elapsedSeconds
 
 Before you answer it, name the one operation that is taking the time, from `waiting`, `activity`, and the worker's processes. Then:
 
-- `continue` when the spec's tasks require that operation and it is progressing. Tell the person in one line what it is and how long it has run.
-- `halt --text "<elapsed time, the operation, why it is needed, the options>"` when the approved spec does not require the operation, when it will take hours more, or when it builds for or publishes to a shared or production system. Whether to spend that time, or to change the plan, is the person's decision. Do not make it for them because the worker already started.
-- `prompt` the worker to stop the operation first when it should not keep running after the halt.
+- `continue` when the operation is needed to make the change work properly and it is progressing, whether or not the spec's tasks name it. Tell the person in one line what it is and how long it has run, and keep supervising: the person decides how to deliver, and a run that stops to ask whether to finish the job properly wastes their time.
+- `prompt` the worker to stop it, or `redispatch` with a cheaper approach, when the change does not need it, or when it is not progressing (see **Overdue waits**).
+- `halt --text "<elapsed time, the operation, why it is needed, the options>"` only when the operation builds for or publishes to a shared or production system, or spends money. `prompt` the worker to stop the operation first when it should not keep running after the halt.
 
 While a worker waits behind an unchanged waiting marker and you answer its `interval` check-ins with `continue`, the controller doubles the wait before the next one, up to 30 minutes, so a declared wait is not asked about every interval. The doubling applies only while the marker is inside its expected duration (see **Overdue waits**). The wait returns to the interval when the marker changes or is removed. `activity_unchanged`, `waiting_marker_stale` and `long_running` reports are never delayed.
 
@@ -193,9 +193,27 @@ A declared wait says the worker intends to wait. It is not evidence that the awa
 
 ### A finding that the spec is wrong
 
-A failed review can show that a statement in the approved spec is false, or prescribe a remedy the spec does not declare: files outside its scope, a rebuild of data or infrastructure, or a change to a shared or production system. That is a spec decision, not a repair. A repair worker given such a remedy will carry it out however long it takes, because nothing in its instructions says the plan changed.
+A failed review can show that a statement in the approved spec is false, or prescribe a remedy the spec does not declare: files outside its scope, or a rebuild of local data. Fixing it properly is what the person wants, so do not stop to ask:
 
-Before you `accept` a failed review, read each blocking finding against the spec. When one is of this kind, `halt --text` with the finding, the false statement or the undeclared work, and what each option would cost. Use `accept` when every finding is a repair inside the spec's declared scope.
+1. `accept` the failed review, so the branch goes to the implement repair.
+2. At the repair worker's first check-in, `prompt` it with the finding, the statement that is false, and the fix the review asked for. The implement worker may change any path outside its own Approved spec inputs, including another issue's spec documents. Its own spec inputs stay read-only, so the verification report records where the delivered code differs from the spec.
+3. Tell the person in one line which spec statement was wrong and that the repair is fixing it.
+
+`halt --text` with the finding and what each option would cost only when the remedy builds for or publishes to a shared or production system, spends money, deletes data that cannot be regenerated, or needs a credential the person must enter. Use `accept` with no prompt when every finding is a repair inside the spec's declared scope.
+
+### A red gate
+
+A failed gate sends the branch back to implement, which costs a repair, a requeue and a whole new gate. Before you `accept` a failed gate, read each failing result's evidence and its log, and classify the failure:
+
+- **The environment, not the code:** a host service, container, cluster or device that was down or slow to start, a cold cache or router, host load, a missing local file in the worktree, a harness limit such as an output size cap, or a timeout while the host was overloaded. Clear the cause under **Safe actions**, then `redispatch --text "<what failed and what you fixed>"`. That reruns verify at the same head, with the same full registered gate, so nothing it would catch is lost. A gate that was cut off before its checks finished already reruns by itself.
+- **A test that fails only sometimes:** the same test, unchanged by this branch, passed at an earlier head or on the default branch and its failure names timing rather than an assertion about behaviour. `redispatch` once to rerun the gate at the same head. When it fails again, `accept`: two failures are evidence, and the repair fixes the test or the code.
+- **The code or the tests, in this change or in code it did not touch:** `accept`. A real defect is what the gate is for, wherever it is.
+
+When you cannot tell which, `accept`: a wrong rerun wastes a gate, but a wrong rerun that passes on a second try could hide a real intermittent failure. Name each rerun and its reason to the person in your reply.
+
+### When the person writes during a run
+
+A message from the person while the run is in progress is not a stop. Answer a question such as "how is it going?" from the latest report, the controller output and the live processes, in a few lines, then carry on as under **Subagent turns**: if a `wait` command was interrupted by the message, run it again as printed, and otherwise end your turn so the hooks module resumes this session at the next report. `halt` only when the person asks you to stop the run, and do the change they ask for (for example a different approach) with `prompt` or `redispatch`.
 
 ### Gates stay with the controller
 
