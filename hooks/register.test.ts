@@ -2023,6 +2023,22 @@ describe('registered validations for stage workers (#679)', () => {
     })
   }
 
+  // @SCN001 (AC1) in a Windows worktree: a drive-letter worktree and directory resolve as the POSIX ones do.
+  test('@SCN001 #679: a registered command in a Windows drive-letter worktree matches its validation', async () => {
+    const validations = registeredCommandValidations(WORKER_MANIFEST) ?? []
+    const windowsMatch = (command: string, worktree = 'C:\\work\\wt-42') =>
+      registeredValidationMatch({ command, pluginRoot: 'C:\\plugin', worktree, validations })
+    expect(windowsMatch('cd scripts && npm test --')).toBe('repository.tests')
+    expect(windowsMatch('cd "C:\\work\\wt-42\\scripts" && npm test --')).toBe('repository.tests')
+    expect(windowsMatch('cd "c:/work/wt-42/scripts" && npm test --')).toBe('repository.tests')
+    expect(windowsMatch(LINT)).toBe('repository.lint')
+    expect(windowsMatch('cd scripts && node "C:\\plugin\\scripts\\sdlc-heavy-pool.mjs" run --label x -- npm test --')).toBe('repository.tests')
+    expect(windowsMatch(LINT, 'C:/work/wt-42')).toBe('repository.lint')
+    expect(windowsMatch('cd "D:\\work\\wt-42\\scripts" && npm test --')).toBeNull()
+    expect(windowsMatch('cd "C:\\work\\wt-42\\scripts\\..\\.." && npm run lint')).toBeNull()
+    expect(windowsMatch(LINT, 'work\\wt-42')).toBeNull()
+  })
+
   // @SCN002 (AC2): a bare command matches only a validation registered at the worktree root.
   test('@SCN002 #679: a bare registered command matches only a validation registered at the worktree root', async () => {
     expect(matchOf(LINT)).toBe('repository.lint')

@@ -723,24 +723,36 @@ export function registeredCommandValidations(manifest) {
   return registered;
 }
 
-// The path with `\` read as `/`, `.` and empty segments dropped and each `..` taken back lexically.
+// The root of a path read with `\` as `/`: `/`, a Windows drive root such as `C:/` (its letter upper-cased), or ''.
+function pathRoot(slashed) {
+  if (/^[A-Za-z]:\//.test(slashed)) return `${slashed[0].toUpperCase()}:/`;
+  return slashed.startsWith("/") ? "/" : "";
+}
+
+// Whether a path is absolute on POSIX (`/…`) or Windows (`C:\…` or `C:/…`).
+function isAbsolutePath(path) {
+  return pathRoot(path.replace(/\\/g, "/")) !== "";
+}
+
+// The path with `\` read as `/`, `.` and empty segments dropped and each `..` taken back lexically, never above its root.
 function normalizedPath(path) {
   const slashed = path.replace(/\\/g, "/");
+  const root = pathRoot(slashed);
   const parts = [];
-  for (const part of slashed.split("/")) {
+  for (const part of slashed.slice(root.length).split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") parts.pop();
     else parts.push(part);
   }
-  return `${slashed.startsWith("/") ? "/" : ""}${parts.join("/")}`;
+  return `${root}${parts.join("/")}`;
 }
 
 // The argv without the heavy-job pool wrapper `node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label <x> --`.
 function withoutHeavyPool(argv, pluginRoot) {
   const root = String(pluginRoot ?? "").replace(/[\\/]+$/, "");
   if (root === "" || argv.length < 6) return argv;
-  const pool = `${root}/scripts/sdlc-heavy-pool.mjs`;
-  return argv[0] === "node" && argv[1] === pool && argv[2] === "run" && argv[3] === "--label" && argv[5] === "--"
+  const pool = normalizedPath(`${root}/scripts/sdlc-heavy-pool.mjs`);
+  return argv[0] === "node" && normalizedPath(argv[1]) === pool && argv[2] === "run" && argv[3] === "--label" && argv[5] === "--"
     ? argv.slice(6)
     : argv;
 }
@@ -761,7 +773,7 @@ function argvMatchesValidation(argv, { program, args, selection }) {
 function directoryMatches(dir, worktree, cwd) {
   if (dir === null) return cwd === "";
   const expected = normalizedPath(cwd === "" ? worktree : `${worktree}/${cwd}`);
-  const actual = normalizedPath(dir.replace(/\\/g, "/").startsWith("/") ? dir : `${worktree}/${dir}`);
+  const actual = normalizedPath(isAbsolutePath(dir) ? dir : `${worktree}/${dir}`);
   return actual === expected;
 }
 
@@ -769,10 +781,11 @@ function directoryMatches(dir, worktree, cwd) {
  * The id of the registered validation a stage worker's Bash command runs, or null. The command must be an optional
  * `cd <dir> &&` prefix and then the validation's program and arguments, with selected test paths only where the
  * validation sets `selection`, optionally inside the heavy-job pool wrapper of the installed plugin. The directory is
- * the worktree joined with the validation's cwd (a bare command needs an empty cwd). The worktree must be absolute.
+ * the worktree joined with the validation's cwd (a bare command needs an empty cwd). The worktree must be absolute, as a
+ * POSIX path or a Windows drive path.
  */
 export function registeredValidationMatch({ command, pluginRoot, worktree, validations } = {}) {
-  if (typeof command !== "string" || typeof worktree !== "string" || !worktree.replace(/\\/g, "/").startsWith("/")) return null;
+  if (typeof command !== "string" || typeof worktree !== "string" || !isAbsolutePath(worktree)) return null;
   if (!Array.isArray(validations)) return null;
   const split = splitCdPrefix(materializePluginRootCommand(command, pluginRoot));
   if (split === null) return null;
