@@ -24,7 +24,7 @@
 **Acceptance**:
 - `runSteeringValidations` calls `onExplain` once, before any validation executes, on the carried, selection-only and full gate paths. A throwing callback never changes the result (FR1).
 - A manifest with zero validations writes `warnings: [{ reasonCode: "no_validation_registered", ... }]` into the artifact. The ceiling is unchanged, and the CLI prints the warning on stderr and in its gate-mode stdout JSON (FR4).
-- `--mode select` stdout stays exactly `{ ok, selection }`, and the explanation is written to stderr (FR5).
+- `--mode select` stdout keeps `ok` and `selection` unchanged, and the explanation is written to stderr (FR5). Since #680 stdout also carries it as `explanation`.
 
 ### T003: Documentation
 
@@ -53,3 +53,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #658 | 2026-11-29 | Initial feature tasks |
+| #680 | 2026-12-01 | `--mode select` stdout gains `explanation` (#680 AC8, FR3) |
