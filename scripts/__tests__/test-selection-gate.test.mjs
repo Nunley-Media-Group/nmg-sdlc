@@ -1,6 +1,7 @@
 // The pre-merge gate's selection checks and surface binding: @SCN001, @SCN002, @SCN004-@SCN010
 // (#584 AC1, AC2, AC4, AC5, AC5a, AC6, AC7, AC8, AC9), plus `--mode select`. The selection explanation scenarios
-// are the describes tagged `@SCN001`-`@SCN005 (#658 ACn)`; their tags reuse numbers from the #584 scenarios.
+// are the describes tagged `@SCN001`-`@SCN004 (#658 ACn)`, and the gate preview scenarios those tagged `(#680 ACn)`;
+// their tags reuse numbers from the #584 scenarios. The `--mode select` key set of #658 AC5 is superseded by #680 AC8.
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1437,20 +1438,6 @@ describe('@SCN004 a manifest with zero validations warns without failing (#658 A
   }, TIMEOUT);
 });
 
-describe('@SCN005 the --mode select JSON carries the explanation beside the selection (#680 AC8, superseding the #658 key set)', () => {
-  it('prints exactly the keys ok, selection and explanation on stdout, and the same explanation on stderr', async () => {
-    const root = await project();
-    change(root, 'src/app.js');
-    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
-    const { stdout, stderr } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main', '--mode', 'select'], { runSelection, models: {} }));
-    const printed = JSON.parse(stdout);
-    expect(Object.keys(printed).sort()).toEqual(['explanation', 'ok', 'selection']);
-    expect(printed).toMatchObject({ ok: true, selection: { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] } });
-    expect(printed.explanation).toMatch(/^Gate selection for #42: 1 changed path\(s\)\n/);
-    expect(stderr).toContain(`${printed.explanation}\n`);
-  }, TIMEOUT);
-});
-
 describe('@SCN004 the preview content follows the selection (#680 AC4)', () => {
   // A project that registers only the selection validation, so every applicable validation is the one under test.
   const selectionOnly = (selection, surfaces = [{ id: 'app', sources: ['src/**'] }]) => project({
@@ -1546,6 +1533,18 @@ describe('@SCN006 the preview changes nothing the gate does (#680 AC6)', () => {
 });
 
 describe('@SCN008 the command line returns the explanation and the preview (#680 AC8)', () => {
+  it('@SCN008 --mode select prints exactly the keys ok, selection and explanation on stdout, and the same explanation on stderr', async () => {
+    const root = await project();
+    change(root, 'src/app.js');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    const { stdout, stderr } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main', '--mode', 'select'], { runSelection, models: {} }));
+    const printed = JSON.parse(stdout);
+    expect(Object.keys(printed).sort()).toEqual(['explanation', 'ok', 'selection']);
+    expect(printed).toMatchObject({ ok: true, selection: { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] } });
+    expect(printed.explanation).toMatch(/^Gate selection for #42: 1 changed path\(s\)\n/);
+    expect(stderr).toContain(`${printed.explanation}\n`);
+  }, TIMEOUT);
+
   it('@SCN008 --mode preview prints ok, the preview and the explanation, and runs no validation', async () => {
     const root = await project();
     change(root, 'src/app.js');

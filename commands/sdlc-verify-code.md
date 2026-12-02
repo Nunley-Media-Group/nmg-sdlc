@@ -128,7 +128,7 @@ When `steering/manifest.json` declares the top-level `selection`, first resolve 
 node "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-verify-steering.mjs" --project . --issue N --spec specs/N-SLUG --base main --mode select [--controller-run-id R]
 ```
 
-It prints `{ ok: true, selection }` and stores the selection; the gate below reuses it while the head, the change, the steering and the prompt are unchanged, so headless Claude is asked once per gate run. Then run the gate:
+It prints `{ ok: true, selection, explanation }`, where `explanation` is the selection explanation text it also writes to stderr, and stores the selection; the gate below reuses it while the head, the change, the steering and the prompt are unchanged, so headless Claude is asked once per gate run. Then run the gate:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-verify-steering.mjs" --project . --issue N --spec specs/N-SLUG --base main [--controller-run-id R]

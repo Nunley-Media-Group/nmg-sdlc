@@ -590,9 +590,9 @@ const gatePreviewStages = (f) => f.state.prompts.map(({ name, prompt }) => {
   return step !== 'verify' ? step : prompt.includes('Verify phase: gate.') ? 'gate' : 'review';
 });
 // The preview answer the runner prints for the fixture's checkout; `empty` follows the validations it lists.
-const previewOf = (root, { validations, nonCodeWholeSuite = false, nonCodePaths = [] }) => ({ ok: true, preview: {
+const previewOf = (root, { validations, nonCodeWholeSuite = false, nonCodePaths = [], carriedFrom = null }) => ({ ok: true, preview: {
   headSha: git(root, 'rev-parse', 'HEAD'), validations, selected: validations.filter((entry) => entry.runs).map((entry) => entry.id),
-  nonCodeWholeSuite, nonCodePaths, empty: !validations.some((entry) => entry.runs || entry.carried), carriedFrom: null } });
+  nonCodeWholeSuite, nonCodePaths, empty: !validations.some((entry) => entry.runs || entry.carried), carriedFrom } });
 const recordReports = (reports) => (report) => { reports.push(report); return { action: 'accept' }; };
 const gateReports = (reports) => reports.filter((report) => report.stage === 'verify' && 'gatePreview' in report);
 
@@ -658,6 +658,24 @@ describe('@SCN003 a gate that runs nothing is warned about (#680 AC3)', () => {
     expect(response.stdout).toContain('#42: gate will run: nothing — repository.tests: runs no test (none selected)\n'
       + '#42: warning: gate runs no validations\n');
     expect(gateReports(reports)[0].gatePreview).toMatchObject({ selected: [], empty: true });
+  });
+});
+
+describe('@SCN005 a gate that carries every result is previewed as carried (#680 AC5)', () => {
+  it('@SCN005 prints the nothing line with the carried reason and no warning, and reports carriedFrom', () => {
+    const f = fixture();
+    const earlier = 'a'.repeat(40);
+    const reason = `carried: passed at ${earlier}, nothing it depends on changed`;
+    f.setPreview(({ root }) => result(previewOf(root, {
+      validations: [{ id: 'repository.tests', reason, runs: false, carried: true }], carriedFrom: earlier,
+    })));
+    f.setWorker(phasedWorker());
+    const reports = [];
+    const response = f.execute('#42', { supervise: recordReports(reports) });
+    expect(response).toMatchObject({ status: 0 });
+    expect(response.stdout).toContain(`#42: gate will run: nothing — repository.tests: ${reason}\n`);
+    expect(response.stdout).not.toContain('#42: warning: gate runs no validations');
+    expect(gateReports(reports)[0].gatePreview).toMatchObject({ selected: [], empty: false, carriedFrom: earlier });
   });
 });
 
