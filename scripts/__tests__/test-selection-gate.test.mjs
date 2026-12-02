@@ -12,7 +12,7 @@ import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { MAX_UNTRACKED_FILE_BYTES, writeGuidance } from '../../src/sdlc-test-selection.mjs';
 import { main as verifySteering } from '../sdlc-verify-steering.mjs';
-import { explainSelection, nonCodeKind } from '../../src/sdlc-selection-explanation.mjs';
+import { explainSelection } from '../../src/sdlc-selection-explanation.mjs';
 import { matchesRegisteredResults } from '../sdlc-finalize-verification.mjs';
 import { inspectVerificationArtifactRepair } from '../verification-readiness.mjs';
 
@@ -782,74 +782,79 @@ describe('@SCN009 only a docs-only change may select nothing (#584 AC8)', () => 
   }, TIMEOUT);
 });
 
-describe('@SCN010 full-run fallbacks give providers every surface (#584 AC9)', () => {
-  it('passes every declared surface on a fallback path whose surface call fails, and runs bound validations', async () => {
+describe('@SCN010 a fallback path is never a reason to run every test (#584 AC9)', () => {
+  it('fails a fallback-path selection whose call keeps failing as selection_failed, running no test', async () => {
     const root = await project();
     change(root, 'package.json', '{}\n');
     const artifact = await verify(root);
-    expect(calls).toHaveLength(1);
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', fallbackPath: 'package.json', surfaces: ['app', 'site', 'other'] });
+    expect(calls).toHaveLength(3);
+    expect(artifact.selection).toMatchObject({ mode: 'failed', reason: 'selection_failed', fallbackPath: 'package.json', tests: [], surfaces: [],
+      rejection: { reasonCode: 'selection_failed' } });
     expect(artifact.selection.detail).toEqual(expect.any(String));
-    expect(providerRequests.map((request) => request.selection.surfaces)).toEqual([['app', 'site', 'other'], ['app', 'site', 'other']]);
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toBeNull();
+    expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'failed', selection: { reason: 'selection_failed' } });
+    expect(artifact.ceiling).not.toBeNull();
     // A failed call is not stored, so the next run asks again.
     await verify(root, { reuse: false });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(6);
   }, TIMEOUT);
 
-  it('passes every declared surface on a fallback path answered `all`', async () => {
+  it('refuses an `all` answer on a fallback path and asks again', async () => {
     const root = await project();
     change(root, 'package.json', '{}\n');
     answer = { mode: 'all', tests: [], surfaces: [] };
     const artifact = await verify(root);
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', surfaces: ['app', 'site', 'other'], detail: 'the selection call answered all' });
+    expect(artifact.selection).toMatchObject({ mode: 'failed', reason: 'selection_failed', tests: [], attempts: 3 });
+    expect(artifact.selection.detail).toContain('there is no all answer');
+    expect(calls[1].input).toContain('Previous answer rejected:');
+    expect(ranWith(root)).toBeNull();
   }, TIMEOUT);
 });
 
-describe('surfaces of a fallback-path run (#643)', () => {
-  it('@SCN003 runs every test and only the surfaces the change requires or the call names', async () => {
+describe('a fallback-path run runs only what the call names (#643)', () => {
+  it('@SCN003 runs only the tests and surfaces the call names, telling it which changed paths are fallback paths', async () => {
     const root = await project();
     change(root, 'package.json', '{}\n');
     change(root, 'site/index.html', '<p>one</p>\n');
-    // The answer's tests are ignored on a fallback path, even ones that name no file.
-    answer = { mode: 'selected', tests: ['tests/missing.test.js'], surfaces: ['other'] };
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['site', 'other'] };
+    report(root, testReport([], { executableLines: [] }));
     const artifact = await verify(root);
     expect(calls).toHaveLength(1);
-    // The call is told that every test runs and that it chooses surfaces only.
-    expect(calls[0].input).toContain('Fallback path:\nThe changed path `package.json` cannot be mapped to tests');
-    expect(calls[0].input).toContain('Leave `tests` empty and choose only surfaces');
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', fallbackPath: 'package.json', tests: [],
+    expect(calls[0].input).toContain('Fallback paths:\nThese changed paths are build, dependency, harness or configuration files whose reach the diff does not show:\n- package.json\n');
+    expect(calls[0].input).not.toContain('Leave `tests` empty');
+    expect(artifact.selection).toMatchObject({ mode: 'selected', reason: 'selected', fallbackPath: 'package.json', tests: ['tests/app.test.js'],
       surfaces: ['site', 'other'], requiredSurfaces: ['site'], rejection: null, detail: null });
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
     expect(artifact.ceiling).toBeNull();
-    expect(byId(artifact)['site.smoke'].selection).toBeNull();
     expect(providerRequests.map((request) => request.selection.surfaces)).toEqual([['site', 'other'], ['site', 'other']]);
   }, TIMEOUT);
 
   it('@SCN003 passes a surface-bound validation as surface_not_selected when the fallback change touches no surface', async () => {
     const root = await project();
     change(root, 'package.json', '{}\n');
-    answer = { mode: 'selected', tests: [], surfaces: [] };
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: [] };
+    report(root, testReport([], { executableLines: [] }));
     const artifact = await verify(root);
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', surfaces: [] });
-    expect(ranWith(root)).toEqual([]);
+    expect(artifact.selection).toMatchObject({ mode: 'selected', fallbackPath: 'package.json', surfaces: [] });
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
     expect(byId(artifact)['site.smoke']).toMatchObject({ effectiveStatus: 'passed', selection: { reason: 'surface_not_selected' } });
-    expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'passed', selection: { reason: 'fallback_path', selectedCount: null } });
+    expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'passed', selection: { reason: 'selected', selectedCount: 1 } });
     expect(artifact.ceiling).toBeNull();
-    // The stored fallback selection is reused while the change is unchanged.
+    // The stored selection is reused while the change is unchanged.
     const again = await verify(root);
     expect(calls).toHaveLength(1);
-    expect(again.selection).toMatchObject({ reason: 'fallback_path', surfaces: [], reused: true });
+    expect(again.selection).toMatchObject({ mode: 'selected', surfaces: [], reused: true });
   }, TIMEOUT);
 
-  it('@SCN004 asks nothing and selects every surface when no surface binds a validation', async () => {
+  it('@SCN004 asks the call even when no surface binds a validation', async () => {
     const root = await project({ surfaces: [{ id: 'app', sources: ['src/**'] }, { id: 'other', sources: ['other/**'] }] });
     change(root, 'package.json', '{}\n');
-    answer = { mode: 'selected', tests: [], surfaces: [] };
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: [] };
+    report(root, testReport([], { executableLines: [] }));
     const artifact = await verify(root);
-    expect(calls).toHaveLength(0);
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', fallbackPath: 'package.json', surfaces: ['app', 'other'] });
-    expect(ranWith(root)).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(artifact.selection).toMatchObject({ mode: 'selected', fallbackPath: 'package.json', tests: ['tests/app.test.js'], surfaces: [] });
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
   }, TIMEOUT);
 });
 
@@ -865,10 +870,11 @@ describe('a gate rerun reuses what already passed (#643)', () => {
     };
   };
   const ranIds = () => providerRequests.map((request) => request.validationId);
+  // A fallback path and a site page change; the call selects the site surface and no test.
   const fallbackChange = (root) => {
     change(root, 'package.json', '{}\n');
     change(root, 'site/index.html', '<p>one</p>\n');
-    answer = { mode: 'selected', tests: [], surfaces: [] };
+    answer = { mode: 'selected', tests: [], surfaces: ['site'] };
   };
 
   it('@SCN001 runs only the validation that failed when the gate reruns at an unchanged head', async () => {
@@ -877,9 +883,9 @@ describe('a gate rerun reuses what already passed (#643)', () => {
     failLintOnce();
     const first = await verify(root);
     expect(first.ceiling).toBe('Fail');
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toBeNull();
     expect(ranIds()).toEqual(['site.smoke', 'lint']);
-    fs.rmSync(path.join(root, 'ran.json'));
+    fs.rmSync(path.join(root, 'ran.json'), { force: true });
     providerRequests.length = 0;
     const second = await verify(root, { verificationRunId: 'run-2' });
     expect(second.ceiling).toBeNull();
@@ -888,15 +894,16 @@ describe('a gate rerun reuses what already passed (#643)', () => {
     expect(ranIds()).toEqual(['lint']);
     expect(slots).toEqual([]);
     const results = byId(second);
-    expect(results['unit.tests']).toMatchObject({ effectiveStatus: 'passed', reused: { generatedAt: first.generatedAt }, selection: { reason: 'fallback_path' } });
+    // The call named no test, so the opted-in command has nothing to run or reuse.
+    expect(results['unit.tests']).toMatchObject({ effectiveStatus: 'passed', selection: { reason: 'selection_empty' } });
     expect(results['site.smoke']).toMatchObject({ effectiveStatus: 'passed', reused: { generatedAt: first.generatedAt } });
     expect(results.lint.reused).toBeUndefined();
     // A reused result carries this run's request, so every result of the artifact names one run.
     expect(second.results.map((entry) => entry.request.verification.runId)).toEqual(['run-2', 'run-2', 'run-2']);
-    expect(results['unit.tests'].result).toEqual(byId(first)['unit.tests'].result);
+    expect(results['site.smoke'].result).toEqual(byId(first)['site.smoke'].result);
     // A third run keeps the time of the run that produced the result.
     const third = await verify(root, { verificationRunId: 'run-3' });
-    expect(byId(third)['unit.tests'].reused).toEqual({ generatedAt: first.generatedAt });
+    expect(byId(third)['site.smoke'].reused).toEqual({ generatedAt: first.generatedAt });
     expect(byId(third).lint.reused).toEqual({ generatedAt: second.generatedAt });
   }, TIMEOUT);
 
@@ -906,14 +913,15 @@ describe('a gate rerun reuses what already passed (#643)', () => {
     ['the spec changed', (root) => fs.writeFileSync(path.join(root, 'specs/42-test/design.md'), 'changed\n'), {}],
     ['reuse is turned off', () => {}, { reuse: false }],
   ])('@SCN002 reuses nothing when %s', async (_name, edit, extra) => {
-    const root = await project();
+    // The spec is a doc path, so its edit needs no test and still moves the gate.
+    const root = await project({ selection: { docPaths: ['docs/**', 'specs/**'], fallbackPaths: ['package.json'] } });
     fallbackChange(root);
     await verify(root);
-    fs.rmSync(path.join(root, 'ran.json'));
+    fs.rmSync(path.join(root, 'ran.json'), { force: true });
     providerRequests.length = 0;
     edit(root);
     const second = await verify(root, extra);
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toBeNull();
     expect(ranIds()).toEqual(['site.smoke', 'lint']);
     expect(second.results.every((entry) => entry.reused === undefined)).toBe(true);
     expect(second.ceiling).toBeNull();
@@ -926,7 +934,7 @@ describe('a gate rerun reuses what already passed (#643)', () => {
     report(root, testReport(['src/app.js:1'], { executableLines: ['src/app.js:1'] }));
     const first = await verify(root);
     expect(first.ceiling).toBeNull();
-    fs.rmSync(path.join(root, 'ran.json'));
+    fs.rmSync(path.join(root, 'ran.json'), { force: true });
     fs.rmSync(path.join(root, 'coverage-args.json'));
     providerRequests.length = 0;
     const second = await verify(root);
@@ -945,11 +953,11 @@ describe('a gate rerun reuses what already passed (#643)', () => {
     const write = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     try {
       await verifySteering(args, { runSelection, models: {} });
-      fs.rmSync(path.join(root, 'ran.json'));
+      providerRequests.length = 0;
       await verifySteering(args, { runSelection, models: {} });
-      expect(ranWith(root)).toBeNull();
+      expect(ranIds()).toEqual([]);
       await verifySteering([...args, '--fresh', 'true'], { runSelection, models: {} });
-      expect(ranWith(root)).toEqual([]);
+      expect(ranIds()).toEqual(['site.smoke', 'lint']);
       await expect(verifySteering([...args, '--fresh', 'yes'], { runSelection, models: {} })).rejects.toThrow('invalid_arguments');
     } finally {
       write.mockRestore();
@@ -960,19 +968,22 @@ describe('a gate rerun reuses what already passed (#643)', () => {
   it('@SCN002 never reuses a result that did not pass, or one of a run that failed to start', async () => {
     const root = await project();
     fallbackChange(root);
+    // The call names a test here, so the failing test command fails the first gate.
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['site'] };
+    report(root, testReport([], { executableLines: [] }));
     fs.writeFileSync(path.join(root, 'fail-tests'), '');
     const first = await verify(root);
     expect(byId(first)['unit.tests'].effectiveStatus).toBe('failed');
     fs.rmSync(path.join(root, 'fail-tests'));
-    fs.rmSync(path.join(root, 'ran.json'));
+    fs.rmSync(path.join(root, 'ran.json'), { force: true });
     const second = await verify(root);
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
     expect(second.results.every((entry) => entry.reused === undefined)).toBe(true);
     expect(second.ceiling).toBeNull();
     fs.writeFileSync(path.join(root, '.nmg-sdlc/verification/42.json'), '{ not json');
-    fs.rmSync(path.join(root, 'ran.json'));
+    fs.rmSync(path.join(root, 'ran.json'), { force: true });
     const third = await verify(root);
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
     expect(third.results.every((entry) => entry.reused === undefined)).toBe(true);
   }, TIMEOUT);
 });
@@ -1033,27 +1044,28 @@ describe('a fallback path changed only by the project version step (#642)', () =
       fs.writeFileSync(path.join(root, 'package.json'), manifestJson('1.1.0-rc.1'));
       change(root, 'VERSION', '1.1.0\n');
     }],
-  ])('@SCN003 still runs everything when %s', async (_name, edit) => {
+  ])('@SCN003 asks the call about the fallback path, and runs only what it names, when %s', async (_name, edit) => {
     const root = await versioned();
     coveredChange(root);
     edit(root);
     const artifact = await verify(root);
-    // The one call chooses surfaces only (#643): every test still runs.
     expect(calls).toHaveLength(1);
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', fallbackPath: 'package.json', tests: [] });
+    expect(calls[0].input).toContain('Fallback paths:');
+    expect(artifact.selection).toMatchObject({ mode: 'selected', reason: 'selected', fallbackPath: 'package.json', tests: ['tests/app.test.js'] });
     expect(artifact.selection.versionOnlyPaths).toBeUndefined();
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
   }, TIMEOUT);
 });
 
-describe('@SCN010 an unsafe answer runs everything (#584 AC9)', () => {
+describe('@SCN010 an unsafe answer runs nothing (#584 AC9)', () => {
   it('fails an id that becomes an option once normalized as selection_failed, never appending it', async () => {
     const root = await project();
     change(root, 'src/app.js');
     answer = { mode: 'selected', tests: ['./--config=evil.json'], surfaces: ['app'] };
     const artifact = await verify(root);
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'selection_failed', detail: 'unsafe test entry' });
-    expect(ranWith(root)).toEqual([]);
+    expect(artifact.selection).toMatchObject({ mode: 'failed', reason: 'selection_failed', tests: [],
+      detail: 'unsafe test entry (an option, an absolute path or a path with ..): ./--config=evil.json' });
+    expect(ranWith(root)).toBeNull();
   }, TIMEOUT);
 
   (process.platform === 'win32' ? it.skip : it)('fails a test reached through a symlinked directory as selection_failed', async () => {
@@ -1065,9 +1077,9 @@ describe('@SCN010 an unsafe answer runs everything (#584 AC9)', () => {
     change(root, 'src/app.js');
     answer = { mode: 'selected', tests: ['link/evil.test.js'], surfaces: ['app'] };
     const artifact = await verify(root);
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'selection_failed' });
+    expect(artifact.selection).toMatchObject({ mode: 'failed', reason: 'selection_failed', tests: [] });
     expect(artifact.selection.detail).toContain('link/evil.test.js');
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toBeNull();
   }, TIMEOUT);
 });
 
@@ -1145,10 +1157,14 @@ describe('a passed result is carried to a later head when nothing it depends on 
   const selection = { docPaths: ['docs/**'], fallbackPaths: ['package.json', 'build.json'] };
   const registered = (root, artifact) => matchesRegisteredResults(root, artifact, { issue: 42, specPath: 'specs/42-test', gateHead: head(root),
     reportPath: 'specs/42-test/verification-report.md', run: () => ({ status: 0, stdout: 'main\n', stderr: '' }) });
+  // A fallback path and a site page change; the call names the app test and the site surface, and the app test
+  // covers the code files the tests below change beside it.
+  const codeLines = ['web/a.js:1', 'api/a.js:1', 'api/b.js:1'];
   const fallbackChange = (root) => {
     change(root, 'build.json', '{}\n');
     change(root, 'site/index.html', '<p>one</p>\n');
-    answer = { mode: 'selected', tests: [], surfaces: [] };
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['site'] };
+    report(root, testReport(codeLines, { executableLines: codeLines }));
   };
   const versionStep = (root) => {
     fs.writeFileSync(path.join(root, 'VERSION'), '1.1.0\n');
@@ -1182,7 +1198,7 @@ describe('a passed result is carried to a later head when nothing it depends on 
       expect(entry.request.verification.runId).toBe('run-2');
       expect(entry.result.identity).toEqual(entry.request.identity);
     }
-    expect(second.selection).toMatchObject({ mode: 'all', reason: 'fallback_path', versionOnlyPaths: ['package.json'] });
+    expect(second.selection).toMatchObject({ mode: 'selected', reason: 'selected', tests: ['tests/app.test.js'], versionOnlyPaths: ['package.json'] });
     // The controller's and delivery's checks accept the carried record at the new head.
     expect(readiness(second).gaps).toEqual([]);
     expect(registered(root, second)).toBe(true);
@@ -1208,7 +1224,7 @@ describe('a passed result is carried to a later head when nothing it depends on 
     // web.tests (web/**) and site.smoke (the site surface) are carried; api.tests and the validations that declare
     // no dependency run again.
     expect(ranIds()).toEqual(['api.tests', 'lint']);
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
     expect(second.carried).toBeUndefined();
     const results = byId(second);
     expect(results['web.tests'].carried).toEqual({ fromHeadSha: first.identity.headSha, generatedAt: first.generatedAt });
@@ -1245,7 +1261,7 @@ describe('a passed result is carried to a later head when nothing it depends on 
     fs.rmSync(path.join(root, 'ran.json'));
     change(root, 'docs/notes.md', 'note\n');
     const second = await verify(root);
-    expect(ranWith(root)).toEqual([]);
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
     expect(second.carried).toBeUndefined();
     expect(second.ceiling).toBeNull();
   }, TIMEOUT);
@@ -1360,64 +1376,33 @@ describe('@SCN001 the selection is explained before any validation runs (#658 AC
     expect(text).toContain('  exists.runs: runs: condition path_exists holds');
   });
 
-  it('explains a whole-suite selection by its reason: a call that answered all, or one that failed', () => {
-    const runtime = { selection: { docPaths: [] }, surfaces: [], validations: [{ id: 'unit.tests', when: { kind: 'always' } }] };
-    const whole = (reason, extra = {}) => ({ mode: 'all', reason, tests: [], surfaces: [], requiredSurfaces: [], model: 'opus', fallbackPath: null, ...extra });
-    const answered = explainSelection({ issue: 42, runtime, paths: ['src/app.js'], applies: () => true,
-      selection: whole('selection_all'), selectedSurfaces: [] });
-    expect(answered).toContain('Tests:\n  every test runs: the selection call answered all\n');
+  it('explains a failed selection: no test runs and the gate rejects it', () => {
+    const runtime = { selection: { docPaths: [] }, surfaces: [], validations: [{ id: 'unit.tests', when: { kind: 'always' }, selection: true }] };
     const failed = explainSelection({ issue: 42, runtime, paths: ['src/app.js'], applies: () => true,
-      selection: whole('selection_failed', { detail: 'claude exited 1' }), selectedSurfaces: [] });
-    expect(failed).toContain('Tests:\n  every test runs: the selection call failed: claude exited 1\n');
+      selection: { mode: 'failed', reason: 'selection_failed', tests: [], surfaces: [], requiredSurfaces: [], model: 'opus', fallbackPath: null,
+        attempts: 3, detail: 'claude exited 1' }, selectedSurfaces: [] });
+    expect(failed).toContain('Tests:\n  no test runs: the selection call failed after 3 attempt(s): claude exited 1; the gate rejects the selection as selection_failed\n');
+    expect(failed).toContain('  unit.tests: fails: the selection call failed (selection_failed)');
+    expect(failed).not.toContain('every test runs');
   });
 });
 
-describe('@SCN002 a fallback-forced whole-suite run names the path and the glob (#658 AC2)', () => {
-  it('states that every test runs and names each changed path with the fallback glob it matched', async () => {
+describe('@SCN002 a changed fallback path names its glob and the tests the call chose (#658 AC2)', () => {
+  it('lists the selected tests and names each changed fallback path with the glob it matched', async () => {
     const root = await project({ selection: { docPaths: ['docs/**'], fallbackPaths: ['package.json', 'config/**'] } });
     change(root, 'package.json', '{}\n');
     change(root, 'config/app.json', '{}\n');
     answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['other'] };
+    report(root, testReport([], { executableLines: [] }));
     const explained = [];
     const artifact = await verify(root, { onExplain: (text) => explained.push(text) });
-    expect(artifact.selection).toMatchObject({ mode: 'all', reason: 'fallback_path' });
+    expect(artifact.selection).toMatchObject({ mode: 'selected', reason: 'selected', tests: ['tests/app.test.js'] });
     expect(explained).toHaveLength(1);
-    expect(explained[0]).toContain('Tests:\n  every test runs\n');
-    expect(explained[0]).toContain('  changed path `package.json` matches fallback glob `package.json`');
-    expect(explained[0]).toContain('  changed path `config/app.json` matches fallback glob `config/**`');
-    expect(explained[0]).not.toContain('only non-code files forced the whole-suite run');
+    expect(explained[0]).toContain('Tests:\n  1 test(s) selected by the gate:selection call (claude:opus)\n    tests/app.test.js\n');
+    expect(explained[0]).toContain('  changed path `package.json` matches fallback glob `package.json`: its tests were chosen by the selection call');
+    expect(explained[0]).toContain('  changed path `config/app.json` matches fallback glob `config/**`: its tests were chosen by the selection call');
+    expect(explained[0]).not.toContain('every test runs');
   }, TIMEOUT);
-});
-
-describe('@SCN003 a whole-suite run forced only by non-code files is flagged (#658 AC3)', () => {
-  // The explanation of a whole-suite run forced by `paths`, each named by its own fallback glob.
-  const forcedBy = (paths) => explainSelection({
-    issue: 42,
-    runtime: { selection: { fallbackPaths: paths }, surfaces: [], validations: [{ id: 'unit.tests', when: { kind: 'always' } }] },
-    paths,
-    applies: () => true,
-    selection: { mode: 'all', reason: 'fallback_path', tests: [], surfaces: [], requiredSurfaces: [], model: 'opus', fallbackPath: paths[0] },
-    selectedSurfaces: [],
-  });
-
-  it.each([
-    ['docs/guide.md', 'documentation'],
-    ['steering/product.md', 'steering text'],
-    ['.github/workflows/ci.yml', 'workflow file'],
-    ['.gitignore', 'ignore file'],
-    ['VERSION', 'VERSION'],
-  ])('classifies %s as %s and flags a whole-suite run that only it forced', (file, kind) => {
-    expect(nonCodeKind(file)).toBe(kind);
-    expect(forcedBy([file])).toContain(`only non-code files forced the whole-suite run: ${file} (${kind})`);
-  });
-
-  it('classifies a code path as not non-code, and does not flag a whole-suite run a code path forced', () => {
-    expect(nonCodeKind('src/app.js')).toBeNull();
-    const code = forcedBy(['src/app.js']);
-    expect(code).toContain('changed path `src/app.js` matches fallback glob `src/app.js`');
-    expect(code).not.toContain('only non-code files');
-    expect(forcedBy(['docs/guide.md', 'src/app.js'])).not.toContain('only non-code files');
-  });
 });
 
 describe('@SCN004 a manifest with zero validations warns without failing (#658 AC4)', () => {
@@ -1445,29 +1430,29 @@ describe('@SCN004 the preview content follows the selection (#680 AC4)', () => {
   const fallbacks = { docPaths: ['docs/**'], fallbackPaths: ['.gitignore', 'package.json', 'steering/**'] };
   const SELECTED_TEST = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
   const NO_TEST = { mode: 'selected', tests: [], surfaces: [] };
-  const ALL = { mode: 'all', tests: [], surfaces: [] };
 
-  // `asks` is whether the selection call is made: a fallback path with no surface-bound validation is never sent to it.
+  // `asks` is whether the selection call is made: every change with a declared selection is sent to it, fallback paths
+  // included.
   it.each([
     ['a source file with one selected test', () => selectionOnly({ docPaths: ['docs/**'] }), (root) => change(root, 'src/app.js'),
-      SELECTED_TEST, { selected: ['unit.tests'], nonCode: false, empty: false, asks: true }],
+      SELECTED_TEST, { selected: ['unit.tests'], empty: false, asks: true }],
     ['only the fallback paths ".gitignore" and a steering text file', () => selectionOnly(fallbacks),
       (root) => { change(root, '.gitignore', 'x\n'); change(root, 'steering/notes.md', 'notes\n'); },
-      ALL, { selected: ['unit.tests'], nonCode: true, empty: false, asks: false }],
+      SELECTED_TEST, { selected: ['unit.tests'], empty: false, asks: true }],
     ['a fallback source file and ".gitignore"', () => selectionOnly(fallbacks),
       (root) => { change(root, 'package.json', '{}\n'); change(root, '.gitignore', 'x\n'); },
-      ALL, { selected: ['unit.tests'], nonCode: false, empty: false, asks: false }],
+      SELECTED_TEST, { selected: ['unit.tests'], empty: false, asks: true }],
     ['only a documentation file', () => selectionOnly({ docPaths: ['docs/**'] }), (root) => change(root, 'docs/readme.md', 'docs\n'),
-      NO_TEST, { selected: [], nonCode: false, empty: true, asks: true }],
+      NO_TEST, { selected: [], empty: true, asks: true }],
     ['no validation registered', () => emptyProject(), (root) => change(root, 'src/app.js'),
-      null, { selected: [], nonCode: false, empty: true, asks: false }],
-  ])('@SCN004 previews %s with the selected, non-code and empty values the selection gives', async (_name, setup, edit, given, expected) => {
+      null, { selected: [], empty: true, asks: false }],
+  ])('@SCN004 previews %s with the selected and empty values the selection gives', async (_name, setup, edit, given, expected) => {
     const root = await setup();
     edit(root);
     answer = given;
     const { preview, explanation } = await verify(root, { previewOnly: true });
-    expect(preview).toMatchObject({ headSha: git(root, 'rev-parse', 'HEAD'), selected: expected.selected,
-      nonCodeWholeSuite: expected.nonCode, empty: expected.empty });
+    expect(preview).toMatchObject({ headSha: git(root, 'rev-parse', 'HEAD'), selected: expected.selected, empty: expected.empty });
+    expect(preview).not.toHaveProperty('nonCodeWholeSuite');
     // Each validation's reason is the reason the explanation prints for it.
     for (const entry of preview.validations) expect(explanation.split('\n')).toContain(`  ${entry.id}: ${entry.reason}`);
     expect(calls).toHaveLength(expected.asks ? 1 : 0);
@@ -1481,7 +1466,7 @@ describe('@SCN005 a gate that carries every result is previewed as carried (#680
     const root = await project({ selection, baseline: versioned });
     change(root, 'build.json', '{}\n');
     change(root, 'site/index.html', '<p>one</p>\n');
-    answer = { mode: 'selected', tests: [], surfaces: [] };
+    answer = { mode: 'selected', tests: [], surfaces: ['site'] };
     const first = await verify(root);
     expect(first.ceiling).toBeNull();
     const asked = calls.length;
@@ -1492,7 +1477,7 @@ describe('@SCN005 a gate that carries every result is previewed as carried (#680
     change(root, 'docs/CHANGELOG.md', '## 1.1.0\n');
     const { preview, explanation } = await verify(root, { previewOnly: true, verificationRunId: 'run-2' });
     const carriedReason = `carried: passed at ${first.identity.headSha}, nothing it depends on changed`;
-    expect(preview).toMatchObject({ carriedFrom: first.identity.headSha, selected: [], empty: false, nonCodeWholeSuite: false });
+    expect(preview).toMatchObject({ carriedFrom: first.identity.headSha, selected: [], empty: false });
     expect(preview.validations.length).toBeGreaterThan(0);
     for (const entry of preview.validations) expect(entry).toMatchObject({ runs: false, carried: true, reason: carriedReason });
     expect(explanation.split('\n')).toContain(`  unit.tests: ${carriedReason}`);
@@ -1552,7 +1537,7 @@ describe('@SCN008 the command line returns the explanation and the preview (#680
     const { stdout } = await captureOutput(() => verifySteering(['--project', root, '--issue', '42', '--spec', 'specs/42-test', '--base', 'main', '--mode', 'preview'], { runSelection, models: {} }));
     const printed = JSON.parse(stdout);
     expect(Object.keys(printed).sort()).toEqual(['explanation', 'ok', 'preview']);
-    expect(printed).toMatchObject({ ok: true, preview: { selected: expect.arrayContaining(['unit.tests']), empty: false, nonCodeWholeSuite: false } });
+    expect(printed).toMatchObject({ ok: true, preview: { selected: expect.arrayContaining(['unit.tests']), empty: false } });
     expect(printed.explanation).toMatch(/^Gate selection for #42: 1 changed path\(s\)\n/);
     expect(ranWith(root)).toBeNull();
     expect(fs.existsSync(path.join(root, '.nmg-sdlc/verification/42.json'))).toBe(false);

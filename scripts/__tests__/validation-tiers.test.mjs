@@ -237,7 +237,7 @@ describe('change-tier selection (#551 AC9, AC10, FR16-FR18)', () => {
     expect(artifact.results[0].selection).toMatchObject({ reason: 'selected', selectedCount: 2 });
   });
 
-  it('@SCN010 runs the full command for a change that touches a fallback path, naming the first one, without asking Claude (#584 AC9)', async () => {
+  it('@SCN010 asks Claude about a change that touches a fallback path and runs only the tests it names, naming the first fallback path (#584 AC9)', async () => {
     const root = await fixture(tiered());
     change(root, 'src/app.js');
     change(root, 'package.json');
@@ -245,25 +245,26 @@ describe('change-tier selection (#551 AC9, AC10, FR16-FR18)', () => {
     claudeAnswer = selected();
     const artifact = await verify(root);
     expect(artifact.ceiling).toBeNull();
-    expect(ranWith(root)).toEqual([]);
-    expect(claudeCalls).toHaveLength(0);
+    expect(claudeCalls).toHaveLength(1);
+    expect(claudeCalls[0].input).toContain('Fallback paths:');
+    expect(ranWith(root)).toEqual(['tests/app.test.js', 'tests/util.test.js']);
     expect(artifact.results[0]).toMatchObject({ effectiveStatus: 'passed', tier: 'change' });
-    expect(artifact.results[0].selection).toEqual({ provider: 'claude:opus', reason: 'fallback_path', fallbackPath: 'config/app.json', selectedCount: null });
-    expect(Object.hasOwn(artifact.results[0].request, 'command')).toBe(false);
+    expect(artifact.results[0].selection).toEqual({ provider: 'claude:opus', reason: 'selected', fallbackPath: 'config/app.json', selectedCount: 2 });
   });
 
   it.each([
-    ['Claude asking for everything', { mode: 'all', tests: [], surfaces: [] }, 'selection_all'],
-    ['Claude exiting non-zero', null, 'selection_failed'],
-  ])('@SCN010 runs the full command and records why for %s (#584 AC9)', async (_name, output, reason) => {
+    ['Claude asking for everything', { mode: 'all', tests: [], surfaces: [] }],
+    ['Claude exiting non-zero', null],
+  ])('@SCN010 runs no test and fails the selection as selection_failed for %s (#584 AC9)', async (_name, output) => {
     const root = await fixture(tiered());
     change(root, 'src/app.js');
     claudeAnswer = output;
     const artifact = await verify(root);
-    expect(artifact.ceiling).toBeNull();
-    expect(ranWith(root)).toEqual([]);
-    expect(artifact.results[0]).toMatchObject({ effectiveStatus: 'passed', tier: 'change' });
-    expect(artifact.results[0].selection).toEqual({ provider: 'claude:opus', reason, fallbackPath: null, selectedCount: null });
+    expect(artifact.ceiling).not.toBeNull();
+    expect(ranWith(root)).toBeNull();
+    expect(artifact.selection).toMatchObject({ mode: 'failed', reason: 'selection_failed', tests: [], rejection: { reasonCode: 'selection_failed' } });
+    expect(artifact.results[0]).toMatchObject({ effectiveStatus: 'failed', tier: 'change' });
+    expect(artifact.results[0].selection).toMatchObject({ provider: 'claude:opus', reason: 'selection_failed', fallbackPath: null });
   });
 
   it('@SCN001 gives the selected tests only to the opted-in validation, whose own fallback paths alone force a full run (#584 AC1)', async () => {

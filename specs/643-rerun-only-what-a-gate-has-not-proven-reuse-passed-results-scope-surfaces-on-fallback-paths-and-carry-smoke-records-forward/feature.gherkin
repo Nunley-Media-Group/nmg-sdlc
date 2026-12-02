@@ -43,25 +43,25 @@ Feature: Rerun only what a gate has not proven: reuse passed results, scope surf
     Then the test command runs
 
   @SCN003
-  Scenario: A fallback path runs every test and only the surfaces the change affects
+  Scenario: A fallback path runs only the tests and surfaces the call selects
     Given a project whose "site" surface binds a validation and whose "package.json" is a fallback path
     And a branch that changes "package.json" and "site/index.html"
-    When the gate runs and the selection call names the surface "other"
-    Then the selection is "all" with reason "fallback_path" and every test runs
+    When the gate runs and the selection call names a test and the surfaces "site" and "other"
+    Then the selection is "selected" with "package.json" as its fallback path and only that test runs
     And the surfaces are "site" and "other"
 
   @SCN003
   Scenario: A fallback change that touches no surface selects none
     Given a branch that changes only "package.json"
-    When the gate runs and the selection call names no surface
-    Then every test runs and the surface-bound validation passes as "surface_not_selected"
+    When the gate runs and the selection call names a test and no surface
+    Then only that test runs and the surface-bound validation passes as "surface_not_selected"
 
   @SCN004
   Scenario: A project with no surface-bound validation is not asked
     Given a project in which no surface names a validation
     And a branch that changes the fallback path "package.json"
     When the gate runs
-    Then Claude is not asked and every declared surface is selected
+    Then Claude is still asked for the tests that exercise the fallback path
 
   @SCN005
   Scenario: A smoke surface record is carried forward over inert changes
