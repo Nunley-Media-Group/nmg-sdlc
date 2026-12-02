@@ -15,26 +15,18 @@ Feature: Explain what a verification gate will run and warn when no validation i
     And the explanation is produced before any validation runs
 
   @SCN002
-  Scenario: A fallback-forced whole-suite run names the path and the glob
+  Scenario: A fallback path names the path, the glob and the call's choice
     Given a changed path that matches a fallback glob
     When the selection is explained
-    Then the explanation states that every test runs
+    Then the explanation states that the selection call chose its tests
     And it names the changed path and the fallback glob it matched
 
   @SCN003
-  Scenario Outline: A whole-suite run forced only by non-code files is flagged
-    Given the only fallback-forcing changed path is "<path>"
+  Scenario: A failed selection call is explained without a whole-suite run
+    Given a selection call that failed on every attempt
     When the selection is explained
-    Then the path is classified as "<kind>"
-    And the explanation flags that only non-code files forced the whole-suite run
-
-    Examples:
-      | path                        | kind          |
-      | docs/guide.md               | documentation |
-      | steering/product.md         | steering text |
-      | .github/workflows/ci.yml    | workflow file |
-      | .gitignore                  | ignore file   |
-      | VERSION                     | VERSION       |
+    Then the explanation states that no test runs and names the attempts and the failure
+    And each selected validation's reason is that the gate rejects the selection as selection_failed
 
   @SCN004
   Scenario: A manifest with zero validations warns without failing

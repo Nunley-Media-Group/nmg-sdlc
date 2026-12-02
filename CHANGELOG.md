@@ -16,6 +16,26 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 - `/sdlc-execute` checks a supervised stage in on once, with reason `over_budget` and a `budget` object, when its worker runs past 1.5 times the expected duration of its stage label. The budget is the nearest-rank 80th percentile of that label's last 20 handed-back runs, recorded in `<git-common-dir>/nmg-sdlc/stage-durations.json` once three exist, and `sdlc-status --json` shows each in-flight stage's `budget` (#681)
 
+## [4.38.0] - 2026-12-02
+
+### Changed
+
+- An implement worker may now amend another issue's spec documents (the `.md` and `.gherkin` files directly inside its `specs/<M>-<slug>/` directory) when its change makes them false. Publication no longer refuses such a commit with `publication_scope_unproven`, so the run keeps going instead of stopping for the person to decide. The current issue's own Approved spec inputs stay read-only, and every other `specs/` path stays denied.
+- nmg-sdlc's own implement stage now runs the selected tests before its handoff, not the whole contract suite. The pull request's `Jest and plugin surface` check still runs every test before delivery merges.
+
+## [4.37.0] - 2026-12-02
+
+### Changed
+
+- The pre-merge gate's selection call now chooses the tests for every change and every test type (unit, BDD, integration, end-to-end, Robot Framework or any runner the project's steering describes), and asks for the absolute minimum set that proves the change works. Its answer has no `all` mode, and nothing runs the whole suite in its place.
+- A changed `fallbackPaths` file no longer runs every test: the call's input lists it under `Fallback paths:` and the call selects the tests that exercise what it configures. Fallback paths count as accounted for by the call's choice.
+- The call's input now lists the test runners the steering declares (each opted-in `builtin.command` validation and each surface-bound validation) and every file under a `paths` glob declared in `steering/test-layers.json`, labelled with its test type, beside the files named like tests.
+- A failed, timed-out, malformed or unsafe answer is retried up to 3 times with the reason it was rejected. When every attempt fails, the selection is `failed`, no selected validation runs, and the gate rejects it as `selection_failed`, which `/sdlc-execute` presents as a selection escalation. A stored selection with `mode: "all"` from an older release is never reused.
+
+### Removed
+
+- The `selection_all` and whole-suite `fallback_path` runs, the gate preview's `nonCodeWholeSuite` and `nonCodePaths` fields and its `gate whole-suite forced by non-code files` line, and the `fallback-replay-audit.mjs` script, which audited whole-suite fallback runs.
+
 ## [4.36.0] - 2026-12-02
 
 ### Added

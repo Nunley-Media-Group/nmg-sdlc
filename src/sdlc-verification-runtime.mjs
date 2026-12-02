@@ -601,8 +601,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     const carry = prior.size ? carryContext(root, key, runtime, specDir) : null;
     const startedAt = Date.now();
     const paths = whole ? [] : changedPaths(root, baseRef);
-    // A fallback path whose only change is the project version step is no change for the selection: it forces no
-    // full run, and needs no test, surface or coverage. Conditions and the recorded changed paths still see it.
+    // A fallback path whose only change is the project version step is no change for the selection: it needs no
+    // test, surface or coverage. Conditions and the recorded changed paths still see it.
     const versionOnly = whole || !runtime.selection ? []
       : versionOnlyChanges(root, baseRef, paths.filter((path) => matches(path, fallbackPathsOf(runtime))));
     const selectionPaths = versionOnly.length ? paths.filter((path) => !versionOnly.includes(path)) : paths;
@@ -663,7 +663,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           results: entries };
         const carriedText = explain(() => explainSelection({ issue, runtime, paths, selectionPaths, versionOnly, applies, carriedFrom: carry.fromHeadSha }));
         if (previewing) {
-          return { preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, selectionPaths, applies, carriedFrom: carry.fromHeadSha }),
+          return { preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, carriedFrom: carry.fromHeadSha }),
             explanation: carriedText };
         }
         writeVerificationArtifact(root, key, artifact);
@@ -677,7 +677,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     if (tier === "change" && !whole && runtime.selection) {
       selection = await resolveChangeSelection({ projectRoot: root, issue, baseRef, paths: selectionPaths, runtime, signal, limits: limits.selection,
         models: models ?? selectionModels(root), ...(runSelection ? { runSelection } : {}) });
-      if (selection.mode === "selected") {
+      // A failed selection selects nothing and is rejected: no failure runs every test in its place.
+      if (selection.mode === "failed") rejection = rejectionOf("selection_failed");
+      else if (selection.mode === "selected") {
         const isDoc = (path) => matches(path, runtime.selection.docPaths ?? []);
         const missingSurfaces = selection.requiredSurfaces.filter((id) => !selection.surfaces.includes(id));
         if (missingSurfaces.length) rejection = rejectionOf("selection_surface_missing", { missingSurfaces });
@@ -695,13 +697,13 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       selectedSurfaces, docsOnly, rejection }));
     if (selectOnly) return { selection, explanation };
     if (previewing) {
-      return { selection, explanation, preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, selectionPaths, applies, selection, selectedSurfaces }) };
+      return { selection, explanation, preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, selection, selectedSurfaces }) };
     }
     const boundSurfaces = (validation) => runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).map((surface) => surface.id);
     const optedIn = (validation) => Boolean(selection) && validation.selection === true;
     const surfaceBound = (validation) => Boolean(selection) && boundSurfaces(validation).length > 0;
     const affected = (validation) => optedIn(validation) || (surfaceBound(validation) && rejection?.reasonCode !== "selection_uncovered");
-    const resultSelection = (reason) => ({ provider: `claude:${selection.model}`, reason, fallbackPath: selection.fallbackPath, selectedCount: selection.mode === "selected" ? selection.tests.length : null });
+    const resultSelection = (reason) => ({ provider: `claude:${selection.model}`, reason, fallbackPath: selection.fallbackPath, selectedCount: selection.tests.length });
     const requestFor = (validation) => providerRequest({
       schemaVersion: 1,
       validationId: validation.id,
@@ -713,7 +715,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       identity: identity(root, specDir, runtime, validation),
       verification: verificationOf(),
     }, signal, spawnCommand);
-    // The tests the earlier gate ran for an opted-in validation: null for every test, otherwise the selected ones.
+    // The tests the earlier gate ran for an opted-in validation: null for every test (a gate recorded before every
+    // run was selected), otherwise the selected ones.
     const earlierTests = (earlier) => (carry.artifact.selection?.mode === "all" ? null
       : earlier.entry.selection?.reason === "selected" ? carry.artifact.selection?.tests ?? [] : []);
     // An opted-in validation is carried only when the earlier gate ran every test this run would give it.
@@ -727,7 +730,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     // Runs one applicable validation: its selection, its heavy-job slot, then the provider.
     const execute = async (validation, deferred = false) => {
       const request = requestFor(validation);
-      const reason = !optedIn(validation) ? null : selection.mode === "all" ? selection.reason
+      const reason = !optedIn(validation) ? null : selection.mode === "failed" ? selection.reason
         : docsOnly || !selection.tests.length ? "selection_empty" : selection.reason;
       const recorded = optedIn(validation) ? { selection: resultSelection(reason) } : {};
       const unselected = surfaceBound(validation) && !boundSurfaces(validation).some((id) => selectedSurfaces.includes(id));
@@ -839,6 +842,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         const unaccounted = unaccountedPaths({ paths: selectionPaths, reportPaths, testPaths: [...selectedTestPaths(selection.tests), ...reportTestFiles],
           surfaceSources: chosen.flatMap((surface) => surface.sources),
           docPaths: runtime.selection.docPaths ?? [],
+          fallbackPaths: fallbackPathsOf(runtime),
           exists: (path) => existsSync(resolve(root, path)) });
         if (unaccounted.length) rejection = rejectionOf("selection_unaccounted", { unaccounted });
       }
@@ -885,7 +889,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       ...(leftForVerify.length ? { leftForVerify } : {}),
       ...(runtime.validations.length === 0 ? { warnings: noValidationWarnings() } : {}),
       ...(selection ? { selection: { prompt: selection.prompt, model: selection.model, effort: selection.effort, mode: selection.mode,
-        reason: docsOnly ? "selection_empty" : selection.reason, fallbackPath: selection.fallbackPath, tests: selection.tests, surfaces: selectedSurfaces,
+        reason: docsOnly ? "selection_empty" : selection.reason, fallbackPath: selection.fallbackPath, fallbackPaths: selection.fallbackPaths ?? [],
+        attempts: selection.attempts ?? null, tests: selection.tests, surfaces: selectedSurfaces,
         requiredSurfaces: selection.requiredSurfaces, guidanceSupplied: selection.guidanceSupplied, reused: selection.reused, detail: selection.detail, rejection,
         ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
       results };

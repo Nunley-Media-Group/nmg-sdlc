@@ -852,15 +852,12 @@ function runGatePreview({ cwd, issue, spec, base, runId, run = defaultRun }) {
   return { reasonCode: typeof answer?.reasonCode === 'string' && answer.reasonCode ? answer.reasonCode : 'gate_preview_failed' };
 }
 
-/** The lines printed before a gate runs: what it will run and the reason for each applicable validation, a whole-suite
- * run forced only by non-code files, and a gate that runs no validation. */
+/** The lines printed before a gate runs: what it will run and the reason for each applicable validation, and a gate
+ * that runs no validation. */
 export function gatePreviewLines(issue, preview) {
   const reasons = preview.validations.map(({ id, reason }) => `${id}: ${reason}`).join('; ');
   const selected = preview.selected ?? [];
   const lines = [`#${issue}: gate will run: ${selected.length ? selected.join(', ') : 'nothing'}${reasons ? ` — ${reasons}` : ''}`];
-  if (preview.nonCodeWholeSuite) {
-    lines.push(`#${issue}: gate whole-suite forced by non-code files: ${preview.nonCodePaths.map(({ path, kind }) => `${path} (${kind})`).join(', ')}`);
-  }
   if (preview.empty) lines.push(`#${issue}: warning: gate runs no validations`);
   return lines;
 }

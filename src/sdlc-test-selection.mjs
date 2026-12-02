@@ -1,6 +1,7 @@
 // The pre-merge gate's change selection: one headless Claude call per gate run picks the tests the opted-in
-// validations run and the surfaces the surface-bound validations exercise. A stored selection is reused while its
-// binding (head, change, steering, prompt and guidance) is unchanged, so `--mode select` and the gate share one call.
+// validations run and the surfaces the surface-bound validations exercise. Every change goes through that call: no
+// path, answer or failure widens a change-tier gate to every test. A stored selection is reused while its binding
+// (head, change, steering, prompt and guidance) is unchanged, so `--mode select` and the gate share one call.
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -16,10 +17,13 @@ import {
 import { packageRoot as defaultPackageRoot } from "./sdlc-workflows.mjs";
 import { matches } from "./sdlc-glob.mjs";
 import { selectionModel } from "./stage-models.mjs";
+import { declaredTestType, loadTestLayers } from "../scripts/test-layers.mjs";
 import { terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from "./process-supervision.mjs";
 
 export const SELECTION_CONSUMER = "gate:selection";
 export const SELECTION_TIMEOUT_MS = 300_000;
+/** How many times one gate run asks Claude before the selection fails; each retry is told why the last one failed. */
+export const SELECTION_ATTEMPTS = 3;
 export const MAX_DIFF_BYTES = 200_000;
 export const MAX_SELECTED_TESTS = 5000;
 const MAX_TEST_LENGTH = 1024;
@@ -32,7 +36,7 @@ export const MAX_TEST_INVENTORY = 3000;
 export const ANSWER_SCHEMA = Object.freeze({
   type: "object",
   properties: {
-    mode: { type: "string", enum: ["selected", "all"] },
+    mode: { type: "string", enum: ["selected"] },
     tests: { type: "array", items: { type: "string" } },
     surfaces: { type: "array", items: { type: "string" } },
   },
@@ -188,8 +192,9 @@ export function versionOnlyBetween(projectRoot, from, to, candidates) {
 }
 
 /**
- * The manifest-level fallback globs plus the validation-level ones of each validation opted into the selection: a
- * validation that does not opt in runs its full command anyway, so its fallback globs never force everything else.
+ * The manifest-level fallback globs plus the validation-level ones of each validation opted into the selection. A
+ * fallback path is one whose reach no diff shows: the selection call is told which changed paths are fallback paths
+ * and chooses their tests like any other's, and the accounting check counts them as accounted for by that choice.
  */
 export function fallbackPathsOf(runtime) {
   return [...(runtime.selection?.fallbackPaths ?? []),
@@ -281,23 +286,69 @@ function testLike(path) {
   const name = path.split("/").at(-1).replace(/\.[^.]*$/, "");
   return TEST_DIRECTORY.test(path) || TEST_NAME.test(name);
 }
-/** The project's files named like tests, tracked or untracked, outside `docPaths`; capped, counting the rest. */
+/** The project's declared test-type path globs (steering/test-layers.json), or null when it declares none or is invalid. */
+function declaredTestLayers(projectRoot) {
+  try {
+    const { config } = loadTestLayers(projectRoot);
+    return config.paths && Object.values(config.paths).some((globs) => globs.length) ? config : null;
+  } catch { return null; }
+}
+
+/**
+ * The project's test files, tracked or untracked, outside `docPaths`: files named like tests, and every file under the
+ * path globs its steering declares for a test type (a robot suite, a `.feature` file, a device-test script), each
+ * labelled with that type. Capped, counting the rest.
+ */
 export function testInventory(projectRoot, runtime) {
   let listed;
-  try { listed = git(projectRoot, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean); } catch { return { files: [], omitted: 0 }; }
+  try { listed = git(projectRoot, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean); } catch { return { files: [], types: {}, omitted: 0 }; }
   const docPaths = runtime.selection?.docPaths ?? [];
-  const files = [...new Set(listed)].filter((path) => testLike(path) && !matches(path, docPaths) && existsSync(join(projectRoot, path))).sort();
-  return { files: files.slice(0, MAX_TEST_INVENTORY), omitted: Math.max(0, files.length - MAX_TEST_INVENTORY) };
+  const layers = declaredTestLayers(projectRoot);
+  const types = {};
+  const typeOf = (path) => {
+    if (!layers) return null;
+    try { return declaredTestType(layers, path); } catch { return null; }
+  };
+  const files = [...new Set(listed)].filter((path) => {
+    if (matches(path, docPaths) || !existsSync(join(projectRoot, path))) return false;
+    const type = typeOf(path);
+    if (type) types[path] = type;
+    return Boolean(type) || testLike(path);
+  }).sort();
+  const kept = files.slice(0, MAX_TEST_INVENTORY);
+  return { files: kept, types: Object.fromEntries(kept.filter((path) => types[path]).map((path) => [path, types[path]])), omitted: Math.max(0, files.length - MAX_TEST_INVENTORY) };
+}
+
+/**
+ * The commands the gate runs with the selected tests: each `builtin.command` validation opted into selection, with the
+ * directory its ids are rebased to, and each validation bound to a declared surface. The call names tests in the form
+ * these runners take, whatever the project's tooling.
+ */
+export function testRunners(runtime) {
+  const runners = [];
+  for (const validation of runtime.validations ?? []) {
+    const command = validation.config?.program ? [validation.config.program, ...(validation.config.args ?? [])].join(" ") : null;
+    if (validation.selection === true && validation.provider === "builtin.command" && validation.tier !== "full") {
+      runners.push(`- ${validation.id}: \`${command}\` run in \`${validation.config.cwd ?? "."}\`; the gate appends each selected test id, rebased to that directory`);
+      continue;
+    }
+    const bound = (runtime.surfaces ?? []).filter((surface) => (surface.validations ?? []).includes(validation.id)).map((surface) => surface.id);
+    if (bound.length && validation.tier !== "full") {
+      runners.push(`- ${validation.id}: runs when a selected surface binds it (${bound.join(", ")})${command ? `; \`${command}\`` : ""}`);
+    }
+  }
+  return runners;
 }
 
 /**
  * The changed paths no check accounts for. A path is accounted for when the change deletes it (nothing of it is
  * left to cover), when it has a line record in the coverage report, when it is a selected test's path or the `file`
- * of a test in the coverage report, when it matches `docPaths`, or when it matches the sources of a selected surface.
+ * of a test in the coverage report, when it matches `docPaths` or `fallbackPaths` (the selection call was told its
+ * reach shows in no diff and chose its tests), or when it matches the sources of a selected surface.
  */
-export function unaccountedPaths({ paths, reportPaths = new Set(), testPaths = [], surfaceSources = [], docPaths = [], exists }) {
+export function unaccountedPaths({ paths, reportPaths = new Set(), testPaths = [], surfaceSources = [], docPaths = [], fallbackPaths = [], exists }) {
   return paths.filter((path) => exists(path) && !reportPaths.has(path) && !testPaths.includes(path) && !matches(path, docPaths)
-    && !matches(path, surfaceSources));
+    && !matches(path, fallbackPaths) && !matches(path, surfaceSources));
 }
 
 /** The redispatch guidance stored for this head, or null. */
@@ -344,19 +395,24 @@ export function renderSelectionPrompt(runtime, packageRoot = defaultPackageRoot)
   return renderPrompt(registry, { consumer: SELECTION_CONSUMER });
 }
 
-function selectionInput({ text, baseRef, paths, diff, surfaces, inventory, guidance, fallbackPath }) {
+function selectionInput({ text, baseRef, paths, diff, surfaces, inventory, runners = [], guidance, fallbackChanged = [], retry = null }) {
+  const types = inventory.types ?? {};
   const sections = [
     text.trimEnd(),
     "## Input",
     `Base ref: ${baseRef}`,
     `Changed paths:\n${paths.map((path) => `- ${path}`).join("\n") || "(none)"}`,
     `Declared surfaces:\n${surfaces.map((surface) => `- ${surface.id}: ${surface.sources.join(", ")}`).join("\n") || "(none)"}`,
-    `Test files (project-relative files named like tests):\n${inventory.files.map((path) => `- ${path}`).join("\n") || "(none found)"}${inventory.omitted ? `\n(and ${inventory.omitted} more)` : ""}`,
+    `Test runners (from the project's steering):\n${runners.join("\n") || "(none declared)"}`,
+    `Test files (project-relative files named like tests, and files under the path globs steering declares for a test type):\n${inventory.files.map((path) => `- ${path}${types[path] ? ` (${types[path]})` : ""}`).join("\n") || "(none found)"}${inventory.omitted ? `\n(and ${inventory.omitted} more)` : ""}`,
     `Diff:\n\`\`\`diff\n${diff}\n\`\`\``,
   ];
-  // On a fallback path every test runs whatever the answer, so the call is told to choose surfaces only.
-  if (fallbackPath !== undefined) sections.push(`Fallback path:\nThe changed path \`${fallbackPath}\` cannot be mapped to tests, so the gate runs every test for this change whatever you answer. Leave \`tests\` empty and choose only surfaces: answer \`selected\` with each declared surface whose behavior this change can affect, or with no surface when it can affect none. Answer \`all\` only when you cannot tell which surfaces the change reaches.`);
+  // A fallback path's reach shows in no diff, so the call is told which changed paths are such paths and why.
+  if (fallbackChanged.length) {
+    sections.push(`Fallback paths:\nThese changed paths are build, dependency, harness or configuration files whose reach the diff does not show:\n${fallbackChanged.map((path) => `- ${path}`).join("\n")}\nWork out from the diff what each change configures, builds, loads or runs, and select the tests that exercise exactly that, as for any other change. The gate runs only the tests you select; nothing runs every test for you.`);
+  }
   if (guidance) sections.push(`Supervisor guidance:\n${guidance}`);
+  if (retry) sections.push(`Previous answer rejected:\nYour previous answer for this change could not be used: ${retry}\nAnswer again, following the rules above.`);
   return `${sections.join("\n\n")}\n`;
 }
 
@@ -436,23 +492,29 @@ function answerFrom(stdout) {
 
 /** Validates the bounded answer; returns `{ mode, tests, surfaces }` or throws. */
 export function validateAnswer(answer, declaredIds) {
-  if (!answer || typeof answer !== "object" || Array.isArray(answer) || !["selected", "all"].includes(answer.mode)) throw new Error("mode");
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new Error("the answer is not a JSON object");
+  // There is no `all` answer: a change that reaches every test names those tests.
+  if (answer.mode !== "selected") throw new Error(`mode must be "selected" (got ${JSON.stringify(answer.mode)}); there is no all answer, so name each test the change needs`);
   const extra = Object.keys(answer).filter((key) => !Object.hasOwn(ANSWER_SCHEMA.properties, key));
   if (extra.length) throw new Error(`unexpected answer keys: ${extra.join(", ")}`);
   const strings = (value) => Array.isArray(value) && value.every((item) => typeof item === "string" && item !== "");
-  if (!strings(answer.tests) || !strings(answer.surfaces)) throw new Error("tests or surfaces");
+  if (!strings(answer.tests) || !strings(answer.surfaces)) throw new Error("tests and surfaces must be arrays of non-empty strings");
   const tests = [...new Set(answer.tests)];
   if (tests.length > MAX_SELECTED_TESTS || tests.some((test) => test.length > MAX_TEST_LENGTH)
-    || tests.reduce((total, test) => total + Buffer.byteLength(test, "utf8"), 0) > MAX_SELECTED_TEST_BYTES) throw new Error("tests bound");
+    || tests.reduce((total, test) => total + Buffer.byteLength(test, "utf8"), 0) > MAX_SELECTED_TEST_BYTES) {
+    throw new Error(`too many tests: at most ${MAX_SELECTED_TESTS} ids of at most ${MAX_TEST_LENGTH} characters and ${MAX_SELECTED_TEST_BYTES} bytes together`);
+  }
   // A test is appended to a command's arguments: never an option, an absolute path or a path leaving the project,
   // neither as given nor once normalized (normalizing drops a leading `./`, so `./--x.json` would become `--x.json`).
   const unsafe = (test) => test.startsWith("-") || test.startsWith("/") || test.startsWith("\\") || /^[A-Za-z]:/.test(test)
     || test.split(/[\\/]/).includes("..") || /[\0\r\n]/.test(test);
-  if (tests.some((test) => unsafe(test) || unsafe(normalizeTestId(test)))) throw new Error("unsafe test entry");
+  const unsafeTest = tests.find((test) => unsafe(test) || unsafe(normalizeTestId(test)));
+  if (unsafeTest !== undefined) throw new Error(`unsafe test entry (an option, an absolute path or a path with ..): ${unsafeTest}`);
   // A path-shaped id naming the project root selects everything: that is an `all` answer, not a selection.
   if (tests.some((test) => testIdPath(test) === ".")) throw new Error("a test id names the project root");
   const surfaces = [...new Set(answer.surfaces)];
-  if (surfaces.some((id) => !declaredIds.includes(id))) throw new Error("undeclared surface");
+  const undeclared = surfaces.filter((id) => !declaredIds.includes(id));
+  if (undeclared.length) throw new Error(`undeclared surface: ${undeclared.join(", ")}`);
   // One spelling per test file, so a selected test compares with report ids and changed paths.
   return { mode: answer.mode, tests: [...new Set(tests.map(normalizeTestId))], surfaces };
 }
@@ -461,12 +523,8 @@ function selectedReason(tests, surfaces) { return tests.length || surfaces.lengt
 /** Whether a stored selection still satisfies the answer contract and names existing tests, so it can be reused. */
 function reusable(selection, root, declaredIds) {
   try {
-    if (selection.mode !== "selected") {
-      if (selection.mode !== "all") return false;
-      // A fallback run keeps the surfaces chosen for it, so they must still be declared ids.
-      return selection.reason === "selection_all" || (selection.reason === "fallback_path" && Array.isArray(selection.surfaces)
-        && selection.surfaces.every((id) => declaredIds.includes(id)));
-    }
+    // Only a selected answer is stored; a whole-suite answer stored by an earlier version is asked again.
+    if (selection.mode !== "selected") return false;
     const answer = validateAnswer({ mode: selection.mode, tests: selection.tests, surfaces: selection.surfaces }, declaredIds);
     requireTestFiles(root, answer.tests);
     return canonicalJson(answer.tests) === canonicalJson(selection.tests) && selection.reason === selectedReason(answer.tests, answer.surfaces);
@@ -475,15 +533,16 @@ function reusable(selection, root, declaredIds) {
 
 /**
  * Resolves the selection for one change-tier gate run of a manifest that declares `selection`. Returns
- * `{ mode, reason, fallbackPath, tests, surfaces, requiredSurfaces, model, effort, prompt, guidanceSupplied, reused, detail }`:
- * `mode` is `selected` or `all`; `reason` is `selected`, `selection_empty`, `fallback_path`, `selection_failed` or
- * `selection_all`. In `all` mode `surfaces` is every declared surface id, with one exception: a `fallback_path` run of
- * a project whose surfaces bind validations runs every test but asks which surfaces the change affects, and selects
- * those plus every required surface. A failed call or an `all` answer there selects every surface.
+ * `{ mode, reason, fallbackPath, fallbackPaths, tests, surfaces, requiredSurfaces, model, effort, prompt, guidanceSupplied,
+ * reused, attempts, detail }`. Every change is selected by the Claude call, fallback paths included: `mode` is
+ * `selected`, with `reason` `selected` or `selection_empty`, or `failed`, with `reason` `selection_failed`, when no
+ * usable answer came after `SELECTION_ATTEMPTS` calls (or the prompt or diff could not be built). A failed selection
+ * selects nothing and is not stored; the gate rejects it, so it never runs every test in its place. `fallbackPaths`
+ * lists the changed paths that match a fallback glob, and `fallbackPath` the first of them (or null).
  */
 export async function resolveChangeSelection({ projectRoot, issue, baseRef, paths, runtime, models, runSelection = defaultRunSelection,
   packageRoot = defaultPackageRoot, headSha, signal, limits = {} } = {}) {
-  const { timeoutMs = SELECTION_TIMEOUT_MS, maxOutputBytes = MAX_SELECTION_OUTPUT } = limits;
+  const { timeoutMs = SELECTION_TIMEOUT_MS, maxOutputBytes = MAX_SELECTION_OUTPUT, attempts: maxAttempts = SELECTION_ATTEMPTS } = limits;
   const root = resolve(projectRoot);
   const surfaces = runtime.surfaces ?? [];
   const declaredIds = surfaces.map((surface) => surface.id);
@@ -491,16 +550,14 @@ export async function resolveChangeSelection({ projectRoot, issue, baseRef, path
   // A doc path requires no surface, so delivery's version commit (doc paths only) adds no required surface.
   const required = requiredSurfaces(surfaces, paths, runtime.selection?.docPaths ?? []);
   const head = headSha ?? git(root, ["rev-parse", "HEAD"]).trim();
-  const all = (reason, extra = {}) => ({ mode: "all", reason, fallbackPath: null, tests: [], surfaces: [...declaredIds], requiredSurfaces: required,
-    model, effort, prompt: null, guidanceSupplied: false, reused: false, detail: null, ...extra });
-  const fallbackPath = paths.find((path) => matches(path, fallbackPathsOf(runtime)));
-  // A fallback path cannot be mapped to tests, so every test runs. Surfaces declare their own sources, so they are
-  // still chosen for the change; a project with no surface-bound validation has nothing to choose and is not asked.
-  const fallback = fallbackPath !== undefined;
-  if (fallback && !surfaces.some((surface) => (surface.validations ?? []).length)) return all("fallback_path", { fallbackPath });
+  // A fallback path's reach shows in no diff, so the call is told which changed paths are fallback paths.
+  const fallbackChanged = paths.filter((path) => matches(path, fallbackPathsOf(runtime)));
+  const fallbackFields = { fallbackPath: fallbackChanged[0] ?? null, fallbackPaths: fallbackChanged };
+  const failedWith = (extra) => ({ mode: "failed", reason: "selection_failed", ...fallbackFields, tests: [], surfaces: [], requiredSurfaces: required,
+    model, effort, prompt: null, guidanceSupplied: false, reused: false, attempts: 0, detail: null, ...extra });
 
   const guidance = readGuidance(root, issue, head);
-  // A prompt or diff that cannot be built is a failed selection, like a failed call: everything runs.
+  // A prompt or diff that cannot be built is a failed selection, like a failed call: nothing is selected.
   let rendered;
   let diff;
   let diffDigest;
@@ -508,8 +565,7 @@ export async function resolveChangeSelection({ projectRoot, issue, baseRef, path
     rendered = renderSelectionPrompt(runtime, packageRoot);
     ({ text: diff, digest: diffDigest } = changeDiffWithDigest(root, baseRef));
   } catch (error) {
-    return all(fallback ? "fallback_path" : "selection_failed", { ...(fallback ? { fallbackPath } : {}), guidanceSupplied: Boolean(guidance),
-      detail: String(error?.message ?? error).slice(0, 500) });
+    return failedWith({ guidanceSupplied: Boolean(guidance), detail: String(error?.message ?? error).slice(0, 500) });
   }
   const prompt = { consumer: SELECTION_CONSUMER, fragments: rendered.provenance.fragments.map(({ id, hash: fragmentHash }) => ({ id, hash: fragmentHash })) };
   const binding = {
@@ -524,39 +580,41 @@ export async function resolveChangeSelection({ projectRoot, issue, baseRef, path
   };
   const stored = readJson(selectionPath(root, issue));
   if (stored?.schemaVersion === 1 && canonicalJson(stored.binding) === canonicalJson(binding) && stored.selection && reusable(stored.selection, root, declaredIds)) {
-    return { ...stored.selection, requiredSurfaces: required, reused: true };
+    return { ...stored.selection, ...fallbackFields, requiredSurfaces: required, reused: true };
   }
 
   const shared = { requiredSurfaces: required, model, effort, prompt, guidanceSupplied: Boolean(guidance), reused: false };
-  const input = selectionInput({ text: rendered.text, baseRef, paths, diff, surfaces, inventory: testInventory(root, runtime), guidance,
-    ...(fallback ? { fallbackPath } : {}) });
+  const inventory = testInventory(root, runtime);
+  const runners = testRunners(runtime);
   const command = claudeSelectionCommand({ model, effort });
-  let selection;
-  let failed = false;
-  try {
-    const response = await runSelection({ ...command, input, cwd: root, timeout: timeoutMs, maxOutput: maxOutputBytes, ...(signal ? { signal } : {}) });
-    if (!response || response.error || response.status !== 0) {
-      const stderr = String(response?.stderr ?? "").trim();
-      throw new Error(`${response?.error?.message ?? `claude exited ${response?.status ?? "without a status"}${response?.signal ? ` (${response.signal})` : ""}`}${stderr ? `: ${stderr.slice(-300)}` : ""}`);
+  // A test file the change deletes cannot run: it is dropped, and its path is accounted for like any changed path.
+  const deleted = new Set(paths.filter((path) => !existsSync(join(root, path))));
+  let selection = null;
+  let lastError = null;
+  let attempt = 0;
+  // Each failed attempt is asked again, told why its answer could not be used, so a fixable answer is corrected
+  // instead of widening the gate. A cancelled gate is not asked again.
+  while (attempt < Math.max(1, maxAttempts) && !selection && !signal?.aborted) {
+    attempt += 1;
+    const input = selectionInput({ text: rendered.text, baseRef, paths, diff, surfaces, inventory, runners, guidance, fallbackChanged, retry: lastError });
+    try {
+      const response = await runSelection({ ...command, input, cwd: root, timeout: timeoutMs, maxOutput: maxOutputBytes, ...(signal ? { signal } : {}) });
+      if (!response || response.error || response.status !== 0) {
+        const stderr = String(response?.stderr ?? "").trim();
+        throw new Error(`${response?.error?.message ?? `claude exited ${response?.status ?? "without a status"}${response?.signal ? ` (${response.signal})` : ""}`}${stderr ? `: ${stderr.slice(-300)}` : ""}`);
+      }
+      const answer = validateAnswer(answerFrom(response.stdout), declaredIds);
+      const tests = answer.tests.filter((test) => !deleted.has(testIdPath(test)));
+      requireTestFiles(root, tests);
+      selection = { mode: "selected", reason: selectedReason(tests, answer.surfaces), ...fallbackFields, tests, surfaces: answer.surfaces, ...shared,
+        attempts: attempt, detail: null };
+    } catch (error) {
+      lastError = String(error?.message ?? error).slice(0, 500);
     }
-    const answer = validateAnswer(answerFrom(response.stdout), declaredIds);
-    // A test file the change deletes cannot run: it is dropped, and its path is accounted for like any changed path.
-    const deleted = new Set(paths.filter((path) => !existsSync(join(root, path))));
-    const tests = answer.tests.filter((test) => !deleted.has(testIdPath(test)));
-    if (answer.mode === "selected" && !fallback) requireTestFiles(root, tests);
-    selection = fallback
-      ? all("fallback_path", { ...shared, fallbackPath, ...(answer.mode === "all" ? { detail: "the selection call answered all" }
-        : { surfaces: declaredIds.filter((id) => required.includes(id) || answer.surfaces.includes(id)) }) })
-      : answer.mode === "all"
-      ? all("selection_all", shared)
-      : { mode: "selected", reason: selectedReason(tests, answer.surfaces), fallbackPath: null, tests, surfaces: answer.surfaces, ...shared, detail: null };
-  } catch (error) {
-    failed = true;
-    selection = all(fallback ? "fallback_path" : "selection_failed", { ...shared, ...(fallback ? { fallbackPath } : {}),
-      detail: String(error.message).slice(0, 500) });
   }
-  // A failed call is not stored, so the next run asks again.
-  if (!failed) try {
+  // A failed selection is not stored, so the next run asks again.
+  if (!selection) return failedWith({ ...shared, attempts: attempt, detail: lastError ?? "selection cancelled" });
+  try {
     writeJson(selectionPath(root, issue), { schemaVersion: 1, issue: Number(issue), binding, selection, storedAt: new Date().toISOString() });
   } catch {}
   return selection;
