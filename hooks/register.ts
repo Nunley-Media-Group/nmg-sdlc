@@ -16,6 +16,8 @@ import {
   mergeChecksVerdict,
   mergeGuardInvocations,
   parseInteractiveSlash,
+  registeredCommandValidations,
+  registeredValidationMatch,
   writeSpecFinishedSelection,
   writeSpecMergeIssue,
   writeSpecMergeResult,
@@ -73,8 +75,8 @@ type Request = {
   text?: string
 }
 
-// A stage subagent this session started, and the settings its turns run on.
-type WorkerSpec = { dir: string; issue: number; step: string; model: string; effort: string | null }
+// A stage subagent this session started, the settings its turns run on, and the worktree its spawn request named.
+type WorkerSpec = { dir: string; issue: number; step: string; model: string; effort: string | null; cwd: string }
 
 // One /sdlc-execute session the hooks module services: its directory, the requests answered, and the
 // reports already announced to the supervising session.
@@ -693,7 +695,9 @@ async function spawnWorker($: Engine, state: Bridge, request: Request): Promise<
   if (typeof agentId !== 'string') {
     return refusal(`nmg-sdlc: stage spawn refused: ${'deny' in started && typeof started.deny === 'string' ? started.deny : 'no agent id'}`)
   }
-  workers.set(agentId, { dir: state.dir, issue, step, model: request.model ?? '', effort: request.effort ?? null })
+  workers.set(agentId, {
+    dir: state.dir, issue, step, model: request.model ?? '', effort: request.effort ?? null, cwd: request.cwd ?? '',
+  })
   const at = await $.clock.now()
   await queueAgent(agentId, () => writeJsonFile($, agentPath(state.dir, agentId), { ...emptyAgentRecord(agentId, at), status: 'running' }))
   return { ok: true, agentId }
@@ -947,6 +951,32 @@ export const register: Register = on => {
       }
     }
     return next(forwarded)
+  })
+
+  // A stage worker's Bash command that its worktree's own manifest registers as a validation is allowed when the engine
+  // would ask (#679). The verdict beneath is kept otherwise: a main-session, unknown, or stopped caller, an unreadable
+  // or malformed manifest, a command that is not the registered form, and any deny. The hook never denies.
+  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
+    const verdict = await next(e)
+    const agentId = e.agentId
+    const worker = agentId === undefined ? undefined : workers.get(agentId)
+    const command = (e.input as { command?: unknown } | null)?.command
+    if (verdict.decision !== 'ask' || agentId === undefined || worker === undefined || stopped.has(agentId)
+      || worker.cwd === '' || typeof command !== 'string') return verdict
+    try {
+      const validations = registeredCommandValidations(await readJsonFile<unknown>($, `${worker.cwd}/steering/manifest.json`))
+      const id = validations === null
+        ? null
+        : registeredValidationMatch({ command, pluginRoot: $.plugin.root, worktree: worker.cwd, validations })
+      if (id === null) return verdict
+      const at = await $.clock.now()
+      void queueAgent(agentId, () => updateAgent($, worker.dir, agentId, (record) => recordToolCall(record, {
+        tool: 'Bash', input: { command: `auto-approved validation ${id}` }, at,
+      }))).catch(() => undefined)
+      return { decision: 'allow', reason: `nmg-sdlc: registered validation ${id}` }
+    } catch {
+      return verdict
+    }
   })
 
   // Workflows name plugin scripts as `<plugin-root>/scripts/<name>.mjs`; the

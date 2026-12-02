@@ -10,6 +10,7 @@ import {
   recordToolCall,
   recordTurnEnd,
 } from '../src/execute-host.mjs'
+import { registeredCommandValidations, registeredValidationMatch } from '../src/host-events.mjs'
 
 const ROOT_TOKEN = '<plugin-root>'
 const FINISHED = 'Finished — stop writing specs'
@@ -56,6 +57,10 @@ type World = {
   registrations: Record<string, unknown>[]
   spawns: Record<string, unknown>[]
   spawnDeny?: string
+  // The engine's own tool.check verdict for a Bash call: `allow` unless a test asks or denies it (#679).
+  check: 'allow' | 'ask' | 'deny'
+  // The permission requests the engine raised for an ask, counted (#679).
+  asks: number
   registerDeny?: string
   appended: Record<string, unknown>[]
   appendDeny: boolean
@@ -89,7 +94,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     plans: [], prompts: [], toasts: [], notify: 'sent', notices: [], renders: [], draft: '', renderFails: false, bash: [], bashInputs: [],
     files: {}, writes: [], seen: [], envSet: {},
     sessionModel: 'claude-sonnet-5-5', surfaces: [...surfaces], toolsFail: false, planFails: false, enterPlanMode: 'entered', enterPlanCalls: 0,
-    steps: [], origins: [], configWrites: [], modelFails: false,
+    steps: [], origins: [], configWrites: [], modelFails: false, check: 'allow', asks: 0,
     registered: [], registrations: [], spawns: [], spawnDeny: 'no subagent starts under the test kit',
     appended: [], appendDeny: false, sends: [], sendDelivered: true,
     stops: [], stopStatus: 'killed', listFails: false, agents: {}, messages: {},
@@ -207,6 +212,8 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
       : { backgroundTaskId: answer.backgroundTaskId, timedOutAfterMs: answer.timedOutAfterMs }
     return { result: { stdout: answer?.stdout ?? '', stderr: '', interrupted: false, ...background } }
   })
+  // The engine's own verdict for a Bash call, beneath the hooks that may change it (#679).
+  on('tool.check', { tool: 'Bash' }, () => ({ decision: world.check }) as never)
   on('tool.call', { tool: 'TaskStop' }, (_, e) => {
     const id = String((e as { task_id?: unknown }).task_id)
     world.stops.push(id)
@@ -224,7 +231,10 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     result: { questions: e.questions, answers: e.answers ?? {} },
   }))
   on('tool.call', { tool: 'Read' }, (_, e) => ({ result: { type: 'text', file: { filePath: e.file_path, content: world.files[e.file_path] ?? '', numLines: 0, startLine: 1, totalLines: 0 } } }))
-  on('classic.PermissionRequest', () => ({}))
+  on('classic.PermissionRequest', () => {
+    world.asks += 1
+    return {}
+  })
   on('turn.complete', (_, e) => ({ text: e.answer }))
   return world
 }
@@ -1930,4 +1940,149 @@ describe('merge guard (#657)', () => {
       expect(lookups(world)).toEqual([])
     })
   }
+})
+
+// The approve path through a live stage worker is NOT exercised by this suite (#679, by the person's decision). The test
+// kit starts no subagent, so a spawn is answered with no agent id and no worker reaches the allow branch of the Bash
+// tool.check hook. The matcher rules that branch depends on are checked with the pure helpers, from the feature's
+// examples. The hook is checked only where the kit reaches it: its refusal paths, which keep the engine's verdict.
+describe('registered validations for stage workers (#679)', () => {
+  const WORKER_TREE = '/work/wt-42'
+  const PLUGIN_ROOT = '/plugin'
+  const TESTS_VALIDATION = { id: 'repository.tests', provider: 'builtin.command', selection: true, config: { program: 'npm', args: ['test', '--'], cwd: 'scripts' } }
+  const LINT_VALIDATION = { id: 'repository.lint', provider: 'builtin.command', config: { program: 'npm', args: ['run', 'lint'] } }
+  const WORKER_MANIFEST = { schemaVersion: 1, validations: [TESTS_VALIDATION, LINT_VALIDATION] }
+  const LINT = 'npm run lint'
+
+  // The validation the worktree's manifest registers for a command, or null, with the manifest read as the hook reads it.
+  function matchOf(command: string): string | null {
+    const validations = registeredCommandValidations(WORKER_MANIFEST)
+    expect(validations).not.toBeNull()
+    return registeredValidationMatch({ command, pluginRoot: PLUGIN_ROOT, worktree: WORKER_TREE, validations: validations ?? [] })
+  }
+
+  // @SCN005 (AC5), through the real hook: a main-session call and a call from an agent that is no worker keep the engine's ask.
+  test('@SCN005 #679: a main-session call of a registered command keeps the engine verdict', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.check = 'ask'
+    await $.tool.call({ tool: 'Bash', command: LINT } as never)
+    expect(world.asks).toBe(1)
+    expect(world.seen).not.toContain(LINT)
+  })
+
+  test('@SCN005 #679: a subagent that is no worker keeps the engine verdict', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.check = 'ask'
+    await $.tool.call({ tool: 'Bash', command: LINT, agentId: 'agent-not-a-worker' } as never)
+    expect(world.asks).toBe(1)
+    expect(world.seen).not.toContain(LINT)
+  })
+
+  // The stop guard of the tool.call handler answers before tool.check runs, so this test reaches the stop refusal, not the
+  // hook's own stopped branch.
+  test('@SCN005 #679: a stopped worker\'s registered command is refused before the engine check', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root)
+    const session = uuid(33)
+    world.files[`${executeDir(session)}/notes.txt`] = ''
+    await supervise($, world, root, session)
+    world.agents['worker-stopped'] = 'running'
+    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-stopped' })
+    await world.clock.advance(1_000)
+    world.seen.length = 0
+    const result = await $.tool.call({ tool: 'Bash', command: LINT, agentId: 'worker-stopped' } as never)
+    expect(result).toEqual(expect.objectContaining({ deny: STOP_DENIAL }))
+    expect(world.seen).toEqual([])
+  })
+
+  // @SCN007 (AC7), through the real hook. The hook returns any verdict other than ask before it looks up a worker, so an
+  // agent id that is no worker reaches the same return path a worker's deny would.
+  test('@SCN007 #679: the engine\'s deny is returned unchanged and the command does not run', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.check = 'deny'
+    const result = await $.tool.call({ tool: 'Bash', command: LINT, agentId: 'agent-not-a-worker' } as never)
+    // The engine's refusal stands unchanged: an error result with the engine's text, and no permission request.
+    expect(result).toEqual(expect.objectContaining({ isError: true, text: 'Permission to use Bash has been denied.' }))
+    expect(world.asks).toBe(0)
+    expect(world.seen).not.toContain(LINT)
+  })
+
+  // @SCN001 (AC1): a registered command with its registered directory matches its validation.
+  for (const command of [
+    'cd /work/wt-42/scripts && npm test --',
+    'cd scripts && npm test --',
+    'cd "/work/wt-42/./scripts/" && npm test -- ',
+  ]) {
+    test(`@SCN001 #679: the registered command ${command} matches repository.tests`, async () => {
+      expect(matchOf(command)).toBe('repository.tests')
+    })
+  }
+
+  // @SCN001 (AC1) in a Windows worktree: a drive-letter worktree and directory resolve as the POSIX ones do.
+  test('@SCN001 #679: a registered command in a Windows drive-letter worktree matches its validation', async () => {
+    const validations = registeredCommandValidations(WORKER_MANIFEST) ?? []
+    const windowsMatch = (command: string, worktree = 'C:\\work\\wt-42') =>
+      registeredValidationMatch({ command, pluginRoot: 'C:\\plugin', worktree, validations })
+    expect(windowsMatch('cd scripts && npm test --')).toBe('repository.tests')
+    expect(windowsMatch('cd "C:\\work\\wt-42\\scripts" && npm test --')).toBe('repository.tests')
+    expect(windowsMatch('cd "c:/work/wt-42/scripts" && npm test --')).toBe('repository.tests')
+    expect(windowsMatch(LINT)).toBe('repository.lint')
+    expect(windowsMatch('cd scripts && node "C:\\plugin\\scripts\\sdlc-heavy-pool.mjs" run --label x -- npm test --')).toBe('repository.tests')
+    expect(windowsMatch(LINT, 'C:/work/wt-42')).toBe('repository.lint')
+    expect(windowsMatch('cd "D:\\work\\wt-42\\scripts" && npm test --')).toBeNull()
+    expect(windowsMatch('cd "C:\\work\\wt-42\\scripts\\..\\.." && npm run lint')).toBeNull()
+    expect(windowsMatch(LINT, 'work\\wt-42')).toBeNull()
+  })
+
+  // @SCN002 (AC2): a bare command matches only a validation registered at the worktree root.
+  test('@SCN002 #679: a bare registered command matches only a validation registered at the worktree root', async () => {
+    expect(matchOf(LINT)).toBe('repository.lint')
+    expect(matchOf('npm test --')).toBeNull()
+  })
+
+  // @SCN003 (AC3): selected test paths match only a selection validation.
+  test('@SCN003 #679: selected test paths match only a selection validation', async () => {
+    expect(matchOf('cd scripts && npm test -- __tests__/a.test.mjs __tests__/b.test.mjs')).toBe('repository.tests')
+    expect(matchOf('npm run lint src/a.mjs')).toBeNull()
+    expect(matchOf('cd scripts && npm test -- ../outside.test.mjs')).toBeNull()
+  })
+
+  // @SCN004 (AC4, FR5): the heavy-job pool wrapper of the installed plugin matches; another plugin path does not.
+  test('@SCN004 #679: the heavy-job pool wrapper around a registered command matches, another plugin path does not', async () => {
+    expect(matchOf(`cd scripts && node ${ROOT_TOKEN}/scripts/sdlc-heavy-pool.mjs run --label 'implement #42' -- npm test --`)).toBe('repository.tests')
+    expect(matchOf('cd scripts && node /tmp/sdlc-heavy-pool.mjs run --label x -- npm test --')).toBeNull()
+  })
+
+  // @SCN005 (AC5), matcher level: every other command matches no validation.
+  const otherCommands = [
+    'cd scripts && npm test -- ; rm -rf .',
+    'cd scripts && npm test -- | tee out.log',
+    'cd scripts && npm test -- > out.log',
+    'cd scripts && npm test -- $(cat list)',
+    'cd scripts && npm install',
+    'cd /work/other && npm test --',
+    'cd /work/wt-42/scripts/../.. && npm run lint',
+    'CI=1 npm run lint',
+  ]
+  for (const command of otherCommands) {
+    test(`@SCN005 #679: the command ${command} matches no registered validation`, async () => {
+      expect(matchOf(command)).toBeNull()
+    })
+  }
+
+  // @SCN006 (AC6): an unreadable manifest registers nothing. A missing or unparsable file is read as null by the hook.
+  test('@SCN006 #679: an unreadable manifest registers nothing', async () => {
+    expect(registeredCommandValidations(null)).toBeNull()
+    expect(registeredCommandValidations({ schemaVersion: 1 })).toBeNull()
+    expect(registeredCommandValidations({
+      validations: [{ id: 'repository.lint', provider: 'builtin.command', config: { program: 'bash', args: ['run', 'lint'] } }],
+    })).toBeNull()
+  })
+
+  // @SCN008 (AC8) is not exercised: the agent-record entry is written only on an allow, which needs the approve path above.
 })

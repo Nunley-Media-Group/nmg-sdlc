@@ -590,3 +590,209 @@ export function mergeChecksVerdict(invocation, result) {
     : "gh returned a check that is not an object";
   return { deny: `NMG SDLC: gh pr merge denied for ${who}: could not read checks: ${reason}` };
 }
+
+// Programs a registered validation may not name: a shell or launcher would run whatever text it is given (#679).
+const UNREGISTRABLE_PROGRAMS = new Set(["sh", "bash", "zsh", "cmd", "powershell"]);
+// Unquoted characters that make a command more than one plain argv: operators, globs, braces, tilde and comments.
+const SIMPLE_DENIED_UNQUOTED = new Set([";", "&", "|", "<", ">", "(", ")", "#", "*", "?", "[", "]", "{", "}", "~"]);
+const DOUBLE_QUOTE_ESCAPES = '"\\$`';
+
+/**
+ * The argv of one shell command with no operators, or null when the text is anything else: an unclosed quote, a line
+ * break, an unquoted operator, glob, brace, tilde or comment character, an unescaped `$` or backtick outside single
+ * quotes, an empty command, or a first word holding `=`. Words are separated by spaces or tabs. Single quotes are
+ * literal; double quotes allow the `\"`, `\\`, `\$` and ``\` `` escapes; an unquoted backslash escapes the next
+ * character. Only the words are returned, so no shell ever sees the text.
+ */
+export function simpleCommandArgv(text) {
+  if (typeof text !== "string" || /[\r\n]/.test(text)) return null;
+  const argv = [];
+  let word = null;
+  let at = 0;
+  const append = (value) => {
+    word = (word ?? "") + value;
+  };
+  while (at < text.length) {
+    const char = text[at];
+    if (char === " " || char === "\t") {
+      if (word !== null) argv.push(word);
+      word = null;
+      at += 1;
+    } else if (char === "'") {
+      const close = text.indexOf("'", at + 1);
+      if (close === -1) return null;
+      append(text.slice(at + 1, close));
+      at = close + 1;
+    } else if (char === '"') {
+      let end = at + 1;
+      let value = "";
+      while (end < text.length && text[end] !== '"') {
+        const next = text[end + 1];
+        if (text[end] === "\\" && next !== undefined && DOUBLE_QUOTE_ESCAPES.includes(next)) {
+          value += next;
+          end += 2;
+        } else if (text[end] === "$" || text[end] === "`") {
+          return null;
+        } else {
+          value += text[end];
+          end += 1;
+        }
+      }
+      if (end >= text.length) return null;
+      append(value);
+      at = end + 1;
+    } else if (char === "\\") {
+      if (at + 1 >= text.length) return null;
+      append(text[at + 1]);
+      at += 2;
+    } else if (char === "$" || char === "`" || SIMPLE_DENIED_UNQUOTED.has(char)) {
+      return null;
+    } else {
+      append(char);
+      at += 1;
+    }
+  }
+  if (word !== null) argv.push(word);
+  if (argv.length === 0 || argv[0].includes("=")) return null;
+  return argv;
+}
+
+/** The index of the first `&&` outside quotes and not backslash-escaped, or -1 when there is none. */
+function unquotedAndAnd(text) {
+  let at = 0;
+  while (at < text.length) {
+    const char = text[at];
+    if (char === "'") {
+      const close = text.indexOf("'", at + 1);
+      if (close === -1) return -1;
+      at = close + 1;
+    } else if (char === '"') {
+      at += 1;
+      while (at < text.length && text[at] !== '"') at += text[at] === "\\" ? 2 : 1;
+      at += 1;
+    } else if (char === "\\") {
+      at += 2;
+    } else if (char === "&" && text[at + 1] === "&") {
+      return at;
+    } else {
+      at += 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Splits `cd <word> && <rest>` into its directory and the rest. Text with no unquoted `&&` gives `{ dir: null, rest }`.
+ * The part before the first unquoted `&&` must tokenize to exactly `cd` and one non-empty word, or the text is not a
+ * registered form and the result is null. The rest is tokenized later, so a second operator makes it unmatched.
+ */
+export function splitCdPrefix(text) {
+  if (typeof text !== "string") return null;
+  const at = unquotedAndAnd(text);
+  if (at === -1) return { dir: null, rest: text };
+  const head = simpleCommandArgv(text.slice(0, at));
+  if (head === null || head.length !== 2 || head[0] !== "cd" || head[1] === "") return null;
+  return { dir: head[1], rest: text.slice(at + 2) };
+}
+
+/**
+ * The `builtin.command` validations of a manifest, or null when the manifest is not an object with a `validations`
+ * array or any `builtin.command` entry is malformed: a missing or empty id, a program that is empty or a shell, an
+ * `args` that is not an array of strings, or a `cwd` that is not a relative path with no `..` segment. `cwd` is ''
+ * when it is absent, empty or `.`, and `selection` is true only for `selection: true`.
+ */
+export function registeredCommandValidations(manifest) {
+  if (manifest === null || typeof manifest !== "object" || !Array.isArray(manifest.validations)) return null;
+  const registered = [];
+  for (const entry of manifest.validations) {
+    if (entry === null || typeof entry !== "object" || entry.provider !== "builtin.command") continue;
+    const config = entry.config;
+    if (typeof entry.id !== "string" || entry.id === "" || config === null || typeof config !== "object") return null;
+    const { program, args } = config;
+    if (typeof program !== "string" || program === "") return null;
+    const basename = program.split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, "");
+    if (UNREGISTRABLE_PROGRAMS.has(basename)) return null;
+    if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) return null;
+    let cwd = "";
+    if (config.cwd !== undefined) {
+      if (typeof config.cwd !== "string" || /^([\\/]|[A-Za-z]:)/.test(config.cwd) || config.cwd.split(/[\\/]/).includes("..")) return null;
+      cwd = config.cwd === "." ? "" : config.cwd;
+    }
+    registered.push({ id: entry.id, program, args: [...args], cwd, selection: entry.selection === true });
+  }
+  return registered;
+}
+
+// The root of a path read with `\` as `/`: `/`, a Windows drive root such as `C:/` (its letter upper-cased), or ''.
+function pathRoot(slashed) {
+  if (/^[A-Za-z]:\//.test(slashed)) return `${slashed[0].toUpperCase()}:/`;
+  return slashed.startsWith("/") ? "/" : "";
+}
+
+// Whether a path is absolute on POSIX (`/…`) or Windows (`C:\…` or `C:/…`).
+function isAbsolutePath(path) {
+  return pathRoot(path.replace(/\\/g, "/")) !== "";
+}
+
+// The path with `\` read as `/`, `.` and empty segments dropped and each `..` taken back lexically, never above its root.
+function normalizedPath(path) {
+  const slashed = path.replace(/\\/g, "/");
+  const root = pathRoot(slashed);
+  const parts = [];
+  for (const part of slashed.slice(root.length).split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return `${root}${parts.join("/")}`;
+}
+
+// The argv without the heavy-job pool wrapper `node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label <x> --`.
+function withoutHeavyPool(argv, pluginRoot) {
+  const root = String(pluginRoot ?? "").replace(/[\\/]+$/, "");
+  if (root === "" || argv.length < 6) return argv;
+  const pool = normalizedPath(`${root}/scripts/sdlc-heavy-pool.mjs`);
+  return argv[0] === "node" && normalizedPath(argv[1]) === pool && argv[2] === "run" && argv[3] === "--label" && argv[5] === "--"
+    ? argv.slice(6)
+    : argv;
+}
+
+// A test path a selection validation may take: non-empty, relative, with no backslash and no `..` segment.
+function isSelectedPath(path) {
+  return path !== "" && !path.startsWith("-") && !path.startsWith("/") && !path.includes("\\") && !path.split("/").includes("..");
+}
+
+function argvMatchesValidation(argv, { program, args, selection }) {
+  if (argv[0] !== program || argv.length < 1 + args.length) return false;
+  if (!args.every((arg, index) => argv[index + 1] === arg)) return false;
+  const paths = argv.slice(1 + args.length);
+  return paths.length === 0 || (selection === true && paths.every(isSelectedPath));
+}
+
+// `dir` is the `cd` directory (null for none), resolved against the worktree; it must be the validation's directory.
+function directoryMatches(dir, worktree, cwd) {
+  if (dir === null) return cwd === "";
+  const expected = normalizedPath(cwd === "" ? worktree : `${worktree}/${cwd}`);
+  const actual = normalizedPath(isAbsolutePath(dir) ? dir : `${worktree}/${dir}`);
+  return actual === expected;
+}
+
+/**
+ * The id of the registered validation a stage worker's Bash command runs, or null. The command must be an optional
+ * `cd <dir> &&` prefix and then the validation's program and arguments, with selected test paths only where the
+ * validation sets `selection`, optionally inside the heavy-job pool wrapper of the installed plugin. The directory is
+ * the worktree joined with the validation's cwd (a bare command needs an empty cwd). The worktree must be absolute, as a
+ * POSIX path or a Windows drive path.
+ */
+export function registeredValidationMatch({ command, pluginRoot, worktree, validations } = {}) {
+  if (typeof command !== "string" || typeof worktree !== "string" || !isAbsolutePath(worktree)) return null;
+  if (!Array.isArray(validations)) return null;
+  const split = splitCdPrefix(materializePluginRootCommand(command, pluginRoot));
+  if (split === null) return null;
+  const rest = simpleCommandArgv(split.rest);
+  if (rest === null) return null;
+  const argv = withoutHeavyPool(rest, pluginRoot);
+  const match = validations.find((validation) => argvMatchesValidation(argv, validation)
+    && directoryMatches(split.dir, worktree, validation.cwd));
+  return match?.id ?? null;
+}
