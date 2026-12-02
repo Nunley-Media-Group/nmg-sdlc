@@ -17,8 +17,11 @@ import {
   listInFlight,
   listMergeQueue,
   processAlive,
+  readStageDurations,
   recordInFlight,
+  recordStageDurations,
   sharedStateDir,
+  stageBudget,
   withLock,
 } from '../sdlc-shared-state.mjs';
 
@@ -655,5 +658,64 @@ describe('inFlightOverlaps', () => {
     const repo = repository();
     recordInFlight(repo.cwd, { issue: 3, branch: '3-work', worktree: path.join(repo.root, 'absent'), stage: 'implement', declaredFiles: ['a.txt'] }, { env: repo.env });
     expect(inFlightOverlaps(repo.cwd, { issue: 7, declaredFiles: ['a.txt'] })).toEqual([{ issue: 3, branch: '3-work', files: ['a.txt'] }]);
+  });
+});
+
+describe('stage duration history (#681)', () => {
+  const historyFile = (repo) => path.join(gitCommonDir(repo.cwd), 'nmg-sdlc', 'stage-durations.json');
+  const readHistory = (repo) => JSON.parse(fs.readFileSync(historyFile(repo), 'utf8'));
+
+  it('@SCN001: appends durations under their label and keeps the newest 20 per label', () => {
+    const repo = repository();
+    const seeded = Array.from({ length: 19 }, (_, index) => ({ ms: (index + 1) * 1000, issue: 7, at: 1 }));
+    fs.mkdirSync(sharedStateDir(repo.cwd), { recursive: true });
+    fs.writeFileSync(historyFile(repo), `${JSON.stringify({ schemaVersion: 1, stages: { implement: seeded } })}\n`);
+    const at = 1_700_000_000_000;
+    recordStageDurations(repo.cwd, [
+      { label: 'implement', ms: 60_000, issue: 42 },
+      { label: 'implement', ms: 90_000, issue: 42 },
+      { label: 'verify:gate', ms: 30_000, issue: 42 },
+    ], { now: () => at });
+
+    const history = readHistory(repo);
+    expect(history.schemaVersion).toBe(1);
+    expect(history.stages.implement).toHaveLength(20);
+    expect(history.stages.implement.slice(-2)).toEqual([{ ms: 60_000, issue: 42, at }, { ms: 90_000, issue: 42, at }]);
+    // The oldest earlier entry, 1000 ms, was the one dropped.
+    expect(history.stages.implement[0].ms).toBe(2000);
+    expect(history.stages['verify:gate']).toEqual([{ ms: 30_000, issue: 42, at }]);
+  });
+
+  it.each([
+    ['60, 120 seconds', [60, 120], null],
+    ['180, 60, 120 seconds', [180, 60, 120], { expectedSeconds: 180, thresholdSeconds: 270 }],
+    ['100, 200, 300, 400, 500 seconds', [100, 200, 300, 400, 500], { expectedSeconds: 400, thresholdSeconds: 600 }],
+    ['ten values of 100 seconds', Array(10).fill(100), { expectedSeconds: 100, thresholdSeconds: 150 }],
+  ])('@SCN003: a budget is 1.5 times the nearest-rank 80th percentile of the recorded durations (%s)', (_, seconds, expected) => {
+    const repo = repository();
+    recordStageDurations(repo.cwd, seconds.map((value) => ({ label: 'implement', ms: value * 1000, issue: 42 })));
+    const budget = stageBudget(readStageDurations(repo.cwd).implement ?? []);
+    expect(budget === null ? null : { expectedSeconds: budget.expectedMs / 1000, thresholdSeconds: budget.thresholdMs / 1000 })
+      .toEqual(expected);
+  });
+
+  it.each([
+    ['does not exist', () => {}],
+    ['holds text that is not JSON', (file) => fs.writeFileSync(file, 'not json')],
+    ['holds a JSON array', (file) => fs.writeFileSync(file, '[]')],
+    ['has schemaVersion 2', (file) => fs.writeFileSync(file, `${JSON.stringify({ schemaVersion: 2, stages: {} })}\n`)],
+  ])('@SCN007: a history file that %s is read as empty, and recording replaces it with a valid file', (_, prepare) => {
+    const repo = repository();
+    fs.mkdirSync(sharedStateDir(repo.cwd), { recursive: true });
+    prepare(historyFile(repo));
+
+    expect(readStageDurations(repo.cwd)).toEqual({});
+    recordStageDurations(repo.cwd, [{ label: 'implement', ms: 60_000, issue: 42 }]);
+
+    const history = readHistory(repo);
+    expect(history.schemaVersion).toBe(1);
+    expect(Object.keys(history.stages)).toEqual(['implement']);
+    expect(history.stages.implement).toHaveLength(1);
+    expect(history.stages.implement[0]).toMatchObject({ ms: 60_000, issue: 42 });
   });
 });

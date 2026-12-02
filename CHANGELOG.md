@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Added
+
+- `/sdlc-execute` checks a supervised stage in on once, with reason `over_budget` and a `budget` object, when its worker runs past 1.5 times the expected duration of its stage label. The budget is the nearest-rank 80th percentile of that label's last 20 handed-back runs, recorded in `<git-common-dir>/nmg-sdlc/stage-durations.json` once three exist, and `sdlc-status --json` shows each in-flight stage's `budget` (#681)
+
 ## [4.36.0] - 2026-12-02
 
 ### Added

@@ -715,7 +715,7 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
       expect(Object.values(f.trees)).toEqual(['41', '42', '43', '44', 'spec-45', '46'].map((name) => path.join(f.worktreeRoot, name)));
 
       const flight = (issue, branch, worktree, stage, queuePosition, leaseHeld) => ({ issue, kind: 'code', worktree, branch, stage, queuePosition,
-        leaseHeld, session: `session-${issue}`, pid: leaseHeld ? f.alive : f.dead, updatedAt: expect.any(Number) });
+        leaseHeld, session: `session-${issue}`, pid: leaseHeld ? f.alive : f.dead, updatedAt: expect.any(Number), budget: null });
       expect(parallel.repository.inFlight).toEqual([
         // A queued issue reports its queue stage, whatever stage its record last carried.
         flight(41, '41-queue-head', f.trees.head, 'queue-head', 1, true),
@@ -759,6 +759,40 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
       // Status is read-only: the queue file, in-flight records, host mirrors (dead ones included) and lock files are byte-identical.
       expect(observable(f)).toEqual(before);
       expect(fs.readFileSync(path.join(f.base, 'gh.log'), 'utf8')).not.toBe('');
+    } finally { cleanup(); }
+  });
+
+  it('@SCN008 gives an in-flight stage its budget from its recorded label, and null without one (#681)', () => {
+    try {
+      const repo = repository();
+      const { project, env, shared } = repo;
+      const alive = process.pid;
+      const dead = deadPid();
+      const updatedAt = Date.now() - 200_000;
+      fs.mkdirSync(shared, { recursive: true });
+      const implementRuns = Array.from({ length: 3 }, () => ({ ms: 100_000, issue: 1, at: 0 }));
+      fs.writeFileSync(path.join(shared, 'stage-durations.json'), `${JSON.stringify({ schemaVersion: 1, stages: { implement: implementRuns } })}\n`);
+      // Issue 42 is at implement, updated 200 s ago, under a live controller. Issue 43 is at deliver, which has no history.
+      // Issue 44 is at implement under a dead controller.
+      const flight = (issue, branch, stage, pid) => recordInFlight(project, { issue, branch, worktree: project, stage, pid, session: `session-${issue}` },
+        { env, now: () => updatedAt });
+      flight(42, '42-budgeted', 'implement', alive);
+      flight(43, '43-no-history', 'deliver', alive);
+      flight(44, '44-dead', 'implement', dead);
+
+      const budgetOf = (parallel, issue) => parallel.repository.inFlight.find((entry) => entry.issue === issue).budget;
+      const exact = collectParallelState(project, { env, now: () => updatedAt + 200_000 });
+      expect(budgetOf(exact, 42)).toEqual({ expectedSeconds: 100, thresholdSeconds: 150, elapsedSeconds: 200, overBudget: true });
+      expect(budgetOf(exact, 43)).toBeNull();
+      expect(budgetOf(exact, 44)).toBeNull();
+
+      // The JSON status carries the same field; its clock is the real one, so elapsed time is at least the 200 s written.
+      const result = repo.status(project, '--json');
+      expect(result).toMatchObject({ status: 0, stderr: '' });
+      const { parallel } = JSON.parse(result.stdout);
+      expect(budgetOf(parallel, 42)).toMatchObject({ expectedSeconds: 100, thresholdSeconds: 150, overBudget: true });
+      expect(budgetOf(parallel, 42).elapsedSeconds).toBeGreaterThanOrEqual(200);
+      expect([budgetOf(parallel, 43), budgetOf(parallel, 44)]).toEqual([null, null]);
     } finally { cleanup(); }
   });
 

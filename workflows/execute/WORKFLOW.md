@@ -166,6 +166,20 @@ The hard boundaries still apply to every remediation: never edit product code, s
 
 A check-in reports `activity_unchanged`, so its `activity` object shows no recent tool calls or transcript text, and a process the worker started has used about 0% CPU for several minutes. Do not answer `continue` again. Check that process's activity, for example with `ps -o pid,pcpu,etime,command` on macOS or Linux. Then either stop the hung process under **Safe actions** and `prompt` the worker with that diagnosis, or `prompt` the worker to stop it and rerun the command itself.
 
+### Over-budget stages
+
+A stage whose label has a recorded budget gets one check-in whose reason is `over_budget`, with `budget: { expectedSeconds, thresholdSeconds, elapsedSeconds }`, at the first check past its threshold. The budget comes from the handed-back runs of that stage label that the controller recorded for earlier issues, in `<git-common-dir>/nmg-sdlc/stage-durations.json`. The expected duration is the nearest-rank 80th percentile of those runs, and the threshold is 1.5 times it. A label with fewer than three runs has no budget. The check-in comes whatever the check-in interval, a waiting marker or the last check-in time, and the waiting-marker doubling never delays it.
+
+A stage run gets at most one `over_budget` check-in. After you answer it `continue`, the run's later check-ins carry no second over-budget report. When `long_running` is due at the same check, one `long_running` report carries the `budget` object instead.
+
+Answer it by measuring progress before you `continue`. Name what the worker is doing from `activity`, `waiting` and its processes. Then:
+
+- `continue` when the output or log has grown, tasks have been finished, or the worker has just reported such a measurement. Tell the person in one line which stage is over its budget and by how much.
+- `prompt` the worker to report its progress when it has shown none since its last report.
+- `halt --text "<elapsed time, the budget, the operation, why it is stalled>"` when the run is stalled and the worker cannot show progress after a prompt. Handle a stalled process under **Hung worker processes**.
+
+The budget is a prompt to look, not a limit: a legitimately slow stage continues once its progress is measured.
+
 ### Long-running stages
 
 A check-in whose reason is `long_running` carries `longRunning: { elapsedSeconds, thresholdSeconds }`. The controller sends it when a worker has gone one hour without a handoff, and again at each further hour. Most stages finish well inside an hour, so this report means the delivery is costing more than the person expects, and `continue` by reflex is how a run spends a day on one command.

@@ -605,7 +605,9 @@ describe('Opus supervisor decisions (#491)', () => {
     const { supervise } = supervisor(f, (report) =>
       (report.kind === 'checkin' ? { action: 'halt', text: 'worker is editing unrelated files' } : null));
     expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 30_000 }))
-      .toEqual({ status: 1, stdout: '', stderr: 'supervisor_halt: worker is editing unrelated files\n' });
+      // The halted run keeps the timing line of the stage run it stopped (#681).
+      .toEqual({ status: 1, stdout: '#42: time 30s in 1 stage run — verify:review 30s\n',
+        stderr: 'supervisor_halt: worker is editing unrelated files\n' });
     expect(steps(f)).toEqual(['verify']);
     expect(f.state.stops).toEqual([f.state.starts[0].agentId]);
     expect(fs.existsSync(path.join(f.root, '.nmg-sdlc/controller.lock'))).toBe(false);
