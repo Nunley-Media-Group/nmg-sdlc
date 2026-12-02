@@ -61,7 +61,7 @@ describe('rendered /sdlc-execute safe remediation contract (SCN001–SCN005)', (
     expect(haltRow).toContain('a login or credential the person must enter interactively');
     expect(haltRow).toContain('a product decision that the spec, the issue and the repository cannot settle');
     expect(haltRow).toContain('an action that spends money, is destructive, irreversible, or touches shared or production systems');
-    expect(haltRow).toContain('A spec that turns out wrong, and work that takes longer than expected, are not reasons to halt');
+    expect(haltRow).toContain('A spec that turns out wrong, work that takes longer than expected, and a red gate are not reasons to halt');
     expect(haltRow).toContain('a blocker still present after a remediation based on a different hypothesis');
     expect(workflow).not.toContain('No worker can fix it');
   });
@@ -126,8 +126,16 @@ describe('rendered /sdlc-execute long-running and spec-defect contract (#648)', 
 
   it('triages a red gate: environment failures and one flaky failure rerun at the same head, real defects go to repair', () => {
     const redGate = section('A red gate');
-    expect(redGate).toContain('Clear the cause under **Safe actions**, then `redispatch --text');
-    expect(redGate).toContain('That reruns verify at the same head, with the same full registered gate');
+    expect(redGate).toContain('1. Clear the cause under **Safe actions**.');
+    expect(redGate).toContain('2. Prove it is gone before you rerun');
+    expect(redGate).toContain('If you cannot clear it, or the check still fails, `accept`');
+    expect(redGate).toContain('`redispatch --text "environment rerun: <what failed>; fixed: <what you did>; proof: <the check and its output>"`');
+    expect(redGate).toContain('That reruns verify at the same head with the same full registered gate');
+    expect(redGate).toContain('4. Rerun at most once for each cause.');
+    expect(redGate).toContain('Never `halt` for a red gate.');
+    expect(redGate).toContain('A timeout counts only when you measured the host\'s load for the time it failed');
+    expect(redGate).toContain('Anything that is fixed by changing a tracked file is code, not the environment');
+    expect(redGate).not.toContain('cold cache or router');
     expect(redGate).toContain('`redispatch` once to rerun the gate at the same head. When it fails again, `accept`');
     expect(redGate).toContain('**The code or the tests, in this change or in code it did not touch:** `accept`');
     expect(redGate).toContain('When you cannot tell which, `accept`');

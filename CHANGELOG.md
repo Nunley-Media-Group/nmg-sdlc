@@ -12,6 +12,13 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.40.0] - 2026-12-02
+
+### Changed
+
+- A red gate reruns after an environment failure only when a check proves the cause is gone (the service answers, the device is booted, the lock is free, the disk has room, or the host's load is back down), and the rerun names what failed, what was fixed and the proof. Each cause gets one rerun; a repeat failure, or a cause already cleared once in the run, goes to implement. A red gate never halts the run.
+- A timeout counts as an environment failure only when the host's measured load at that time shows it was overloaded. Anything fixed by changing a tracked file, such as a harness timeout, a missing warm-up or readiness wait, a size limit or a fixture, is code and goes to implement. A cold cache or router is no longer listed as an environment failure.
+
 ## [4.39.0] - 2026-12-02
 
 ### Changed
