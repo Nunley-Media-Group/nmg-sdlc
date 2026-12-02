@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.36.0] - 2026-12-02
+
 ### Added
 
 - `/sdlc-execute` shows what the pre-merge gate will run before it runs: `#N: gate will run:` names each applicable validation with its reason, `#N: gate whole-suite forced by non-code files:` flags a whole-suite run that only non-code paths forced, and `#N: warning: gate runs no validations` warns when nothing runs. The gate's stage report carries the preview as `gatePreview`, and `sdlc-verify-steering.mjs --mode preview` returns it without running validations; `--mode select` JSON now includes the `explanation` (#680)
