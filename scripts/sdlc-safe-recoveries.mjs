@@ -417,12 +417,22 @@ function validPublicationPath(file) {
     && (firstGlob < 0 || (firstGlob > 0 && /[A-Za-z0-9_-]/.test(file.slice(0, firstGlob))));
 }
 
+// Another issue's spec documents may be amended when a change makes them false;
+// the current issue's own spec inputs stay read-only through readOnlyPaths.
+function otherIssueSpecDocument(file, spec) {
+  const match = /^specs\/(\d+-[^/\\]+)\/[^/\\]+\.(?:md|gherkin)$/.exec(file);
+  return Boolean(match) && typeof spec === 'string' && `specs/${match[1]}` !== spec
+    && /^specs\/\d+-[^/\\]+$/.test(spec)
+    && match[1].split('-')[0] !== spec.slice('specs/'.length).split('-')[0];
+}
+
 export function publicationPathDenied(file, { spec, readOnlyPaths = [] } = {}) {
   const verificationReport = typeof spec === 'string' ? `${spec}/verification-report.md` : null;
   return !Array.isArray(readOnlyPaths)
     || !validPublicationPath(file)
     || readOnlyPaths.includes(file)
-    || ((file === 'specs' || file.startsWith('specs/')) && file !== verificationReport);
+    || ((file === 'specs' || file.startsWith('specs/')) && file !== verificationReport
+      && !otherIssueSpecDocument(file, spec));
 }
 
 export const PUBLICATION_FILE_SYNTAX = 'Each admitted task must contain exactly one canonical `**File(s)**:` declaration using repository-relative paths as `path`, comma/semicolon-separated lists, or bounded directory/glob entries; parenthetical notes must be an exact supported operation or documented non-operation note.';

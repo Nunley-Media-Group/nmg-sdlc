@@ -128,15 +128,16 @@ describe('this repository runs its contract suite in parallel and checks it befo
     expect(loadTestCoverageConfig(repoRoot).config.suite).toEqual({ program: 'npm', args: ['--prefix', 'scripts', 'test', '--'] });
   });
 
-  it('@SCN006 technical steering requires the whole contract suite before a passed implement handoff', () => {
+  it('@SCN006 technical steering runs the selected tests, not the whole contract suite, before a passed implement handoff', () => {
     const tech = fs.readFileSync(path.join(repoRoot, 'steering', 'snippets', 'project-tech.md'), 'utf8');
     const start = tech.indexOf('### Checks Before the Implement Handoff');
     expect(start).toBeGreaterThanOrEqual(0);
     const section = tech.slice(start, tech.indexOf('\n## ', start));
-    for (const required of ['Before writing a passed implement handoff', 'npm --prefix scripts test', 'sdlc-heavy-pool.mjs run',
+    for (const required of ['Before writing a passed implement handoff', '--stage implement', 'Do not run the whole contract suite',
       'claude plugin test .', 'scripts/verify-plugin-surface.mjs', 'scripts/check-test-layers.mjs', 'Repair every failure before the handoff']) {
       expect(section).toContain(required);
     }
+    expect(section).not.toContain('sdlc-heavy-pool.mjs run');
   });
 });
 

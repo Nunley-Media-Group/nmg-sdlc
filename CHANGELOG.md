@@ -12,6 +12,13 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.38.0] - 2026-12-02
+
+### Changed
+
+- An implement worker may now amend another issue's spec documents (the `.md` and `.gherkin` files directly inside its `specs/<M>-<slug>/` directory) when its change makes them false. Publication no longer refuses such a commit with `publication_scope_unproven`, so the run keeps going instead of stopping for the person to decide. The current issue's own Approved spec inputs stay read-only, and every other `specs/` path stays denied.
+- nmg-sdlc's own implement stage now runs the selected tests before its handoff, not the whole contract suite. The pull request's `Jest and plugin surface` check still runs every test before delivery merges.
+
 ## [4.37.0] - 2026-12-02
 
 ### Changed

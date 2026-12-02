@@ -109,6 +109,19 @@ describe('live publication evidence', () => {
     expect(publicationPathDenied('src/nmg-sdlc/runtime.mjs', { spec: 'specs/42-feature' })).toBe(false);
     expect(publicationPathDenied('.nmg-sdlc-notes.md', { spec: 'specs/42-feature' })).toBe(false);
   });
+
+  test('another issue\'s spec documents are writable; this issue\'s spec and other spec paths are not', () => {
+    const scope = { spec: 'specs/42-feature', readOnlyPaths: ['specs/42-feature/requirements.md'] };
+    for (const file of ['specs/658-old-feature/design.md', 'specs/658-old-feature/requirements.md',
+      'specs/658-old-feature/feature.gherkin']) {
+      expect(publicationPathDenied(file, scope)).toBe(false);
+    }
+    for (const file of ['specs', 'specs/README.md', 'specs/42-feature/requirements.md', 'specs/42-feature/notes.md',
+      'specs/42-renamed/design.md', 'specs/658-old-feature/data.json', 'specs/658-old-feature/fixtures/design.md']) {
+      expect(publicationPathDenied(file, scope)).toBe(true);
+    }
+    expect(publicationPathDenied('specs/658-old-feature/design.md', {})).toBe(true);
+  });
 });
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdlc-safe-recoveries.mjs');
@@ -210,15 +223,36 @@ describe('integration merges of the default branch', () => {
     expect(f.cli('reconcile').status).toBe(0);
   });
 
-  test('@SCN003 bind refuses a merge whose result edits another issue\'s spec not on main', () => {
+  test('@SCN003 bind refuses a merge whose result edits a spec path that is not an issue\'s spec document', () => {
     const f = mergeFixture();
     f.advanceMain({ 'specs/77-other/design.md': 'other\n' });
     f.git('merge', '--no-commit', '--no-ff', 'origin/main');
-    f.put('specs/88-another/design.md', 'edited\n');
+    f.put('specs/88-another/fixtures/data.json', '{}\n');
     const bind = f.cli('bind');
     expect(bind.status).toBe(1);
     expect(bind.stderr).toContain('publication_scope_unproven');
-    expect(bind.stderr).toContain('specs/88-another/design.md');
+    expect(bind.stderr).toContain('specs/88-another/fixtures/data.json');
+  });
+
+  test('bind accepts a merge whose result amends another issue\'s spec document', () => {
+    const f = mergeFixture();
+    f.advanceMain({ 'specs/77-other/design.md': 'other\n' });
+    f.git('merge', '--no-commit', '--no-ff', 'origin/main');
+    f.put('specs/77-other/design.md', 'amended\n');
+    f.git('add', 'specs/77-other/design.md');
+    const bind = f.cli('bind');
+    expect(bind.stderr).toBe('');
+    expect(bind.status).toBe(0);
+  });
+
+  test('reconcile publishes an implement commit that amends another issue\'s spec document', () => {
+    const f = mergeFixture();
+    f.put('specs/77-other/design.md', 'amended because this change made it false\n');
+    f.put('src/app.js', 'export const value = 3;\n');
+    f.git('add', 'specs/77-other/design.md', 'src/app.js');
+    f.git('commit', '-m', fixSubject);
+    expect(f.reconcile(['specs/77-other/design.md', 'src/app.js'])).toMatchObject({ passed: true, pushed: true });
+    expect(f.git('rev-parse', 'origin/42-parser')).toBe(f.git('rev-parse', 'HEAD'));
   });
 
   test('@SCN003 reconcile refuses a merge whose result edits this issue\'s Approved requirements', () => {

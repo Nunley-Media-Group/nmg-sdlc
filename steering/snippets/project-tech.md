@@ -299,9 +299,9 @@ Never infer a stronger layer from a weaker one.
 
 ### Checks Before the Implement Handoff
 
-A red pre-merge gate sends the branch back to implement and runs every selected validation again, so a failure the gate would find in the contract suite is found here first. Before writing a passed implement handoff, at the head that will be pushed:
+Before writing a passed implement handoff, at the head that will be pushed:
 
-1. Run the whole contract suite, `npm --prefix scripts test`, through the heavy-job pool wrapper (`node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label "implement #N" -- npm --prefix scripts test`). It runs in Jest's parallel workers and takes a few minutes. A narrow run of the changed test files is for the edit loop only: other suites assert this repository's source text, generated files and steering, and they fail on changes their names do not suggest.
+1. Run the selected validations with the write-code workflow's `--stage implement` command. It runs the Jest tests the selection call names for this change, the same tests the pre-merge gate runs, and the gate carries the passed results. Do not run the whole contract suite, `npm --prefix scripts test`, here: the pull request's `Jest and plugin surface` check runs every test on GitHub while delivery waits for checks anyway, so a whole-suite run in implement only repeats it. When the selection misses a test your change obviously affects, add that test file to a narrow run, not the whole suite.
 2. Run `claude plugin test .` when `hooks/`, `src/host-events.mjs`, `src/execute-host.mjs`, `src/stage-models.mjs` or `src/*.d.mts` changed. The gate runs it as `repository.plugin-tests` on the same paths.
 3. Run `node scripts/verify-plugin-surface.mjs --root . --label repository` and `node scripts/check-test-layers.mjs --root .`.
 

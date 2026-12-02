@@ -403,6 +403,8 @@ node <plugin-root>/scripts/sdlc-safe-recoveries.mjs probe --issue 42 --step impl
 
 `probe` accepts exactly those four options. It derives the attached Git branch, validates the exact singular Approved spec and current issue branch. It does not acquire the controller lock, create or consume recovery state, or write run, handoff, spec, product, or `.pi-glla` files. Missing or ambiguous issue, step, run, owner, or branch identity fails closed. A stale run branch is reported in `binding.discrepancies`.
 
+The worker may change any path the probe does not deny. Inside `specs/`, that is the current spec's `verification-report.md` and the `.md` and `.gherkin` documents directly inside another issue's `specs/<M>-<slug>/` directory, so a change that makes an earlier issue's spec false amends that spec in the same branch instead of stopping the run. The current issue's own Approved spec inputs stay read-only.
+
 Successful output uses `NMG_SDLC_PUBLICATION` with this shape:
 
 ```json
