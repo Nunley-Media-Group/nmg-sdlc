@@ -17,12 +17,12 @@ Feature: Show what the pre-merge gate will run before it runs
     And the gate's stage report has gatePreview with selected "repository.tests" and both reasons
 
   @SCN002
-  Scenario: A whole-suite run forced only by non-code files is flagged
+  Scenario: The gate preview never announces a whole-suite run
     Given issue 42 at the head of the merge queue with its version prepared
-    And the preview command answers nonCodeWholeSuite true with nonCodePaths ".gitignore (ignore file)" and "steering/notes.md (steering text)"
+    And the preview command answers with stale nonCodeWholeSuite and nonCodePaths fields
     When the controller dispatches the gate
-    Then its output has "#42: gate whole-suite forced by non-code files: .gitignore (ignore file), steering/notes.md (steering text)"
-    And the gate's stage report has gatePreview.nonCodeWholeSuite true
+    Then its output has no whole-suite line
+    And the gate's stage report has no gatePreview.nonCodeWholeSuite field
 
   @SCN003
   Scenario: A gate that runs nothing is warned about
@@ -39,17 +39,16 @@ Feature: Show what the pre-merge gate will run before it runs
     And a branch that changes <changes>
     When the preview is computed for issue 42
     Then selected is <selected>
-    And nonCodeWholeSuite is <nonCode>
     And empty is <empty>
     And each validation's reason equals the reason the explanation text prints for it
 
     Examples:
-      | registered                              | changes                                         | selected           | nonCode | empty |
-      | a selection validation "repository.tests" | a source file with one selected test            | "repository.tests" | false   | false |
-      | a selection validation "repository.tests" | only the fallback paths ".gitignore" and a steering text file | "repository.tests" | true    | false |
-      | a selection validation "repository.tests" | a fallback source file and ".gitignore"         | "repository.tests" | false   | false |
-      | a selection validation "repository.tests" | only a documentation file                       | nothing            | false   | true  |
-      | no validation                            | a source file                                   | nothing            | false   | true  |
+      | registered                              | changes                                         | selected           | empty |
+      | a selection validation "repository.tests" | a source file with one selected test            | "repository.tests" | false |
+      | a selection validation "repository.tests" | only the fallback paths ".gitignore" and a steering text file, with one selected test | "repository.tests" | false |
+      | a selection validation "repository.tests" | a fallback source file and ".gitignore", with one selected test | "repository.tests" | false |
+      | a selection validation "repository.tests" | only a documentation file                       | nothing            | true  |
+      | no validation                            | a source file                                   | nothing            | true  |
 
   @SCN005
   Scenario: A gate that carries every result is previewed as carried

@@ -6,6 +6,9 @@
 **Author**: Claude Code
 **Related Spec**: specs/551-add-parallel-delivery-with-worktree-isolation-a-merge-queue-change-scoped-validation-tiers-and-one-pass-verification/
 
+
+> **Amended in 4.37.0:** the selection call now chooses the tests for every change, fallback paths included, and has no `all` answer. Nothing runs the whole suite: a call that fails 3 times is rejected as `selection_failed`. Where the text below says that a fallback path, a failed call or an `all` answer runs every test, or that a whole-suite run is flagged, the scenarios in `feature.gherkin` and `references/steering-schema.md` state the current behavior.
+
 ## User Story
 
 **As a** developer delivering changes with `/sdlc-execute` in any project that uses nmg-sdlc, whatever its stack and whether or not it is a Claude Code plugin

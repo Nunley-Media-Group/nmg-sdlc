@@ -590,9 +590,9 @@ const gatePreviewStages = (f) => f.state.prompts.map(({ name, prompt }) => {
   return step !== 'verify' ? step : prompt.includes('Verify phase: gate.') ? 'gate' : 'review';
 });
 // The preview answer the runner prints for the fixture's checkout; `empty` follows the validations it lists.
-const previewOf = (root, { validations, nonCodeWholeSuite = false, nonCodePaths = [], carriedFrom = null }) => ({ ok: true, preview: {
+const previewOf = (root, { validations, carriedFrom = null, extra = {} }) => ({ ok: true, preview: {
   headSha: git(root, 'rev-parse', 'HEAD'), validations, selected: validations.filter((entry) => entry.runs).map((entry) => entry.id),
-  nonCodeWholeSuite, nonCodePaths, empty: !validations.some((entry) => entry.runs || entry.carried), carriedFrom } });
+  empty: !validations.some((entry) => entry.runs || entry.carried), carriedFrom, ...extra } });
 const recordReports = (reports) => (report) => { reports.push(report); return { action: 'accept' }; };
 const gateReports = (reports) => reports.filter((report) => report.stage === 'verify' && 'gatePreview' in report);
 
@@ -622,26 +622,27 @@ describe('@SCN001 the controller prints the pre-merge gate preview and reports i
     expect(gatePreviewStages(f)).toEqual(['review', 'gate', 'deliver']);
     const gates = gateReports(reports);
     expect(gates).toHaveLength(1);
-    expect(gates[0]).toMatchObject({ stage: 'verify', gatePreview: { selected: ['repository.tests'], nonCodeWholeSuite: false, empty: false } });
+    expect(gates[0]).toMatchObject({ stage: 'verify', gatePreview: { selected: ['repository.tests'], empty: false } });
     expect(gates[0].gatePreview.validations).toEqual(validations);
     expect(reports.filter((report) => report.stage === 'verify' && !('gatePreview' in report))).toHaveLength(1);
   });
 });
 
-describe('@SCN002 a whole-suite run forced only by non-code files is flagged (#680 AC2)', () => {
-  it('prints the forcing non-code paths with their kinds and reports nonCodeWholeSuite', () => {
+describe('@SCN002 the gate preview never announces a whole-suite run (#680 AC2)', () => {
+  it('prints only the selected tests for a change of non-code fallback files, even when an older runner flags a whole-suite run', () => {
     const f = fixture();
-    const nonCodePaths = [{ path: '.gitignore', kind: 'ignore file' }, { path: 'steering/notes.md', kind: 'steering text' }];
+    // An older verification runner still sent these fields; the controller prints nothing for them.
+    const stale = { nonCodeWholeSuite: true, nonCodePaths: [{ path: '.gitignore', kind: 'ignore file' }] };
     f.setPreview(({ root }) => result(previewOf(root, {
-      validations: [{ id: 'repository.tests', reason: 'runs every test', runs: true, carried: false }],
-      nonCodeWholeSuite: true, nonCodePaths,
+      validations: [{ id: 'repository.tests', reason: 'runs the 1 selected test(s)', runs: true, carried: false }], extra: stale,
     })));
     f.setWorker(phasedWorker());
     const reports = [];
     const response = f.execute('#42', { supervise: recordReports(reports) });
     expect(response).toMatchObject({ status: 0 });
-    expect(response.stdout).toContain('#42: gate whole-suite forced by non-code files: .gitignore (ignore file), steering/notes.md (steering text)\n');
-    expect(gateReports(reports)[0].gatePreview).toMatchObject({ nonCodeWholeSuite: true, nonCodePaths });
+    expect(response.stdout).toContain('#42: gate will run: repository.tests — repository.tests: runs the 1 selected test(s)\n');
+    expect(response.stdout).not.toContain('whole-suite');
+    expect(response.stdout).not.toContain('every test');
   });
 });
 

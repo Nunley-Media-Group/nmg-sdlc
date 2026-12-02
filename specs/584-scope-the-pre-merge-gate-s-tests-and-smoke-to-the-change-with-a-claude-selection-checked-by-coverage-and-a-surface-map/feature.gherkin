@@ -76,12 +76,13 @@ Feature: Scope the pre-merge gate's tests and smoke to the change
     And an empty selection for a change with a code path is rejected as selection_empty_code_change
 
   @SCN010
-  Scenario: Full-run fallbacks are kept
+  Scenario: Fallback paths are selected by the call and nothing runs the whole suite
     Given a manifest that declares selection
     When a changed path matches fallbackPaths
-    Then Claude is not asked and the opted-in validations run in full with fallback_path
-    And a failed, timed-out, malformed or all answer runs in full with selection_failed or selection_all
-    And providers receive every declared surface
+    Then Claude is asked, with the path listed under "Fallback paths:", and the opted-in validations run only the tests it selects
+    And a failed, timed-out, malformed or unsafe answer is retried up to 3 times
+    And when every attempt fails no selected validation runs and the gate rejects the selection as selection_failed
+    And the answer schema offers no "all" mode
 
   @SCN011
   Scenario: This repository's smoke runs only the selected surfaces

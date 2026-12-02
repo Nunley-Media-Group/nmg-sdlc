@@ -6,6 +6,9 @@
 **Author**: Claude Code
 **Related Spec**: specs/658-explain-what-a-verification-gate-will-run-and-warn-when-no-validation-is-registered/
 
+
+> **Amended in 4.37.0:** the selection call now chooses the tests for every change, fallback paths included, and has no `all` answer. Nothing runs the whole suite: a call that fails 3 times is rejected as `selection_failed`. Where the text below says that a fallback path, a failed call or an `all` answer runs every test, or that a whole-suite run is flagged, the scenarios in `feature.gherkin` and `references/steering-schema.md` state the current behavior.
+
 ## User Story
 
 **As a** developer supervising `/sdlc-execute`

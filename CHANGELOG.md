@@ -12,6 +12,19 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.37.0] - 2026-12-02
+
+### Changed
+
+- The pre-merge gate's selection call now chooses the tests for every change and every test type (unit, BDD, integration, end-to-end, Robot Framework or any runner the project's steering describes), and asks for the absolute minimum set that proves the change works. Its answer has no `all` mode, and nothing runs the whole suite in its place.
+- A changed `fallbackPaths` file no longer runs every test: the call's input lists it under `Fallback paths:` and the call selects the tests that exercise what it configures. Fallback paths count as accounted for by the call's choice.
+- The call's input now lists the test runners the steering declares (each opted-in `builtin.command` validation and each surface-bound validation) and every file under a `paths` glob declared in `steering/test-layers.json`, labelled with its test type, beside the files named like tests.
+- A failed, timed-out, malformed or unsafe answer is retried up to 3 times with the reason it was rejected. When every attempt fails, the selection is `failed`, no selected validation runs, and the gate rejects it as `selection_failed`, which `/sdlc-execute` presents as a selection escalation. A stored selection with `mode: "all"` from an older release is never reused.
+
+### Removed
+
+- The `selection_all` and whole-suite `fallback_path` runs, the gate preview's `nonCodeWholeSuite` and `nonCodePaths` fields and its `gate whole-suite forced by non-code files` line, and the `fallback-replay-audit.mjs` script, which audited whole-suite fallback runs.
+
 ## [4.36.0] - 2026-12-02
 
 ### Added
