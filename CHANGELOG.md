@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A stage worker's registered validation command runs without a permission block: a Bash call that runs a `builtin.command` validation registered in the issue worktree's own `steering/manifest.json`, as `cd <dir> && <program> <args>`, as the bare command at the worktree root, or inside the heavy-job pool wrapper, is allowed, so delivery no longer stops on a validation the project already declared (#679)
+
 ## [4.34.0] - 2026-12-01
 
 ### Added

@@ -38,3 +38,19 @@ export function mergeChecksVerdict(
   invocation: MergeInvocation,
   result: { exitCode: number; stdout: string; stderr: string },
 ): { allow: true; deny?: undefined } | { deny: string; allow?: undefined };
+export function simpleCommandArgv(text: unknown): string[] | null;
+export function splitCdPrefix(text: unknown): { dir: string | null; rest: string } | null;
+export type RegisteredValidation = {
+  id: string;
+  program: string;
+  args: string[];
+  cwd: string;
+  selection: boolean;
+};
+export function registeredCommandValidations(manifest: unknown): RegisteredValidation[] | null;
+export function registeredValidationMatch(input: {
+  command: unknown;
+  pluginRoot: unknown;
+  worktree: unknown;
+  validations: readonly RegisteredValidation[];
+}): string | null;
