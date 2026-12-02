@@ -21,8 +21,9 @@ function parse(argv) {
   if (options.tier !== undefined && !["pre-merge", "full"].includes(options.tier)) throw new Error("invalid_arguments");
   // The base ref reaches git as an argument: one that is option-shaped or not a plain ref name is refused.
   if (options.base !== undefined && (options.base.startsWith("-") || !/^[A-Za-z0-9._/@^~-]+$/.test(options.base))) throw new Error("invalid_arguments");
-  // `--mode select` resolves and stores the change selection without running any validation.
-  if (options.mode !== undefined && (options.mode !== "select" || options.tier === "full")) throw new Error("invalid_arguments");
+  // `--mode select` resolves and stores the change selection without running any validation. `--mode preview` returns
+  // what the gate would run or carry, runs nothing and writes no gate artifact; both refuse the full tier.
+  if (options.mode !== undefined && (!["select", "preview"].includes(options.mode) || options.tier === "full")) throw new Error("invalid_arguments");
   // `--fresh true` runs every applicable validation again, reusing no result that passed for this exact tree.
   if (options.fresh !== undefined && !["true", "false"].includes(options.fresh)) throw new Error("invalid_arguments");
   // `--stage implement` is the implement worker's run: a `preparedBy: "verify"` validation is left for verify, not run.
@@ -63,13 +64,18 @@ export async function main(argv = process.argv.slice(2), { signal, runSelection,
       runSelection,
       models,
       selectOnly: options.mode === "select",
+      previewOnly: options.mode === "preview",
       reuse: options.fresh !== "true",
       stage: options.stage,
       // The explanation goes to stderr, so stdout stays the JSON object a consumer parses.
       onExplain: (text) => process.stderr.write(`${text}\n`),
     });
     if (options.mode === "select") {
-      process.stdout.write(`${JSON.stringify({ ok: true, selection: artifact.selection }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({ ok: true, selection: artifact.selection, explanation: artifact.explanation }, null, 2)}\n`);
+      return;
+    }
+    if (options.mode === "preview") {
+      process.stdout.write(`${JSON.stringify({ ok: true, preview: artifact.preview, explanation: artifact.explanation }, null, 2)}\n`);
       return;
     }
     const warnings = artifact.warnings ?? [];

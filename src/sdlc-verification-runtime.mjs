@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { canonicalJson, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
 import { acquireHeavySlot } from "./heavy-pool.mjs";
 import { globRegex, matches } from "./sdlc-glob.mjs";
-import { explainSelection } from "./sdlc-selection-explanation.mjs";
+import { explainSelection, selectionPreview } from "./sdlc-selection-explanation.mjs";
 import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, unaccountedPaths, fallbackPathsOf, versionOnlyBetween, versionOnlyChanges } from "./sdlc-test-selection.mjs";
 import { StageModelsError } from "./stage-models.mjs";
 import { loadStageModels } from "./stage-models-file.mjs";
@@ -112,8 +112,9 @@ function dirtyIdentity(projectRoot) {
     .map((path) => hashUntrackedPath(projectRoot, path)).join("\0");
   return { treeState: "dirty", dirtyDiffHash: hash(`${staged}\0${unstaged}\0${untracked}`) };
 }
+function headShaOf(projectRoot) { return git(projectRoot, ["rev-parse", "HEAD"]).stdout.trim(); }
 function identity(projectRoot, specDir, runtime, validation) {
-  const headSha = git(projectRoot, ["rev-parse", "HEAD"]).stdout.trim();
+  const headSha = headShaOf(projectRoot);
   return Object.freeze({ headSha, ...dirtyIdentity(projectRoot), specHash: specDir ? specHash(specDir) : null, steeringHash: runtime.steeringHash, validationConfigHash: hash(canonicalJson(validation)) });
 }
 function resultEnvelope(status, summary, requestIdentity, evidence = []) { return { schemaVersion: 1, status, summary, identity: requestIdentity, evidence }; }
@@ -578,7 +579,7 @@ function selectionModels(projectRoot) {
 }
 export async function runSteeringValidations({ projectRoot, issue, specDir, baseRef = "main", verificationRunId = null, signal, spawnCommand,
   tier: requestedTier = "pre-merge", acquireSlot = acquireHeavySlot, runCoverage = runCoverageCommand, runSelection, models, selectOnly = false,
-  limits = {}, reuse = true, onExplain = () => {}, stage = null } = {}) {
+  limits = {}, reuse = true, onExplain = () => {}, stage = null, previewOnly = false } = {}) {
   const root = resolve(projectRoot);
   // The implement worker's run leaves each `preparedBy: "verify"` validation for verify, which prepares it; no other stage is named.
   const implementStage = stage === "implement";
@@ -588,6 +589,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
   // A full run belongs to a commit, not an issue: it has no spec, no base to diff against, and ignores changed-path conditions.
   const whole = tier === "full" && (issue === undefined || issue === null);
   const key = whole ? "full" : issue;
+  // A preview answers the pre-merge gate of one issue: it runs no validation and writes no gate artifact.
+  const previewing = previewOnly === true;
+  if (previewing && (tier !== "change" || whole)) fail("invalid_arguments", "a gate preview covers the pre-merge gate of one issue");
   let runtime;
   try {
     runtime = await loadSteeringRuntime(root);
@@ -604,8 +608,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     const selectionPaths = versionOnly.length ? paths.filter((path) => !versionOnly.includes(path)) : paths;
     const applies = (validation) => runsInTier(runtime.tiered, validation, tier)
       && ((whole && validation.when.kind === "changed_paths") || evaluateCondition(validation.when, { projectRoot: root, paths }));
-    // Prints the selection explanation through `onExplain`. A throw there never changes the gate's result.
-    const explain = (build) => { try { onExplain(build()); } catch { /* printing is advisory */ } };
+    // Prints the selection explanation through `onExplain` and returns it. A throw there never changes the gate's result.
+    const explain = (build) => { let text = null; try { text = build(); onExplain(text); } catch { /* printing is advisory */ } return text; };
     const resultById = new Map();
     const base = (validation) => ({ id: validation.id, provider: validation.provider, required: validation.required,
       tier: validation.tier ?? null, selection: null });
@@ -657,7 +661,11 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           carried: { fromHeadSha: carry.fromHeadSha, generatedAt: carry.artifact.generatedAt ?? null, changedSince: carry.changedSince },
           ...(carry.artifact.selection ? { selection: { ...carry.artifact.selection, ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
           results: entries };
-        explain(() => explainSelection({ issue, runtime, paths, selectionPaths, versionOnly, applies, carriedFrom: carry.fromHeadSha }));
+        const carriedText = explain(() => explainSelection({ issue, runtime, paths, selectionPaths, versionOnly, applies, carriedFrom: carry.fromHeadSha }));
+        if (previewing) {
+          return { preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, selectionPaths, applies, carriedFrom: carry.fromHeadSha }),
+            explanation: carriedText };
+        }
         writeVerificationArtifact(root, key, artifact);
         return artifact;
       }
@@ -683,9 +691,12 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       }
     }
     const selectedSurfaces = !selection ? null : docsOnly ? [] : selection.surfaces;
-    explain(() => explainSelection({ issue: whole ? null : issue, runtime, paths, selectionPaths, versionOnly, applies, selection,
+    const explanation = explain(() => explainSelection({ issue: whole ? null : issue, runtime, paths, selectionPaths, versionOnly, applies, selection,
       selectedSurfaces, docsOnly, rejection }));
-    if (selectOnly) return { selection };
+    if (selectOnly) return { selection, explanation };
+    if (previewing) {
+      return { selection, explanation, preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, selectionPaths, applies, selection, selectedSurfaces }) };
+    }
     const boundSurfaces = (validation) => runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).map((surface) => surface.id);
     const optedIn = (validation) => Boolean(selection) && validation.selection === true;
     const surfaceBound = (validation) => Boolean(selection) && boundSurfaces(validation).length > 0;
@@ -881,7 +892,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     writeVerificationArtifact(root, key, artifact);
     return artifact;
   } catch (error) {
-    if (selectOnly) throw error;
+    if (selectOnly || previewing) throw error;
     const artifact = {
       schemaVersion: 1,
       issue: whole ? null : Number(issue),

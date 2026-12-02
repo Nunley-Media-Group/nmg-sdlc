@@ -583,3 +583,97 @@ describe('@SCN002 transient GitHub reads while collecting issue evidence (#575)'
     expect(response.stderr).toContain('issue #42 evidence unavailable');
   });
 });
+
+// The gate preview of #680: the controller asks the verification runner's `--mode preview` once per gate head.
+const gatePreviewStages = (f) => f.state.prompts.map(({ name, prompt }) => {
+  const step = name.split('-')[1];
+  return step !== 'verify' ? step : prompt.includes('Verify phase: gate.') ? 'gate' : 'review';
+});
+// The preview answer the runner prints for the fixture's checkout; `empty` follows the validations it lists.
+const previewOf = (root, { validations, nonCodeWholeSuite = false, nonCodePaths = [] }) => ({ ok: true, preview: {
+  headSha: git(root, 'rev-parse', 'HEAD'), validations, selected: validations.filter((entry) => entry.runs).map((entry) => entry.id),
+  nonCodeWholeSuite, nonCodePaths, empty: !validations.some((entry) => entry.runs || entry.carried), carriedFrom: null } });
+const recordReports = (reports) => (report) => { reports.push(report); return { action: 'accept' }; };
+const gateReports = (reports) => reports.filter((report) => report.stage === 'verify' && 'gatePreview' in report);
+
+describe('@SCN001 the controller prints the pre-merge gate preview and reports it (#680 AC1)', () => {
+  it('prints the preview once, before the gate worker starts, and carries it on the gate stage report', () => {
+    const f = fixture();
+    const promptsAtPreview = [];
+    const validations = [
+      { id: 'repository.tests', reason: 'runs the 2 selected test(s)', runs: true, carried: false },
+      { id: 'repository.smoke', reason: 'passes without running: no bound surface selected', runs: false, carried: false },
+    ];
+    f.setPreview(({ root }) => {
+      promptsAtPreview.push(gatePreviewStages(f).length);
+      return result(previewOf(root, { validations }));
+    });
+    f.setWorker(phasedWorker());
+    const reports = [];
+    const response = f.execute('#42', { supervise: recordReports(reports) });
+    expect(response).toMatchObject({ status: 0 });
+    expect(response.stdout).toContain('#42: gate will run: repository.tests — repository.tests: runs the 2 selected test(s); '
+      + 'repository.smoke: passes without running: no bound surface selected\n');
+    expect(response.stdout.indexOf('#42: gate will run')).toBeLessThan(response.stdout.indexOf('#42: verify passed'));
+    // The review ran first; the preview ran once, before the gate worker started.
+    expect(promptsAtPreview).toEqual([1]);
+    expect(f.state.previews).toHaveLength(1);
+    expect(f.state.previews[0].args).toEqual(expect.arrayContaining(['--mode', 'preview', '--controller-run-id']));
+    expect(gatePreviewStages(f)).toEqual(['review', 'gate', 'deliver']);
+    const gates = gateReports(reports);
+    expect(gates).toHaveLength(1);
+    expect(gates[0]).toMatchObject({ stage: 'verify', gatePreview: { selected: ['repository.tests'], nonCodeWholeSuite: false, empty: false } });
+    expect(gates[0].gatePreview.validations).toEqual(validations);
+    expect(reports.filter((report) => report.stage === 'verify' && !('gatePreview' in report))).toHaveLength(1);
+  });
+});
+
+describe('@SCN002 a whole-suite run forced only by non-code files is flagged (#680 AC2)', () => {
+  it('prints the forcing non-code paths with their kinds and reports nonCodeWholeSuite', () => {
+    const f = fixture();
+    const nonCodePaths = [{ path: '.gitignore', kind: 'ignore file' }, { path: 'steering/notes.md', kind: 'steering text' }];
+    f.setPreview(({ root }) => result(previewOf(root, {
+      validations: [{ id: 'repository.tests', reason: 'runs every test', runs: true, carried: false }],
+      nonCodeWholeSuite: true, nonCodePaths,
+    })));
+    f.setWorker(phasedWorker());
+    const reports = [];
+    const response = f.execute('#42', { supervise: recordReports(reports) });
+    expect(response).toMatchObject({ status: 0 });
+    expect(response.stdout).toContain('#42: gate whole-suite forced by non-code files: .gitignore (ignore file), steering/notes.md (steering text)\n');
+    expect(gateReports(reports)[0].gatePreview).toMatchObject({ nonCodeWholeSuite: true, nonCodePaths });
+  });
+});
+
+describe('@SCN003 a gate that runs nothing is warned about (#680 AC3)', () => {
+  it('prints the nothing line with the applicable reasons, then the warning, and reports empty', () => {
+    const f = fixture();
+    f.setPreview(({ root }) => result(previewOf(root, {
+      validations: [{ id: 'repository.tests', reason: 'runs no test (none selected)', runs: false, carried: false }],
+    })));
+    f.setWorker(phasedWorker());
+    const reports = [];
+    const response = f.execute('#42', { supervise: recordReports(reports) });
+    expect(response).toMatchObject({ status: 0 });
+    expect(response.stdout).toContain('#42: gate will run: nothing — repository.tests: runs no test (none selected)\n'
+      + '#42: warning: gate runs no validations\n');
+    expect(gateReports(reports)[0].gatePreview).toMatchObject({ selected: [], empty: true });
+  });
+});
+
+describe('@SCN007 an unavailable gate preview never blocks the gate (#680 AC7)', () => {
+  it.each([
+    ['exits 1 with reasonCode "steering_manifest_invalid"', () => result({ ok: false, reasonCode: 'steering_manifest_invalid' }, 1), 'steering_manifest_invalid'],
+    ['prints text that is not JSON', () => result('not json'), 'gate_preview_failed'],
+  ])('@SCN007 when the preview %s, the gate is still dispatched and its report has no gatePreview', (_name, answer, reason) => {
+    const f = fixture();
+    f.setPreview(answer);
+    f.setWorker(phasedWorker());
+    const reports = [];
+    const response = f.execute('#42', { supervise: recordReports(reports) });
+    expect(response).toMatchObject({ status: 0 });
+    expect(response.stdout).toContain(`#42: gate preview unavailable: ${reason}\n`);
+    expect(gatePreviewStages(f)).toEqual(['review', 'gate', 'deliver']);
+    expect(reports.some((report) => 'gatePreview' in report)).toBe(false);
+  });
+});

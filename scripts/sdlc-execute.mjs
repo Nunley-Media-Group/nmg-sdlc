@@ -838,6 +838,33 @@ function prepareVersion(cwd, run, issue, invocationId) {
     : `version_preparation_failed: ${reason}`);
 }
 
+// The pre-merge gate's preview at `cwd`: what the registered gate will run or carry at this head, from the verification
+// runner's `--mode preview`, which runs no validation and writes no gate artifact. A failed preview never blocks the
+// gate, so a failure is returned as a reason code rather than thrown.
+function runGatePreview({ cwd, issue, spec, base, runId, run = defaultRun }) {
+  const args = [join(packageRoot, 'scripts', 'sdlc-verify-steering.mjs'), '--project', cwd, '--issue', String(issue),
+    '--spec', String(spec), ...(base ? ['--base', base] : []), '--mode', 'preview', '--controller-run-id', runId];
+  let result;
+  try { result = run(process.execPath, args, { cwd }); } catch { return { reasonCode: 'gate_preview_failed' }; }
+  let answer = null;
+  try { answer = JSON.parse(String(result?.stdout ?? '')); } catch { answer = null; }
+  if (result?.status === 0 && answer?.ok === true && Array.isArray(answer.preview?.validations)) return { preview: answer.preview };
+  return { reasonCode: typeof answer?.reasonCode === 'string' && answer.reasonCode ? answer.reasonCode : 'gate_preview_failed' };
+}
+
+/** The lines printed before a gate runs: what it will run and the reason for each applicable validation, a whole-suite
+ * run forced only by non-code files, and a gate that runs no validation. */
+export function gatePreviewLines(issue, preview) {
+  const reasons = preview.validations.map(({ id, reason }) => `${id}: ${reason}`).join('; ');
+  const selected = preview.selected ?? [];
+  const lines = [`#${issue}: gate will run: ${selected.length ? selected.join(', ') : 'nothing'}${reasons ? ` — ${reasons}` : ''}`];
+  if (preview.nonCodeWholeSuite) {
+    lines.push(`#${issue}: gate whole-suite forced by non-code files: ${preview.nonCodePaths.map(({ path, kind }) => `${path} (${kind})`).join(', ')}`);
+  }
+  if (preview.empty) lines.push(`#${issue}: warning: gate runs no validations`);
+  return lines;
+}
+
 // The gate's failing results: their ids, the test failure lines extracted from their command output (first ten
 // named), and the full-output log files that hold them.
 // Required results, and opted-in commands whose selected tests ran, that did not pass. A result an implement run left
@@ -992,7 +1019,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
   };
   /** Waits for one dispatched stage subagent under supervision: check-in reports while it runs, then a stage
    * report at its settlement. Returns `{ handoff, state }` to accept, plus `decision` to re-dispatch or halt. */
-  const superviseWorker = ({ issue, step, host, agentId, name, prior, before, history, workdir, overlaps = [] }) => {
+  const superviseWorker = ({ issue, step, host, agentId, name, prior, before, history, workdir, overlaps = [], gatePreview = null }) => {
     const cwd = workdir;
     const handoffPath = `${HANDOFF_DIR}/${issue}-${step}.json`;
     const waitingPath = join(cwd, `${handoffPath}.waiting`);
@@ -1107,7 +1134,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         } catch { /* reported as unavailable */ }
         const escalated = step === 'verify' && handoff?.status === 'failed' && handoff.reasonCode === SELECTION_ESCALATION;
         const decision = decide({ kind: 'stage', ...base(), handoff, handoffFresh: Boolean(observed.handoff),
-          workerState: observed.state, headBefore: before, headAfter, gate,
+          workerState: observed.state, headBefore: before, headAfter, gate, ...(gatePreview ? { gatePreview } : {}),
           ...(step === 'verify' ? { verification: verificationSummary(cwd, issue, evidence) } : {}),
           ...(escalated ? { escalation: handoff.escalation ?? null } : {}),
           promptRefusal, decisions: escalated ? SELECTION_ESCALATION_DECISIONS
@@ -1235,6 +1262,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         }
       };
       const implementedHeads = new Set();
+      // Each gate head's preview, run once per invocation: its lines print once, and its object rides that head's gate reports.
+      const gatePreviews = new Map();
       let minorReported = false;
       // Where the issue's time went: one entry per dispatched stage, closed when the next one starts or the issue ends.
       const stageTimes = [];
@@ -1427,6 +1456,19 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         inFlight(phase ? `${step}:${phase}` : step, branchIssue ? current.branch : '');
         closeStage();
         openStage = { label: phase ? `${step}:${phase}` : step, at: now() };
+        // The pre-merge gate at the queue head says what it will run or carry before its worker starts. A failed preview
+        // is reported and never blocks the gate.
+        let gateStageReport = null;
+        if (step === 'verify' && phase === 'gate') {
+          if (!gatePreviews.has(current.head)) {
+            const previewed = runGatePreview({ cwd: at, issue, spec: evidence.spec.path, base: evidence.project?.defaultBranch,
+              runId: invocationId, run });
+            gatePreviews.set(current.head, previewed);
+            if (previewed.preview) output.push(...gatePreviewLines(issue, previewed.preview));
+            else output.push(`#${issue}: gate preview unavailable: ${previewed.reasonCode}`);
+          }
+          gateStageReport = gatePreviews.get(current.head).preview ?? null;
+        }
         const path = join(at, HANDOFF_DIR, `${issue}-${step}.json`);
         const prior = handoffSnapshot(at, path);
         rmSync(`${path}.waiting`, { force: true });
@@ -1471,7 +1513,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         forced = null;
         guidance = null;
         const { handoff, state, decision } = supervise
-          ? superviseWorker({ issue, step, host, agentId, name, prior, before: current.head, history, workdir: at, overlaps: overlaps ?? [] })
+          ? superviseWorker({ issue, step, host, agentId, name, prior, before: current.head, history, workdir: at, overlaps: overlaps ?? [],
+            gatePreview: gateStageReport })
           : awaitWorkerHandoff({ host, agentId, cwd: at, issue, step, prior, run });
         host.finish();
         // A verify stage that completed without a redispatch or halt is answered, so its intent no longer applies.
