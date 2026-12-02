@@ -59,8 +59,9 @@ describe('rendered /sdlc-execute safe remediation contract (SCN001–SCN005)', (
   it('SCN003: limits halt to the four cases the person must handle', () => {
     expect(haltRow).toBeDefined();
     expect(haltRow).toContain('a login or credential the person must enter interactively');
-    expect(haltRow).toContain('a product or spec decision');
-    expect(haltRow).toContain('an action that is destructive, irreversible, or touches shared or production systems');
+    expect(haltRow).toContain('a product decision that the spec, the issue and the repository cannot settle');
+    expect(haltRow).toContain('an action that spends money, is destructive, irreversible, or touches shared or production systems');
+    expect(haltRow).toContain('A spec that turns out wrong, and work that takes longer than expected, are not reasons to halt');
     expect(haltRow).toContain('a blocker still present after a remediation based on a different hypothesis');
     expect(workflow).not.toContain('No worker can fix it');
   });
@@ -103,22 +104,40 @@ describe('rendered /sdlc-execute long-running and spec-defect contract (#648)', 
   const specWrong = section('A finding that the spec is wrong');
   const row = (decision) => lines.find((line) => line.startsWith(`| \`${decision}`));
 
-  it('@SCN003: decides a long_running report by naming the operation, and halts when the spec does not require it', () => {
+  it('@SCN003: decides a long_running report by naming the operation, continues needed work, and halts only for shared systems or money', () => {
     expect(longRunning).toContain('`long_running`');
     expect(longRunning).toContain('`longRunning: { elapsedSeconds, thresholdSeconds }`');
     expect(longRunning).toContain('name the one operation that is taking the time');
-    expect(longRunning).toContain("`continue` when the spec's tasks require that operation and it is progressing");
-    expect(longRunning).toContain('when the approved spec does not require the operation, when it will take hours more, or when it builds for or publishes to a shared or production system');
+    expect(longRunning).toContain("`continue` when the operation is needed to make the change work properly and it is progressing, whether or not the spec's tasks name it");
+    expect(longRunning).toContain('when the change does not need it, or when it is not progressing');
+    expect(longRunning).toContain('only when the operation builds for or publishes to a shared or production system, or spends money');
     expect(longRunning).toContain('doubles the wait before the next one, up to 30 minutes');
     expect(longRunning).toContain('`activity_unchanged`, `waiting_marker_stale` and `long_running` reports are never delayed');
   });
 
-  it('@SCN004: halts on a finding that the approved spec is wrong instead of sending its remedy to repair', () => {
+  it('@SCN004: sends a finding that the approved spec is wrong to the repair with the finding, and halts only for shared systems, money, data loss or credentials', () => {
     expect(specWrong).toContain('a statement in the approved spec is false');
     expect(specWrong).toContain('a remedy the spec does not declare');
-    expect(specWrong).toContain('That is a spec decision, not a repair');
-    expect(specWrong).toContain('`halt --text` with the finding');
-    expect(specWrong).toContain("Use `accept` when every finding is a repair inside the spec's declared scope");
+    expect(specWrong).toContain('so do not stop to ask');
+    expect(specWrong).toContain('`accept` the failed review, so the branch goes to the implement repair');
+    expect(specWrong).toContain("`prompt` it with the finding, the statement that is false, and the fix the review asked for");
+    expect(specWrong).toContain('`halt --text` with the finding and what each option would cost only when the remedy builds for or publishes to a shared or production system, spends money, deletes data that cannot be regenerated, or needs a credential the person must enter');
+  });
+
+  it('triages a red gate: environment failures and one flaky failure rerun at the same head, real defects go to repair', () => {
+    const redGate = section('A red gate');
+    expect(redGate).toContain('Clear the cause under **Safe actions**, then `redispatch --text');
+    expect(redGate).toContain('That reruns verify at the same head, with the same full registered gate');
+    expect(redGate).toContain('`redispatch` once to rerun the gate at the same head. When it fails again, `accept`');
+    expect(redGate).toContain('**The code or the tests, in this change or in code it did not touch:** `accept`');
+    expect(redGate).toContain('When you cannot tell which, `accept`');
+  });
+
+  it('answers a message from the person during a run without stopping it', () => {
+    const writes = section('When the person writes during a run');
+    expect(writes).toContain('is not a stop');
+    expect(writes).toContain('run it again as printed');
+    expect(writes).toContain('`halt` only when the person asks you to stop the run');
   });
 
   it('@SCN005: says redispatch reruns verify on a failed verify report and accept routes to the repair', () => {
@@ -127,11 +146,13 @@ describe('rendered /sdlc-execute long-running and spec-defect contract (#648)', 
     expect(row('continue')).toContain('see **Long-running stages**');
   });
 
-  it('@SCN006: tells a stage worker not to start an undeclared command over 30 minutes', async () => {
+  it('@SCN006: tells a stage worker to start a long command only when the change needs it', async () => {
     const { workerPrompt } = await import('../sdlc-execute.mjs');
     for (const step of ['implement', 'verify']) {
       expect(workerPrompt({ step, issue: 42 })).toContain(
-        "Do not start a single command you expect to run longer than 30 minutes unless the spec's tasks name it.");
+        'Before you start a single command you expect to run longer than 30 minutes, make sure the change needs it to work properly');
+      expect(workerPrompt({ step, issue: 42 })).toContain(
+        'Never start one that builds for or publishes to a shared or production system, or spends money, unless the spec\'s tasks name it');
     }
   });
 });

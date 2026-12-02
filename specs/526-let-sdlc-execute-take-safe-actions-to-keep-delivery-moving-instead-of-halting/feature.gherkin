@@ -26,7 +26,7 @@ Feature: Safe remediation in the /sdlc-execute supervisor
   Scenario: Halt is limited to cases the person must handle
     Given the rendered execute workflow
     When a reader looks up when to halt
-    Then halt is limited to an interactive login or credential, a product or spec decision, a destructive, irreversible, shared, or production action, and a blocker that survives a remediation based on a different hypothesis
+    Then halt is limited to an interactive login or credential, a product decision the spec, the issue and the repository cannot settle, an action that spends money or is destructive, irreversible, shared, or production, and a blocker that survives a remediation based on a different hypothesis
 
   @SCN004
   Scenario: Hard boundaries survive remediation

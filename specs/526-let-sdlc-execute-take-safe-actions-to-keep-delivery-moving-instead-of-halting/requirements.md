@@ -6,6 +6,8 @@
 **Author**: Rich Nunley
 **Related Spec**: specs/491-make-the-sdlc-execute-session-an-opus-supervisor-that-inspects-and-steers-every-worker-stage/
 
+> **Amended in 4.39.0:** a spec that turns out wrong is no longer a reason to halt; the supervisor sends the fix to the repair worker. Halt is limited to an interactive login or credential, a product decision that the spec, the issue and the repository cannot settle, an action that spends money or is destructive, irreversible, shared or production, and a blocker that survives a remediation based on a different hypothesis. A red gate is triaged first, and a message from the person during a run is answered without stopping it.
+
 ## User Story
 
 **As a** developer running `/sdlc-execute`

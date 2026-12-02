@@ -12,6 +12,16 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.39.0] - 2026-12-02
+
+### Changed
+
+- `/sdlc-execute` no longer halts when a review finds the spec is wrong. The supervisor accepts the failed review, prompts the repair worker with the finding, the false statement and the fix, and tells the person in one line. It halts only for a shared or production system, money, deleting data that cannot be regenerated, or a credential.
+- A stage running longer than an hour is answered `continue` while the work is needed to make the change work properly and is progressing, whether or not the spec's tasks name it, and the person is told in one line. Only a build for or a publish to a shared or production system, or spending money, halts.
+- Implement and verify workers may start a command expected to run longer than 30 minutes when the change needs it and no faster command proves the same thing, with a waiting file that gives its expected minutes. A command that builds for or publishes to a shared or production system, or spends money, is still reported as needing a decision unless the spec's tasks name it.
+- A red gate is triaged before it goes back to implement. An environment or harness failure (a stopped service or device, a cold dependency, missing setup files, a full disk) is cleared under the safe actions and the gate is rerun at the same head with the same full gate. An unchanged test that passed before and fails on timing is rerun once. A real defect, in the change or in untouched code, and any failure the supervisor is unsure about, still goes to implement. Each rerun is named to the person.
+- A message the person sends during a run is no longer a stop. The supervisor answers it from the latest report and the live state, then resumes the interrupted wait. It halts only when the person asks it to stop.
+
 ## [4.38.0] - 2026-12-02
 
 ### Changed
