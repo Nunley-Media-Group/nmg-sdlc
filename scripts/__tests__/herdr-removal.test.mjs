@@ -56,7 +56,7 @@ const DOCUMENTS = [
   ...filesIn('steering/snippets', /\.md$/),
 ];
 
-describe('Herdr removal (T013, FR5, FR10)', () => {
+describe('@SCN018 Herdr removal (T013, FR5, FR10)', () => {
   it('scans a real runtime set, so the no-Herdr checks cannot pass vacuously', () => {
     expect(RUNTIME_FILES.length).toBeGreaterThan(20);
     expect(RUNTIME_FILES).toEqual(expect.arrayContaining([
@@ -85,7 +85,7 @@ describe('Herdr removal (T013, FR5, FR10)', () => {
 // AC9 (#538): autopilot is removed. No runtime file, workflow, interactive-gates reference or public
 // document may read or document NMG_SDLC_AUTOPILOT. History (specs/, CHANGELOG.md, ADRs and the
 // references/rewrite-* records of its removal) is not scanned.
-describe('NMG_SDLC_AUTOPILOT removal (#538)', () => {
+describe('@SCN018 NMG_SDLC_AUTOPILOT removal (#538)', () => {
   const workflowFiles = fs.readdirSync(path.join(repoRoot, 'workflows'), { recursive: true })
     .map((name) => path.posix.join('workflows', String(name).split(path.sep).join('/')))
     .filter((file) => file.endsWith('.md') || file.endsWith('.mjs'))

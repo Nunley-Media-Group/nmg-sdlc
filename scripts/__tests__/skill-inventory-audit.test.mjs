@@ -24,7 +24,7 @@ const BAD_FIXTURE = path.join(REPO_ROOT, 'scripts', '__fixtures__', 'audit-canar
 // Extraction rules
 // ---------------------------------------------------------------------------
 
-describe('extractClauses', () => {
+describe('@SCN037 extractClauses', () => {
   test('captures lines under tracked H2 sections', () => {
     const source = [
       '# Skill',
@@ -142,7 +142,7 @@ describe('extractClauses', () => {
   });
 });
 
-describe('extractAgentClauses', () => {
+describe('@SCN037 extractAgentClauses', () => {
   test('captures body lines and skips frontmatter and headings', () => {
     const source = [
       '---',
@@ -167,7 +167,7 @@ describe('extractAgentClauses', () => {
 // Normalization
 // ---------------------------------------------------------------------------
 
-describe('normalize', () => {
+describe('@SCN037 normalize', () => {
   test('is idempotent', () => {
     const once = normalize('**Step 1**: Read the `issue`');
     const twice = normalize(once);
@@ -201,7 +201,7 @@ describe('normalize', () => {
 // Hashing
 // ---------------------------------------------------------------------------
 
-describe('hashId', () => {
+describe('@SCN037 hashId', () => {
   test('is stable across runs for the same input', () => {
     expect(hashId('step 1: read the issue')).toBe(hashId('step 1: read the issue'));
   });
@@ -220,7 +220,7 @@ describe('hashId', () => {
 // Scan against the canary fixture
 // ---------------------------------------------------------------------------
 
-describe('scan', () => {
+describe('@SCN037 scan', () => {
   test('finds both WORKFLOW.md and per-workflow references files', () => {
     const files = findTrackedFiles(GOOD_FIXTURE);
     expect(files).toEqual([
@@ -289,7 +289,7 @@ describe('scan', () => {
 // Loader-facing metadata validation
 // ---------------------------------------------------------------------------
 
-describe('validateSkillMetadata', () => {
+describe('@SCN037 validateSkillMetadata', () => {
   test('current workflow descriptions fit the loader limit', () => {
     expect(validateSkillMetadata(REPO_ROOT)).toEqual([]);
   });
@@ -327,7 +327,7 @@ describe('validateSkillMetadata', () => {
 // Canary fixture via the CLI (exit codes)
 // ---------------------------------------------------------------------------
 
-describe('CLI canary fixture', () => {
+describe('@SCN037 CLI canary fixture', () => {
   let tmpDir;
   let tmpBaseline;
   beforeAll(() => {
@@ -405,7 +405,7 @@ describe('CLI canary fixture', () => {
 // Baseline round-trip integration
 // ---------------------------------------------------------------------------
 
-describe('baseline round-trip', () => {
+describe('@SCN037 baseline round-trip', () => {
   test('a fresh baseline passes its own --check immediately', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roundtrip-'));
     const tmp = path.join(tmpDir, 'baseline.json');

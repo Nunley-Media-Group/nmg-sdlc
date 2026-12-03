@@ -72,7 +72,7 @@ function fakeClaude(reply, capture = {}) {
 const assistant = text => ({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } });
 const result = (text, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, result: text, ...extra });
 
-describe('exercise-claude args', () => {
+describe('@SCN008 exercise-claude args', () => {
   it('parses cwd and command after --', () => {
     expect(parseExerciseArgs(['--cwd', '/tmp/proj', '--', '/sdlc-status', '--json'])).toEqual({
       cwd: '/tmp/proj',

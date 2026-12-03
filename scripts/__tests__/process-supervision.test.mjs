@@ -37,7 +37,7 @@ async function untilGone(pid) {
   }
 }
 
-describe('owned process-group cleanup', () => {
+describe('@SCN024 owned process-group cleanup', () => {
   it('kills only the owned POSIX process group and waits for closure', async () => {
     const owned = child();
     const killGroup = jest.fn((pid, signal) => {

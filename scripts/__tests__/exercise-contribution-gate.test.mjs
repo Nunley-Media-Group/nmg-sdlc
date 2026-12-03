@@ -183,7 +183,7 @@ function normalScenario({
   };
 }
 
-describe('contribution gate lifecycle coverage (issues #125, #143, and #177)', () => {
+describe('@SCN009 contribution gate lifecycle coverage (issues #125, #143, and #177)', () => {
   test('onboarding-style setup creates version 8 and rerun is idempotent', () => {
     const project = scaffoldProject();
 
@@ -219,7 +219,7 @@ describe('contribution gate lifecycle coverage (issues #125, #143, and #177)', (
   });
 });
 
-describe('exact embedded contribution evaluator (issues #143, #177, and #199)', () => {
+describe('@SCN009 exact embedded contribution evaluator (issues #143, #177, and #199)', () => {
   test('passes a coherent issue, spec, path, steering, verification, and guide graph', async () => {
     const result = await runEvaluator(normalScenario());
 

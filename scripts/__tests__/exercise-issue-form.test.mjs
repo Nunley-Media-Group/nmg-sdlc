@@ -52,7 +52,7 @@ function ensureIssueForm(projectDir) {
   return expectedStatus('already present');
 }
 
-describe('managed issue form exercise coverage (issue #135)', () => {
+describe('@SCN011 managed issue form exercise coverage (issue #135)', () => {
   test('onboarding-style setup creates the form and rerun is idempotent', () => {
     const project = scaffoldProject();
 

@@ -9,7 +9,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 }
 
-describe('v4 SDLC pipeline surface', () => {
+describe('@SCN012 v4 SDLC pipeline surface', () => {
   test('interactive skills use public /sdlc-* commands', () => {
     expect(read('workflows/draft-issue/WORKFLOW.md')).toContain('/sdlc-draft-issue');
     expect(read('workflows/write-spec/WORKFLOW.md')).toContain('/sdlc-write-spec');

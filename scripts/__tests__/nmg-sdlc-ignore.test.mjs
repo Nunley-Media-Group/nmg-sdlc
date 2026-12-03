@@ -27,7 +27,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('nmg-sdlc ignore management (SCN001–SCN003)', () => {
+describe('@SCN019 nmg-sdlc ignore management (SCN001–SCN003)', () => {
   it('exports the canonical rule and recognizes only exact non-negated lines', () => {
     expect(NMG_SDLC_IGNORE_LINE).toBe('.nmg-sdlc/');
     expect(hasNmgSdlcIgnore('build/\n.nmg-sdlc/\n')).toBe(true);

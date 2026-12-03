@@ -5,6 +5,42 @@
 **Related Spec**: specs/572-add-an-sdlc-upgrade-project-item-that-migrates-non-kept-test-layers-into-bdd-scenarios-under-a-coverage-guarantee/
 
 # File: scripts/__tests__/repository-surfaces.test.mjs
+# File: scripts/__tests__/body-relationships.test.mjs
+# File: scripts/__tests__/contribution-evidence.test.mjs
+# File: scripts/__tests__/current-specs.test.mjs
+# File: scripts/__tests__/epic-relationships.test.mjs
+# File: scripts/__tests__/execute-host.test.mjs
+# File: scripts/__tests__/exercise-claude.test.mjs
+# File: scripts/__tests__/exercise-contribution-gate.test.mjs
+# File: scripts/__tests__/exercise-contribution-guide.test.mjs
+# File: scripts/__tests__/exercise-issue-form.test.mjs
+# File: scripts/__tests__/exercise-manual-pipeline.test.mjs
+# File: scripts/__tests__/exercise-pr-dependent-delivery.test.mjs
+# File: scripts/__tests__/exercise-spec-context.test.mjs
+# File: scripts/__tests__/exercise-start-issue-backfill.test.mjs
+# File: scripts/__tests__/exercise-upgrade-cleanup.test.mjs
+# File: scripts/__tests__/exercise-upgrade-sealed-spec.test.mjs
+# File: scripts/__tests__/herdr-removal.test.mjs
+# File: scripts/__tests__/nmg-sdlc-ignore.test.mjs
+# File: scripts/__tests__/plugin-commands.test.mjs
+# File: scripts/__tests__/plugin-controller-path.test.mjs
+# File: scripts/__tests__/plugin-surface-verification.test.mjs
+# File: scripts/__tests__/pr-delivery-state.test.mjs
+# File: scripts/__tests__/process-supervision.test.mjs
+# File: scripts/__tests__/sdlc-commands.test.mjs
+# File: scripts/__tests__/sdlc-controller-lease.test.mjs
+# File: scripts/__tests__/sdlc-heavy-pool-guard-race.test.mjs
+# File: scripts/__tests__/sdlc-heavy-pool.test.mjs
+# File: scripts/__tests__/sdlc-merge-queue.test.mjs
+# File: scripts/__tests__/sdlc-recover-verification.test.mjs
+# File: scripts/__tests__/sdlc-review-scope.test.mjs
+# File: scripts/__tests__/sdlc-review.test.mjs
+# File: scripts/__tests__/sdlc-verify-full.test.mjs
+# File: scripts/__tests__/sdlc-worktree.test.mjs
+# File: scripts/__tests__/skill-creator-resolution.test.mjs
+# File: scripts/__tests__/skill-exercise-runner.test.mjs
+# File: scripts/__tests__/skill-inventory-audit.test.mjs
+# File: scripts/__tests__/verification-readiness.test.mjs
 # Generated from: specs/719-migrate-the-remaining-unit-tests-into-bdd-scenarios-under-the-coverage-gate/requirements.md
 Feature: The remaining unit tests are migrated under the coverage gate
 
@@ -19,3 +55,251 @@ Feature: The remaining unit tests are migrated under the coverage gate
     Given this repository's test files
     When the kept-layer check runs
     Then it reports no violation
+
+  @SCN003
+  Scenario: Legacy dependency text is read only as migration evidence
+    Given an issue body with closed legacy dependency fields, table rows, pull-request references and unrelated prose
+    When the legacy dependency evidence is parsed
+    Then only the closed fields and genuine sequencing clauses yield candidate edges
+    And table rows, pull-request, other-project and other-repository references and unrelated prose yield nothing
+
+  @SCN004
+  Scenario: Delivery builds contribution evidence the gate accepts
+    Given a delivery whose changed paths come from the GitHub adapter
+    When the pull request body is built
+    Then it maps the implementation and version paths through the canonical gate
+    And missing steering and unmatched paths are reported
+
+  @SCN005
+  Scenario: The specs directory holds only current, genuinely owned specs
+    Given this repository's specs and rewrite contract
+    When current-spec verification runs
+    Then it passes for the repository and for an extra well-formed approved package
+    And it rejects an incomplete package, a wrong or duplicate owner and a runtime the current host does not provide
+
+  @SCN006
+  Scenario: A native child issue is classified by its durable label
+    Given a native child issue with or without the matching durable label
+    When its relationship is classified
+    Then the labelled child is current and the unlabelled child is legacy, without body evidence
+
+  @SCN007
+  Scenario: The execute host validates requests and reports stage activity
+    Given spawn, activity, notice and result requests for the stage agents
+    When the host validates and answers them
+    Then valid entries, models, efforts and permission modes are accepted and all others are rejected
+    And tool calls, agent activity, controller notices and result answers are summarized in the documented shapes
+
+  @SCN008
+  Scenario: The Claude exercise runner drives a headless session
+    Given a project directory and a command after "--"
+    When the exercise runner launches Claude Code with this checkout as the plugin
+    Then the command is submitted as one stream-json user message and the final assistant text is returned
+    And an interactive command refused under -p is reported as interactive_only with exit 2
+
+  @SCN009
+  Scenario: The contribution gate is installed and evaluates a connected evidence graph
+    Given onboarding-style and upgrade-style projects and pull requests with varied evidence
+    When the managed gate is set up and its embedded evaluator runs
+    Then setup is idempotent, updates an older managed version and never overwrites an unmanaged file
+    And a coherent issue, spec, path, steering and verification graph passes and each broken edge is rejected
+
+  @SCN010
+  Scenario: The contribution guide is created without overwriting project files
+    Given an onboarding-style project and an upgrade-style project
+    When the contribution guide step runs
+    Then the onboarding project gets CONTRIBUTING.md and one README link
+    And the upgrade project keeps its existing guide and gains no README
+
+  @SCN011
+  Scenario: The managed issue form is created and reconciled
+    Given projects with a missing, differing or current issue form
+    When setup or upgrade reconciliation runs
+    Then only the managed form path is written and reruns change nothing
+    And the canonical form offers feature and bug types and no Epic or Spike
+
+  @SCN012
+  Scenario: The v4 pipeline exposes the public command surface
+    Given the packaged workflows
+    When the pipeline surface is read
+    Then interactive skills use the public /sdlc-* commands and automated skills never ask a question
+    And execute is the automated orchestrator and an empty execute selects issues only
+
+  @SCN013
+  Scenario: PR-dependent delivery advances only on validated heads
+    Given a delivery whose validation depends on an open draft pull request
+    When delivery runs across heads H1 and H2
+    Then it advances only after both heads validate and resumes the same draft after an H2 failure
+    And ordinary Pass delivery creates its pull request without a draft
+
+  @SCN014
+  Scenario: Spec context loading is bounded and CLAUDE.md guidance is managed
+    Given a project with an active spec, related specs and unrelated specs
+    When spec context is ranked and the CLAUDE.md guidance is reconciled
+    Then the active spec and a capped set of related specs load while unrelated specs stay metadata
+    And the managed section handles missing, incomplete, complete and orphan-marker states without touching project prose
+
+  @SCN015
+  Scenario: Issue selection expands past blocked candidates
+    Given a backlog whose first candidates are blocked or a coordination epic
+    When start-issue selection runs
+    Then it expands to later candidates and mutates nothing
+
+  @SCN016
+  Scenario: v2 runner cleanup removes only exact owned artifacts
+    Given a project with v2 runner files, owned ignore lines and unrelated content
+    When the cleanup item is applied
+    Then every exact file and owned line is removed and unrelated content is preserved
+    And a partial deletion failure is isolated and a non-regular path is left in place
+
+  @SCN017
+  Scenario: Sealed-spec recovery prepares only an exact stranded tree
+    Given a repository with a stranded approved spec tree
+    When sealed-spec recovery runs
+    Then one exact stranded tree is prepared without changing the index, refs or unrelated changes
+    And a divergent, ambiguous or symlinked source is preserved and reported
+
+  @SCN018
+  Scenario: Herdr and the autopilot variable are gone from the runtime
+    Given the runtime code, stage agents, workflows and public documents
+    When they are scanned
+    Then none names Herdr, a HERDR_ variable or NMG_SDLC_AUTOPILOT
+    And the scan covers a real file set, so it cannot pass vacuously
+
+  @SCN019
+  Scenario: The runtime ignore rule is managed exactly
+    Given a project with or without a .gitignore
+    When the nmg-sdlc ignore rule is ensured
+    Then the canonical rule is appended once and unrelated rules are preserved
+    And an unreadable or directory .gitignore fails closed with a reported error
+
+  @SCN020
+  Scenario: The plugin declares its commands for Claude Code
+    Given the plugin manifest, hooks module and command files
+    When the command surface is read
+    Then only sdlc-prefixed public commands are declared
+    And interactive commands come from the hooks module, automated ones from command files, and the hooks module imports no Node built-in
+
+  @SCN021
+  Scenario: Controller paths resolve from a validated plugin root
+    Given environment roots, an import URL and a plugin manifest
+    When a controller path is resolved
+    Then a validated root resolves and a missing, relative or foreign root is rejected without consulting the working directory
+    And a missing controller fails closed and importing a script runs nothing
+
+  @SCN022
+  Scenario: Plugin surface verification accepts only a consistent release
+    Given this repository and staged release copies
+    When plugin surface verification runs
+    Then the clean repository and a staged copy of the declared plugin tree pass
+    And the manifest, package.json and VERSION hold one version and marketplace dispatch waits for release validation
+
+  @SCN023
+  Scenario: Only a fully clean exact head is merge ready
+    Given pull request snapshots with varied checks, reviews, threads and mergeability
+    When the delivery state is classified
+    Then only a clean exact head is merge ready and a changed head or pagination invalidates the evidence
+    And pending checks, failures, change requests and blocked states are told apart
+
+  @SCN024
+  Scenario: Cleanup ends only the owned process group
+    Given a supervised child process group
+    When cleanup runs
+    Then SIGTERM is sent first to the owned group only and nothing more when it ends inside the grace period
+    And an unsafe group identity is rejected without a signal and Windows uses taskkill argument arrays
+
+  @SCN025
+  Scenario: Interactive commands render with materialized plugin paths
+    Given the interactive /sdlc-* commands and their arguments
+    When a command is rendered
+    Then controllers and arguments are materialized and only the interactive commands are recognized
+    And a headless invocation fails closed and write-spec publication and its Finished selection follow the contract
+
+  @SCN026
+  Scenario: One controller holds the project lease
+    Given a project with no lease, a live lease or a stale lease
+    When a controller acquires, shares or reclaims the lease
+    Then one writer holds it and scoped helpers share it
+    And a stale lease is reclaimed only when its holder is dead or its heartbeat is older than the window
+
+  @SCN027
+  Scenario: A reclaim guard taken by another process is left in place
+    Given a reclaim guard that another process takes after the move
+    When the guard is restored
+    Then the other process's guard stays and the moved one is dropped
+
+  @SCN028
+  Scenario: Heavy jobs share a host-wide slot pool
+    Given a host state directory with a configured slot count
+    When heavy jobs acquire and release slots
+    Then each holder gets one slot lock with its record and a dead holder's slot is reclaimed
+    And the slot count comes from config.json and falls back to one
+
+  @SCN029
+  Scenario: The merge queue is one first-in, first-out queue per repository
+    Given a repository with a primary checkout and linked worktrees
+    When issues are enqueued, listed and dequeued
+    Then order is first in, first out and a re-enqueued issue keeps its position
+    And every checkout sees the same queue and an entry with a dead owner is dropped on the next enqueue
+
+  @SCN030
+  Scenario: Verification is rechecked from live evidence
+    Given a branch with an earlier verification report
+    When recovery rechecks verification
+    Then an Incomplete result at the current head stays actionable and a repaired head gets a fresh recheck, not a carried Pass
+    And a symlinked report is rejected unread
+
+  @SCN031
+  Scenario: A re-review is scoped to the prior findings when the repair stays inside them
+    Given an issue with or without a recorded review
+    When the review scope is computed
+    Then it is full with no record, an unreadable record or a repair outside the findings
+    And it is scoped to the prior findings and the repair diff otherwise
+
+  @SCN032
+  Scenario: A review finishes only with a complete checklist
+    Given a spec with acceptance criteria, requirements and design paths
+    When a review is initialized and finalized
+    Then the checklist has a row for each and an incomplete checklist is refused
+    And every finding is handed back at once and a clean review passes
+
+  @SCN033
+  Scenario: Full-tier verification is recorded per commit
+    Given a repository and a named ref
+    When full-tier verification runs
+    Then the result is recorded under the commit the ref resolves to, without touching the checkout
+    And a failure lists the commits merged since the last passed run and an unfinished run is incomplete
+
+  @SCN034
+  Scenario: Each issue is worked in its own worktree
+    Given a repository and an issue branch
+    When a worktree is ensured, listed, removed or the primary is fast-forwarded
+    Then a new branch starts from the fetched remote default and an existing branch or worktree is reused
+    And the primary checkout is never switched
+
+  @SCN035
+  Scenario: Workflows resolve the installed skill creator
+    Given workflows that create skills
+    When they resolve the skill creator
+    Then the installed skill is used and a missing repository-local file is not a failure
+
+  @SCN036
+  Scenario: Exercise artifacts are graded against their rubric
+    Given draft-issue and workflow artifacts from an exercise run
+    When the rubric evaluator runs
+    Then a conforming artifact passes and a malformed one fails naming the missing structure
+    And a missing artifact or evaluator is skipped with a specific reason
+
+  @SCN037
+  Scenario: The skill inventory audit detects dropped workflow text
+    Given workflow, agent and reference files and a committed baseline
+    When the audit extracts, normalizes and hashes their clauses
+    Then tracked sections are captured and fenced code is skipped
+    And a baseline item missing from the tree fails the check and a regenerated baseline round-trips
+
+  @SCN038
+  Scenario: Verification readiness resolves check identities exactly
+    Given declared checks and live check runs across workflows
+    When readiness is evaluated
+    Then workflow-qualified identities match exactly and a bare-name collision fails closed
+    And a pending absence is told apart from an identity mismatch

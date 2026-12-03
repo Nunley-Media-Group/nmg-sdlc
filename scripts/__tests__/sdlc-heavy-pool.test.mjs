@@ -53,7 +53,7 @@ function deadPid() {
 }
 const noWait = async () => { throw new Error('should not wait'); };
 
-describe('host state directory and slot count', () => {
+describe('@SCN028 host state directory and slot count', () => {
   it('uses NMG_SDLC_HOST_STATE_DIR, else ~/.nmg-sdlc', () => {
     expect(HOST_STATE_ENV).toBe('NMG_SDLC_HOST_STATE_DIR');
     expect(hostStateDir({ [HOST_STATE_ENV]: '/somewhere/else' })).toBe('/somewhere/else');
@@ -95,7 +95,7 @@ describe('host state directory and slot count', () => {
   });
 });
 
-describe('acquireHeavySlot', () => {
+describe('@SCN028 acquireHeavySlot', () => {
   it('takes slot 1 by writing heavy-jobs/slot-1.lock with the holder record, and release removes it', async () => {
     const h = host(1);
 
@@ -400,7 +400,7 @@ describe('acquireHeavySlot', () => {
   });
 });
 
-describe('heavyPoolHolders', () => {
+describe('@SCN028 heavyPoolHolders', () => {
   it('lists each holder with its slot and whether its process is alive, lowest slot first', async () => {
     const h = host(12);
     const gone = deadPid();
@@ -431,7 +431,7 @@ describe('heavyPoolHolders', () => {
   });
 });
 
-describe('runHeavy', () => {
+describe('@SCN028 runHeavy', () => {
   it('holds a slot for the command, reports the slot on stderr and resolves to the exit status', async () => {
     const h = host(1);
     const cwd = temporary('nmg-sdlc-heavy-project-');
@@ -464,7 +464,7 @@ describe('runHeavy', () => {
   });
 });
 
-describe('command line', () => {
+describe('@SCN028 command line', () => {
   const cliEnv = (h) => ({ ...process.env, ...h.env });
   const cli = (h, args, options = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: cliEnv(h), ...options });
   /** Starts the CLI without waiting for it. Resolves to `{ code, stdout, stderr }`. */

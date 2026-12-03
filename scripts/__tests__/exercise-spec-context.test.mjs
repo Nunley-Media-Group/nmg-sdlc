@@ -193,7 +193,7 @@ function ensureAgentsGuidance(project) {
   return { agents: 'updated', gaps: [] };
 }
 
-describe('bounded spec context exercise coverage (issue #139)', () => {
+describe('@SCN014 bounded spec context exercise coverage (issue #139)', () => {
   test('ranking loads active spec plus capped related specs and leaves unrelated specs metadata-only', () => {
     const project = makeProject();
     writeSpec(project, 'feature-active-change', '# Requirements: Active\n\n**Issues**: #139\n\n### AC1: Use bounded context\n');

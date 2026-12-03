@@ -41,7 +41,7 @@ function snapshot(overrides = {}) {
   };
 }
 
-describe('exact-head PR delivery state', () => {
+describe('@SCN023 exact-head PR delivery state', () => {
   test('classifies only a fully clean exact head as merge ready', () => {
     const result = classifyPrDeliveryState(snapshot(), { issueNumber: 177, expectedHead: head });
     expect(result).toMatchObject({ status: 'merge_ready', reasonCode: 'exact_head_clean', headSha: head });

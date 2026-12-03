@@ -19,7 +19,7 @@ function read(relativePath) {
 
 const claudeAvailable = spawnSync('claude', ['--version'], { encoding: 'utf8' }).status === 0;
 
-describe('Claude Code plugin commands', () => {
+describe('@SCN020 Claude Code plugin commands', () => {
   it('declares only sdlc-prefixed public commands', () => {
     expect(INTERACTIVE_COMMANDS.map(([name]) => name)).toEqual([
       'sdlc-draft-issue', 'sdlc-write-spec', 'sdlc-onboard-project',

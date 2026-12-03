@@ -34,7 +34,7 @@ function provenanceRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-command-provenance-'));
 }
 
-describe('interactive command rendering', () => {
+describe('@SCN025 interactive command rendering', () => {
   it('renders /sdlc-write-spec with materialized controllers and arguments', () => {
     const text = withArguments(renderInteractiveWorkflow('sdlc-write-spec', repoRoot, provenanceRoot()), '#42');
     expect(text).toContain('# Write Spec');
@@ -82,7 +82,7 @@ describe('interactive command rendering', () => {
   });
 });
 
-describe('sdlc-render-prompt CLI', () => {
+describe('@SCN025 sdlc-render-prompt CLI', () => {
   it('renders an interactive workflow with arguments', () => {
     const result = renderPromptCli(['--consumer', 'sdlc-draft-issue', '--project', provenanceRoot(), '--args', 'auth'], { root: repoRoot });
     expect(result.status).toBe(0);
@@ -126,7 +126,7 @@ describe('sdlc-render-prompt CLI', () => {
   });
 });
 
-describe('write-spec publication', () => {
+describe('@SCN025 write-spec publication', () => {
   const helper = JSON.stringify(`${repoRoot}/scripts/publish-approved-spec.mjs`);
   const slug = 'restore-per-spec-plan-approval-and-ci-gated-merge-waiting';
   const command = `node ${helper} merge --issue 400 --dir specs/400-${slug}`;
@@ -199,7 +199,7 @@ describe('write-spec publication', () => {
   });
 });
 
-describe('write-spec Finished selection', () => {
+describe('@SCN025 write-spec Finished selection', () => {
   it.each([
     ['Continue-loop Finished', { 'Next?': 'Finished — stop writing specs' }],
     ['initial-picker Finished', { 'Which issue?': 'Finished — stop without writing a spec' }],
@@ -221,7 +221,7 @@ describe('write-spec Finished selection', () => {
   });
 });
 
-describe('plugin-root materialization', () => {
+describe('@SCN025 plugin-root materialization', () => {
   const root = '/Volumes/Fast Brick/plugins/nmg-sdlc';
 
   it.each([

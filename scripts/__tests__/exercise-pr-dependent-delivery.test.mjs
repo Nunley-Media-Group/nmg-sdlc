@@ -143,7 +143,7 @@ function expectPreserved(result) {
   }
 }
 
-describe('PR-dependent delivery exercise', () => {
+describe('@SCN013 PR-dependent delivery exercise', () => {
   it('reproduces the PathCast #122 boundary and advances only after H1 and H2 validation', () => {
     const result = exercise();
     expect(result.status).toBe('ready');

@@ -282,5 +282,7 @@ describe('this repository keeps only the bdd test layer (#719)', () => {
 
   it('@SCN002 no test breaks the kept-layer rule', () => {
     expect(checkTestLayers(repoRoot)).toMatchObject({ ok: true, kept: ['bdd'], violations: [] });
+    // Every former unit test file implements a scenario of spec 719, so the shrink-only allowlist is empty.
+    expect(JSON.parse(fs.readFileSync(path.join(repoRoot, 'scripts', 'test-layers-allowlist.json'), 'utf8'))).toEqual({ version: 1, files: [] });
   });
 });
