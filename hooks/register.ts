@@ -9,7 +9,6 @@ import {
   executeModelRefusal,
   interactiveHeadlessMessage,
   isExecuteSuperviseCommand,
-  isSdlcCommandName,
   materializePluginRootCommand,
   materializePluginRootPath,
   materializePluginRootToolInput,
@@ -19,7 +18,6 @@ import {
   parseInteractiveSlash,
   registeredCommandValidations,
   registeredValidationMatch,
-  statusSuggestion,
   writeSpecFinishedSelection,
   writeSpecMergeIssue,
   writeSpecMergeResult,
@@ -878,6 +876,34 @@ async function runInteractive($: Engine, name: string, args: string): Promise<Co
     }
   })
   return {}
+}
+
+const SDLC_COMMAND_NAME_RE = /^(?:nmg-sdlc:)?sdlc-[a-z0-9]+(?:-[a-z0-9]+)*$/
+const SUGGESTED_COMMAND_RE = /^\/sdlc-\S/
+
+// True for an nmg-sdlc slash command name: `sdlc-<kebab>`, optionally under the `nmg-sdlc:` plugin prefix (#683).
+function isSdlcCommandName(name: unknown): boolean {
+  return typeof name === 'string' && SDLC_COMMAND_NAME_RE.test(name)
+}
+
+// The command to suggest in the empty prompt box, from a `sdlc-status.mjs --json` run (#683): `nextAction.command` when
+// the run exited 0, its stdout is one JSON object, the command begins `/sdlc-`, and `nextAction.manualRepairRequired`
+// is exactly false. Otherwise null. Never throws. These helpers live here, not in src/host-events.mjs, because only the
+// hooks module uses them and only hooks/register.test.ts exercises them.
+function statusSuggestion({ exitCode, stdout }: { exitCode: unknown; stdout: unknown }): string | null {
+  if (exitCode !== 0 || typeof stdout !== 'string') return null
+  let status: unknown
+  try {
+    status = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  if (status === null || typeof status !== 'object' || Array.isArray(status)) return null
+  const next = (status as { nextAction?: unknown }).nextAction
+  if (next === null || typeof next !== 'object') return null
+  const { command, manualRepairRequired } = next as { command?: unknown; manualRepairRequired?: unknown }
+  if (typeof command !== 'string' || !SUGGESTED_COMMAND_RE.test(command) || manualRepairRequired !== false) return null
+  return command
 }
 
 // Proposes the next nmg-sdlc command in the empty prompt box (#683). turn.complete does not await it, so the turn's end is

@@ -16,8 +16,6 @@ export function parseInteractiveSlash(text: unknown): { command: string; skill: 
 export function withArguments(body: string, args: unknown): string;
 export function interactiveHeadlessMessage(commandName: string): string;
 export function executeModelRefusal(model: unknown): string | null;
-export function isSdlcCommandName(name: unknown): boolean;
-export function statusSuggestion(result?: { exitCode?: unknown; stdout?: unknown } | null): string | null;
 export const EXECUTE_GOAL_MAX_ISSUES: number;
 export function executeGoalCondition(issues: unknown): string | null;
 export function executeGoalRequest(call?: { command?: unknown; stdout?: unknown }): number[] | null;

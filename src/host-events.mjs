@@ -88,37 +88,6 @@ export function interactiveHeadlessMessage(commandName) {
   return `Run /${commandName} in the TUI.\n`;
 }
 
-const SDLC_COMMAND_NAME_RE = /^(?:nmg-sdlc:)?sdlc-[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const SUGGESTED_COMMAND_RE = /^\/sdlc-\S/;
-
-/** True for an nmg-sdlc slash command name: `sdlc-<kebab>`, optionally under the `nmg-sdlc:` plugin prefix. */
-export function isSdlcCommandName(name) {
-  return typeof name === "string" && SDLC_COMMAND_NAME_RE.test(name);
-}
-
-/**
- * The command to suggest in the empty prompt box, from a `sdlc-status.mjs --json` run: `nextAction.command` when the
- * run exited 0, its stdout is one JSON object, the command begins `/sdlc-`, and `nextAction.manualRepairRequired` is
- * exactly false. Otherwise null. Never throws.
- */
-export function statusSuggestion(result) {
-  const exitCode = result?.exitCode;
-  const stdout = result?.stdout;
-  if (exitCode !== 0 || typeof stdout !== "string") return null;
-  let status;
-  try {
-    status = JSON.parse(stdout);
-  } catch {
-    return null;
-  }
-  if (status === null || typeof status !== "object" || Array.isArray(status)) return null;
-  const next = status.nextAction;
-  if (next === null || typeof next !== "object") return null;
-  const { command, manualRepairRequired } = next;
-  if (typeof command !== "string" || !SUGGESTED_COMMAND_RE.test(command) || manualRepairRequired !== false) return null;
-  return command;
-}
-
 /**
  * Null when `model` (the session model id, as `/model` shows it) can supervise
  * `/sdlc-execute`: an Opus or Fable model. Otherwise the refusal to print; an
