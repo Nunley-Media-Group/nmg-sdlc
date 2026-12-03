@@ -1,0 +1,21 @@
+**Issue**: #719
+**Date**: 2026-12-03
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/572-add-an-sdlc-upgrade-project-item-that-migrates-non-kept-test-layers-into-bdd-scenarios-under-a-coverage-guarantee/
+
+# File: scripts/__tests__/repository-surfaces.test.mjs
+# Generated from: specs/719-migrate-the-remaining-unit-tests-into-bdd-scenarios-under-the-coverage-gate/requirements.md
+Feature: The remaining unit tests are migrated under the coverage gate
+
+  @SCN001
+  Scenario: This repository keeps only the bdd test layer
+    Given this repository's steering
+    When the kept test layers are read
+    Then the kept set is exactly bdd
+
+  @SCN002
+  Scenario: No test of this repository breaks the kept-layer rule
+    Given this repository's test files
+    When the kept-layer check runs
+    Then it reports no violation
