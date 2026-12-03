@@ -715,7 +715,7 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
       expect(Object.values(f.trees)).toEqual(['41', '42', '43', '44', 'spec-45', '46'].map((name) => path.join(f.worktreeRoot, name)));
 
       const flight = (issue, branch, worktree, stage, queuePosition, leaseHeld) => ({ issue, kind: 'code', worktree, branch, stage, queuePosition,
-        leaseHeld, session: `session-${issue}`, pid: leaseHeld ? f.alive : f.dead, updatedAt: expect.any(Number) });
+        leaseHeld, session: `session-${issue}`, pid: leaseHeld ? f.alive : f.dead, updatedAt: expect.any(Number), budget: null });
       expect(parallel.repository.inFlight).toEqual([
         // A queued issue reports its queue stage, whatever stage its record last carried.
         flight(41, '41-queue-head', f.trees.head, 'queue-head', 1, true),
@@ -759,6 +759,33 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
       // Status is read-only: the queue file, in-flight records, host mirrors (dead ones included) and lock files are byte-identical.
       expect(observable(f)).toEqual(before);
       expect(fs.readFileSync(path.join(f.base, 'gh.log'), 'utf8')).not.toBe('');
+    } finally { cleanup(); }
+  });
+
+  it('@SCN008 gives an in-flight stage whose controller runs its recorded budget, measured from the record update (#681 AC8, FR3)', () => {
+    try {
+      const f = repository();
+      const alive = process.pid;
+      const dead = deadPid();
+      const at = 1_700_000_000_000;
+      // Three recorded implement runs of 100 s give a 100 s expected duration and a 150 s threshold.
+      fs.mkdirSync(f.shared, { recursive: true });
+      fs.writeFileSync(path.join(f.shared, 'stage-durations.json'), JSON.stringify({ schemaVersion: 1, stages: { implement: [1, 2, 3].map((index) => ({ ms: 100_000, issue: 41, at: index })) } }));
+      // Each record was last updated 200 s before the status read: issue 42 runs implement under a live controller,
+      // issue 43 runs deliver, which has no history, and issue 44's controller is gone.
+      const record = (issue, branch, stage, pid) => recordInFlight(f.project, { issue, branch, worktree: path.join(f.base, `w${issue}`), stage, pid },
+        { env: f.env, now: () => at - 200_000 });
+      record(42, '42-implementing', 'implement', alive);
+      record(43, '43-deliver', 'deliver', alive);
+      record(44, '44-crashed', 'implement', dead);
+
+      const { repository: state } = collectParallelState(f.project, { env: f.env, now: () => at });
+
+      expect(state.inFlight.map(({ issue, budget }) => [issue, budget])).toEqual([
+        [42, { expectedSeconds: 100, thresholdSeconds: 150, elapsedSeconds: 200, overBudget: true }],
+        [43, null],
+        [44, null],
+      ]);
     } finally { cleanup(); }
   });
 

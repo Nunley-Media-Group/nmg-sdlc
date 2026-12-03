@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Added
+
+- `/sdlc-execute` checks in early when a supervised stage runs past its recorded time budget. A stage label with three or more recorded handed-back runs gets a budget of 1.5 times its 80th-percentile duration, and a worker that passes it without a handoff gets one `over_budget` check-in with that `budget`, whatever the check-in interval. `sdlc-status --json` shows each running stage's `budget` (#681)
+
 ## [4.40.1] - 2026-12-02
 
 ### Fixed

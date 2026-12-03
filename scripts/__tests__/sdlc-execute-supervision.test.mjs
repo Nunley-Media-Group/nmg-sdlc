@@ -604,8 +604,9 @@ describe('Opus supervisor decisions (#491)', () => {
     runningWorker(f, { slices: 5, clock });
     const { supervise } = supervisor(f, (report) =>
       (report.kind === 'checkin' ? { action: 'halt', text: 'worker is editing unrelated files' } : null));
+    // A halted run still prints the time line of the stage run it closed (#681).
     expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 30_000 }))
-      .toEqual({ status: 1, stdout: '', stderr: 'supervisor_halt: worker is editing unrelated files\n' });
+      .toEqual({ status: 1, stdout: '#42: time 30s in 1 stage run — verify:review 30s\n', stderr: 'supervisor_halt: worker is editing unrelated files\n' });
     expect(steps(f)).toEqual(['verify']);
     expect(f.state.stops).toEqual([f.state.starts[0].agentId]);
     expect(fs.existsSync(path.join(f.root, '.nmg-sdlc/controller.lock'))).toBe(false);
@@ -885,5 +886,127 @@ describe('a finished worker\'s exited background commands (#574)', () => {
     const late = { ...record, background: [{ taskId: 'task-1', startedAt: 3 }, { taskId: 'task-2', startedAt: 7 }] };
     expect(reconcileBackground(late, [], 9, 7)).toEqual({ ...late, background: [{ taskId: 'task-2', startedAt: 7 }], updatedAt: 9 });
     expect(reconcileBackground(late, [], 9, 3)).toBe(late);
+  });
+});
+
+describe('stage budgets and over_budget check-ins (#681)', () => {
+  const deliver = ({ state }) => { state.merged = true; state.closed = true; return { status: 'passed', next: null }; };
+  const historyFile = (f) => path.resolve(f.root, git(f.root, 'rev-parse', '--git-common-dir'), 'nmg-sdlc', 'stage-durations.json');
+  // Seeds the stage-duration history with the seconds each earlier stage run took, per stage label.
+  const seed = (f, stages) => {
+    fs.mkdirSync(path.dirname(historyFile(f)), { recursive: true });
+    fs.writeFileSync(historyFile(f), JSON.stringify({ schemaVersion: 1, stages: Object.fromEntries(Object.entries(stages)
+      .map(([label, seconds]) => [label, seconds.map((second, index) => ({ ms: second * 1000, issue: 41, at: index }))])) }));
+  };
+  const recorded = (f) => JSON.parse(fs.readFileSync(historyFile(f), 'utf8')).stages;
+  // Records every report; `answer(report)` returns a decision, and the default accepts stage reports and continues check-ins.
+  const supervisor = (answer = () => null) => {
+    const reports = [];
+    const supervise = (report) => {
+      reports.push(report);
+      return answer(report) ?? { action: report.kind === 'stage' ? 'accept' : 'continue' };
+    };
+    return { reports, supervise };
+  };
+  // An implement worker that runs `slices` 30 s slices of the controller's clock, then hands back passed. `onSlice(n)`
+  // runs after slice n, to add work time the slices do not model.
+  const timedImplement = (f, { clock, slices, onSlice = () => {} }) => {
+    f.hooks.advance = (ms) => { clock.now += ms; };
+    f.setWorker((context) => {
+      if (context.step === 'implement') {
+        Object.assign(context.record, { status: 'running', slices, onSlice,
+          onFinish: () => { f.publish('fix: finish #42'); f.writeHandoff('implement', { status: 'passed', next: 'verify' }); } });
+        return { handoff: false };
+      }
+      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+      return deliver(context);
+    });
+  };
+
+  it('@SCN002 records only the handed-back stage runs of at least a second, and the time line still names every run (#681 AC1, AC2)', () => {
+    const f = fixture({ dirty: true });
+    const clock = { now: 0 };
+    f.hooks.advance = (ms) => { clock.now += ms; };
+    let implementRuns = 0;
+    f.setWorker((context) => {
+      if (context.step === 'implement') {
+        implementRuns += 1;
+        // The first implement run hands back after 120 s; the second runs until the supervisor halts it at 300 s.
+        Object.assign(context.record, { status: 'running', slices: implementRuns === 1 ? 4 : 10,
+          onFinish: () => { f.publish('fix: finish #42'); f.writeHandoff('implement', { status: 'passed', next: 'verify' }); } });
+        return { handoff: false };
+      }
+      if (context.step === 'verify') {
+        // The review hands back failed after 40 s: one 30 s slice and 10 s of its own work.
+        Object.assign(context.record, { status: 'running', slices: 1, onSlice: () => { clock.now += 10_000; },
+          onFinish: () => f.writeHandoff('verify', { status: 'failed', next: 'implement', reasonCode: 'review_findings', summary: 'a finding', artifacts: [] }) });
+        return { handoff: false };
+      }
+      return deliver(context);
+    });
+    const { supervise } = supervisor((report) => (report.kind === 'checkin' ? { action: 'halt', text: 'stop the run' } : null));
+    const result = f.execute('#42', { supervise, now: () => clock.now, checkInMs: 300_000 });
+
+    expect(result).toMatchObject({ status: 1, stderr: 'supervisor_halt: stop the run\n' });
+    expect(result.stdout).toMatch(/^#42: time 7m40s in 3 stage runs — implement 2m00s, verify:review 40s, implement 5m00s$/m);
+    // The halted run is not recorded; the two handed-back runs of at least a second are.
+    expect(recorded(f)).toEqual({
+      implement: [{ ms: 120_000, issue: 42, at: expect.any(Number) }],
+      'verify:review': [{ ms: 40_000, issue: 42, at: expect.any(Number) }],
+    });
+  });
+
+  it('@SCN004 checks in once when a stage run passes its budget, and not again after continue (#681 AC4, FR1)', () => {
+    const f = fixture({ dirty: true });
+    seed(f, { implement: [100, 100, 100] });
+    const clock = { now: 0 };
+    // Thirty-second slices reach the 150 s threshold at the fifth; the worker then runs 600 s more before it hands back.
+    timedImplement(f, { clock, slices: 25 });
+    const { reports, supervise } = supervisor();
+
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 3_600_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns).toHaveLength(1);
+    expect(checkIns[0]).toMatchObject({ reason: 'over_budget', stage: 'implement', sinceDispatchSeconds: 150,
+      budget: { expectedSeconds: 100, thresholdSeconds: 150, elapsedSeconds: 150 }, decisions: ['continue', 'prompt', 'redispatch', 'halt'] });
+  });
+
+  it('@SCN005 with fewer than three recorded runs no budget applies and check-ins are as before (#681 AC5)', () => {
+    const quiet = fixture({ dirty: true });
+    seed(quiet, { implement: [100, 100] });
+    const quietClock = { now: 0 };
+    // 290 s: the ninth slice adds 20 s of work, so the run ends before the 300 s interval is due.
+    timedImplement(quiet, { clock: quietClock, slices: 9, onSlice: (n) => { if (n === 9) quietClock.now += 20_000; } });
+    const quietReports = supervisor();
+    expect(quiet.execute('#42', { supervise: quietReports.supervise, now: () => quietClock.now, checkInMs: 300_000 })).toMatchObject({ status: 0 });
+    expect(quietReports.reports.filter((report) => report.kind === 'checkin')).toEqual([]);
+
+    const timed = fixture({ dirty: true });
+    seed(timed, { implement: [100, 100] });
+    const clock = { now: 0 };
+    // 310 s: the tenth slice adds 10 s, so the 300 s interval is reached once, as an interval check-in with no budget.
+    timedImplement(timed, { clock, slices: 10, onSlice: (n) => { if (n === 10) clock.now += 10_000; } });
+    const { reports, supervise } = supervisor();
+    expect(timed.execute('#42', { supervise, now: () => clock.now, checkInMs: 300_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns).toHaveLength(1);
+    expect(checkIns[0]).toMatchObject({ reason: 'interval', sinceDispatchSeconds: 310 });
+    expect(checkIns[0]).not.toHaveProperty('budget');
+  });
+
+  it('@SCN006 a long_running report that falls at the first over-budget check carries the budget, and no over_budget follows (#681 AC6)', () => {
+    const f = fixture({ dirty: true });
+    seed(f, { implement: [2400, 2400, 2400] });
+    const clock = { now: 0 };
+    // The worker is first checked at 3600 s, where the one-hour long-running threshold and the 1.5 x 2400 s budget meet.
+    // An hour of 30 s slices is more waits than the fixture allows between resets, so each slice clears its count.
+    timedImplement(f, { clock, slices: 120, onSlice: () => { f.state.waits.length = 0; } });
+    const { reports, supervise } = supervisor();
+
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 100_000_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns).toHaveLength(1);
+    expect(checkIns[0]).toMatchObject({ reason: 'long_running', longRunning: { elapsedSeconds: 3600, thresholdSeconds: 3600 },
+      budget: { expectedSeconds: 2400, thresholdSeconds: 3600, elapsedSeconds: 3600 } });
   });
 });
