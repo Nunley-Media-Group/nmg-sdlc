@@ -103,7 +103,7 @@ function ensureContributionGuide(projectDir, { brownfield = false } = {}) {
   return status;
 }
 
-describe('contribution guide exercise coverage (issue #109)', () => {
+describe('@SCN010 contribution guide exercise coverage (issue #109)', () => {
   test('onboarding-style project gets CONTRIBUTING.md and an idempotent README link', () => {
     const project = scaffoldProject();
 

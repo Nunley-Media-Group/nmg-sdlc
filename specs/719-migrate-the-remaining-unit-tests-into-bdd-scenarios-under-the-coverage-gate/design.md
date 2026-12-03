@@ -30,6 +30,10 @@ No production code changes. The migration is the batch loop of `workflows/upgrad
 
 `test-layers-candidates` recorded the baseline (99 test files, 21225 lines, 8503 branches, 2266 outcomes) and listed 0 batches and 36 unmatched unit files: none duplicates a single `bdd` test and none pairs with a `.feature` file. No batch was begun, so no test was converted or deleted. `test-layers-report` returned `ok: true` with no accepted and no refused batch. The 36 files stay in `scripts/test-layers-allowlist.json` until each is paired with a scenario, which is authoring work outside this migration.
 
+## Pairing the Unmatched Files
+
+The owner then chose to pair the files instead of keeping `unit`. Following spec 591, `feature.gherkin` gains one scenario per file (`@SCN003` to `@SCN038`) with a `# File:` header naming it, and each file cites its tag in its top-level `describe` titles (the one test of `scripts/__tests__/exercise-start-issue-backfill.test.mjs` has no `describe`, so its title cites the tag). The inventory then types all 36 as `bdd`, so `scripts/test-layers-allowlist.json` is emptied. Only titles change: no test is deleted and no assertion is edited, so covered lines, branches and outcomes are unchanged.
+
 ## Alternatives Considered
 
 | Option | Decision | Reason |
@@ -43,3 +47,4 @@ No production code changes. The migration is the batch loop of `workflows/upgrad
 | Issue | Date | Summary |
 |-------|------|---------|
 | #719 | 2026-12-03 | Initial design |
+| #719 | 2026-12-03 | Pair the unmatched files with scenarios |

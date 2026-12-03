@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import { parseLegacyDependencyEvidence } from '../issue-dependencies.mjs';
 
-describe('legacy dependency migration evidence', () => {
+describe('@SCN003 legacy dependency migration evidence', () => {
   it('parses closed legacy fields only for upgrade reconciliation', () => {
     expect(parseLegacyDependencyEvidence([
       'Depends on: #12, #8',

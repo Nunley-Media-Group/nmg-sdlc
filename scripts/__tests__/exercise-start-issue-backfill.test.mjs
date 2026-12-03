@@ -280,7 +280,7 @@ function scaffoldExercise() {
 }
 
 describeExercise('exercise: bare start-issue shortlist backfill', () => {
-  test('expands past blocked candidates and a coordination epic without mutation', () => {
+  test('@SCN015 expands past blocked candidates and a coordination epic without mutation', () => {
     const { project, bin, writeLog, gitWriteLog, realGit, initialGit } = scaffoldExercise();
     try {
       const prompt = [

@@ -48,6 +48,12 @@
 **When** the migration ends
 **Then** they are still in place and are listed in the delivery report
 
+### AC6: Every remaining unit test file implements a scenario
+
+**Given** the 36 unit test files the migration listed as unmatched
+**When** each is paired with one scenario of this spec, named by a `# File:` header and cited by its `@SCN` tag in the test
+**Then** the inventory types every one as `bdd`, `scripts/test-layers-allowlist.json` lists no file, and no assertion is changed or removed
+
 ## Functional Requirements
 
 | ID | Requirement | Priority |
@@ -56,6 +62,7 @@
 | FR2 | Run every deletion through `test-layers-batch begin` and `gate`, one batch at a time | Must |
 | FR3 | Leave refused batches and unmatched tests in place | Must |
 | FR4 | Report before and after coverage with `test-layers-report`; never hide `test_layers_coverage_regressed` | Must |
+| FR5 | Pair each unmatched unit test file with one scenario (`@SCN003` to `@SCN038`) and empty `scripts/test-layers-allowlist.json` | Must |
 
 ## Out of Scope
 
@@ -68,3 +75,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #719 | 2026-12-03 | Initial requirements |
+| #719 | 2026-12-03 | Add AC6 and FR5: pair the 36 unmatched unit test files with scenarios |

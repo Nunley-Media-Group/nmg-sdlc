@@ -51,7 +51,7 @@ test('local GitHub adapter returns changed paths through listFiles and paginate'
   })).resolves.toEqual(changedPaths.map((filename) => ({ filename })));
 });
 
-describe('delivery contribution evidence', () => {
+describe('@SCN004 delivery contribution evidence', () => {
   test('builds a body that maps implementation and version paths through the canonical gate', async () => {
     const changedPaths = ['scripts/sdlc-deliver.mjs', 'VERSION', 'package.json'];
     const body = buildDeliveryPullRequestBody({

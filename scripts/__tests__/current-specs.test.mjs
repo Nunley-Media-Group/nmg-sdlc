@@ -17,7 +17,7 @@ function writeSpecPackage(specsRoot, directory, issue, gherkinIssue = `**Issue**
   fs.writeFileSync(path.join(directoryPath, 'feature.gherkin'), `${gherkinIssue}\n**Status**: Approved\nFeature: Example\n`);
 }
 
-describe('current release specs and rewrite contract', () => {
+describe('@SCN005 current release specs and rewrite contract', () => {
   test('retain only genuinely owned specs and cover the complete current surface', () => {
     expect(CURRENT_SPEC_DIRECTORIES).toHaveLength(16);
     expect(verifyCurrentSpecs(repoRoot)).toEqual([]);

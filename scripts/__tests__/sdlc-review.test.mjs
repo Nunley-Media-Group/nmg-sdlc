@@ -145,7 +145,7 @@ function complete(cwd, edit = () => {}) {
 const finding = (id, severity, extra = {}) => ({ id, severity, lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`, ...extra });
 const fail = (record, id, verdict = 'fail') => Object.assign(rowOf(record, id), { verdict, evidence: `${id} does not hold` });
 
-describe('designPaths', () => {
+describe('@SCN032 designPaths', () => {
   it('lists table rows and list items under headings that name errors or states, without header and separator rows', () => {
     expect(designPaths(DESIGN)).toEqual(DESIGN_ROWS);
   });
@@ -169,7 +169,7 @@ describe('designPaths', () => {
   });
 });
 
-describe('checklistRows', () => {
+describe('@SCN032 checklistRows', () => {
   it('has a row for every acceptance criterion, functional requirement and design path, and one for consumers', () => {
     const { cwd } = project();
     const rows = checklistRows(cwd, 42, SPEC);
@@ -210,7 +210,7 @@ describe('checklistRows', () => {
   });
 });
 
-describe('initReview', () => {
+describe('@SCN032 initReview', () => {
   it('writes the checklist for the current head', () => {
     const { cwd, head } = project();
 
@@ -291,7 +291,7 @@ describe('initReview', () => {
   });
 });
 
-describe('finalizeReview refuses an incomplete checklist (#551 AC15)', () => {
+describe('@SCN032 finalizeReview refuses an incomplete checklist (#551 AC15)', () => {
   /** Expects a refusal that wrote no handoff and no summary and left the record open. */
   function expectRefused(cwd, outcome, reasonCode) {
     expect(outcome).toMatchObject({ status: 1, handoff: null, stderr: '' });
@@ -406,7 +406,7 @@ describe('finalizeReview refuses an incomplete checklist (#551 AC15)', () => {
   });
 });
 
-describe('finalizeReview hands every finding back at once (#551 AC14, FR26)', () => {
+describe('@SCN032 finalizeReview hands every finding back at once (#551 AC14, FR26)', () => {
   it('writes one failed verify handoff carrying both blocking findings and the non-blocking ones of every severity', () => {
     const { cwd, head } = project();
     init(cwd);
@@ -485,7 +485,7 @@ describe('finalizeReview hands every finding back at once (#551 AC14, FR26)', ()
   });
 });
 
-describe('finalizeReview passes a clean review (#551 FR24)', () => {
+describe('@SCN032 finalizeReview passes a clean review (#551 FR24)', () => {
   it('writes a passed handoff that sends the issue on to validation', () => {
     const { cwd, head } = project();
     init(cwd);
@@ -583,7 +583,7 @@ describe('finalizeReview passes a clean review (#551 FR24)', () => {
   });
 });
 
-describe('scoped re-review after a repair (#551 AC16, FR27)', () => {
+describe('@SCN032 scoped re-review after a repair (#551 AC16, FR27)', () => {
   const FINDINGS = [
     finding('F1', 'blocking', { rows: ['AC2'], files: ['src/app.js'], summary: 'A failed save is swallowed' }),
     finding('F2', 'minor', { lens: 'failure-paths', rows: ['DP2'], files: ['src/util.js'], summary: 'Unreadable settings are not logged' }),
@@ -767,7 +767,7 @@ describe('scoped re-review after a repair (#551 AC16, FR27)', () => {
   });
 });
 
-describe('command line', () => {
+describe('@SCN032 command line', () => {
   const cli = (cwd, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' });
   const scoped = ['--issue', '42', '--spec', SPEC];
 

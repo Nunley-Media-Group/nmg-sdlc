@@ -25,7 +25,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('reclaim guard restore race (#560 AC2)', () => {
+describe('@SCN027 reclaim guard restore race (#560 AC2)', () => {
   it('leaves a guard another process took after the move in place, and drops the moved one rather than replace it', () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-sdlc-guard-race-')));
     roots.push(dir);

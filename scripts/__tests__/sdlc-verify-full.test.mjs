@@ -51,7 +51,7 @@ const snapshot = (root) => ({ branch: git(root, 'branch', '--show-current'), hea
   status: git(root, 'status', '--porcelain'), worktrees: git(root, 'worktree', 'list', '--porcelain') });
 const cli = (root, ...args) => spawnSync(process.execPath, [SCRIPT, ...args, '--project', root], { encoding: 'utf8' });
 
-describe('full-tier verification on demand (#551 AC11, FR19)', () => {
+describe('@SCN033 full-tier verification on demand (#551 AC11, FR19)', () => {
   it('records a passed result for the commit a named ref points at, without touching the checkout', async () => {
     const root = await fixture();
     const head = git(root, 'rev-parse', 'HEAD');
@@ -178,7 +178,7 @@ describe('full-tier verification on demand (#551 AC11, FR19)', () => {
   });
 });
 
-describe('full-green check for downstream actions (#551 AC12, FR20)', () => {
+describe('@SCN033 full-green check for downstream actions (#551 AC12, FR20)', () => {
   it('answers green only when a passed full record exists at the commit or a descendant of it', async () => {
     const root = await fixture({ manifest: DEPLOY });
     const first = git(root, 'rev-parse', 'HEAD');

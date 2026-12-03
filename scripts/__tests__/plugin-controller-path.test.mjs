@@ -47,7 +47,7 @@ function expectSingleConsumerRun(result, probeFile, consumer) {
   expect(fs.readFileSync(probeFile, "utf8")).toBe(`${fs.realpathSync(consumer)}\n`);
 }
 
-describe("plugin controller path resolution", () => {
+describe("@SCN021 plugin controller path resolution", () => {
   test("rejects missing, relative, and foreign env roots without consulting cwd", () => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "nmg-sdlc-controller-"));
     const consumer = path.join(fixture, "consumer");

@@ -103,7 +103,7 @@ const record = (worktree) => JSON.parse(fs.readFileSync(path.join(worktree, '.nm
 const node = (source) => ({ program: process.execPath, args: ['-e', source] });
 const manifest = (worktree) => ({ 'steering/manifest.json': `${JSON.stringify({ worktree })}\n` });
 
-describe('ensureWorktree', () => {
+describe('@SCN034 ensureWorktree', () => {
   it('creates a worktree for a new branch from the freshly fetched remote default, leaving a dirty primary alone', () => {
     const repo = repository();
     const remoteMain = advanceRemoteMain(repo);
@@ -236,7 +236,7 @@ describe('ensureWorktree', () => {
   });
 });
 
-describe('removeWorktree', () => {
+describe('@SCN034 removeWorktree', () => {
   it('runs teardown, then removes the worktree and its local branch', () => {
     const teardown = node("require('fs').writeFileSync('../teardown.log', process.cwd())");
     const repo = repository({ files: manifest({ teardown }) });
@@ -308,7 +308,7 @@ describe('removeWorktree', () => {
   });
 });
 
-describe('listWorktrees and isLinkedWorktree', () => {
+describe('@SCN034 listWorktrees and isLinkedWorktree', () => {
   it('lists the primary checkout first, then linked worktrees, from any of them', () => {
     const repo = repository();
     const head = git(repo.cwd, 'rev-parse', 'HEAD');
@@ -342,7 +342,7 @@ describe('listWorktrees and isLinkedWorktree', () => {
   });
 });
 
-describe('fastForwardPrimary', () => {
+describe('@SCN034 fastForwardPrimary', () => {
   it('moves a primary that is on the default branch and behind, also when asked from a worktree', () => {
     const repo = repository();
     const { path: worktree } = ensureWorktree({ cwd: repo.cwd, branch: '7-new-thing', base: 'main' });

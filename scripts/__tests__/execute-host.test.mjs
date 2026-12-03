@@ -113,7 +113,7 @@ const spawnRequest = (overrides = {}) => ({
 
 const denialOf = (request) => validateHostRequest(request).deny;
 
-describe('validateHostRequest', () => {
+describe('@SCN007 validateHostRequest', () => {
   it.each([
     ['start', 'starter'],
     ['implement', 'spec-implementer'],
@@ -195,7 +195,7 @@ describe('validateHostRequest', () => {
   });
 });
 
-describe('hostResponse', () => {
+describe('@SCN007 hostResponse', () => {
   it('echoes the schema version, session and sequence number of the request it answers', () => {
     const request = { schemaVersion: 1, session: SESSION, n: 7, kind: 'spawn' };
     expect(hostResponse(request, { ok: true, agentId: 'agent-7' })).toEqual({
@@ -207,7 +207,7 @@ describe('hostResponse', () => {
   });
 });
 
-describe('summarizeToolCall', () => {
+describe('@SCN007 summarizeToolCall', () => {
   it('summarizes a Bash call by its command', () => {
     expect(summarizeToolCall('Bash', { command: 'npm test -- --runInBand' })).toBe('npm test -- --runInBand');
   });
@@ -232,7 +232,7 @@ describe('summarizeToolCall', () => {
   });
 });
 
-describe('agent activity records', () => {
+describe('@SCN007 agent activity records', () => {
   it('starts an empty record pending at its first activity time', () => {
     expect(emptyAgentRecord('agent-1', 1000)).toEqual({
       schemaVersion: 1, agentId: 'agent-1', status: 'pending', toolCalls: [], latestText: '',
@@ -307,7 +307,7 @@ describe('agent activity records', () => {
   });
 });
 
-describe('controller notices', () => {
+describe('@SCN007 controller notices', () => {
   it('names the report sequence and the wait command that follows the previous report', () => {
     const text = checkInNotice({ session: SESSION, seq: 4, pluginRoot: '/opt/nmg' });
     expect(text).toContain('report 4 is waiting');
@@ -316,7 +316,7 @@ describe('controller notices', () => {
   });
 });
 
-describe('agentBody', () => {
+describe('@SCN007 agentBody', () => {
   it('strips the YAML frontmatter and keeps the body', () => {
     expect(agentBody('---\nname: starter\ndescription: x\n---\n\n# Body\n\nText\n')).toBe('# Body\n\nText\n');
   });
@@ -341,7 +341,7 @@ describe('agentBody', () => {
   });
 });
 
-describe('execute result answers', () => {
+describe('@SCN007 execute result answers', () => {
   const record = (overrides = {}) => ({
     schemaVersion: 1, claudeSessionId: SESSION, session: '11111111-1111-4111-8111-111111111111',
     status: 0, lines: ['#42: MERGED and CLOSED'], completedAt: '2026-11-08T00:00:00.000Z', ...overrides,
@@ -374,7 +374,7 @@ describe('execute result answers', () => {
   });
 });
 
-describe('shared constants', () => {
+describe('@SCN007 shared constants', () => {
   it('maps each stage to its plugin agent', () => {
     expect(STAGE_AGENTS).toEqual({
       start: 'starter',
@@ -395,7 +395,7 @@ describe('shared constants', () => {
   });
 });
 
-describe('createFileHost spawn', () => {
+describe('@SCN007 createFileHost spawn', () => {
   it('writes the spawn request and its prompt file, then returns the agent id the hooks module answered with', () => {
     const h = harness({ handler: (request) => (request.kind === 'spawn' ? { ok: true, agentId: 'agent-verify-1' } : { ok: true }) });
     expect(h.host.spawn(spawnArgs(h.root))).toEqual({ agentId: 'agent-verify-1' });
@@ -451,7 +451,7 @@ describe('createFileHost spawn', () => {
   });
 });
 
-describe('createFileHost messages to a running subagent', () => {
+describe('@SCN007 createFileHost messages to a running subagent', () => {
   it('reports append and send as true when accepted and false when refused', () => {
     const h = harness({ handler: (request) => (request.text === 'accepted'
       ? { ok: true } : { ok: false, deny: 'nmg-sdlc: subagent busy' }) });
@@ -485,7 +485,7 @@ describe('createFileHost messages to a running subagent', () => {
   });
 });
 
-describe('createFileHost waiting on a subagent', () => {
+describe('@SCN007 createFileHost waiting on a subagent', () => {
   it('wait until working returns once the subagent is running, polling in short slices', () => {
     let polls = 0;
     const h = harness({ onSleep: () => {
@@ -559,7 +559,7 @@ describe('createFileHost waiting on a subagent', () => {
   });
 });
 
-describe('createFileHost supervising session heartbeat', () => {
+describe('@SCN007 createFileHost supervising session heartbeat', () => {
   it('reports the session alive while its heartbeat is at most 60 seconds old', () => {
     const h = harness();
     expect(h.host.hostAlive()).toBe(true);
@@ -618,7 +618,7 @@ describe('createFileHost supervising session heartbeat', () => {
   });
 });
 
-describe('createFileHost finish', () => {
+describe('@SCN007 createFileHost finish', () => {
   it('removes the running-worker marker once its turn has been observed, and tolerates a repeat', () => {
     const h = harness({ handler: () => ({ ok: true, agentId: 'agent-1' }) });
     h.host.spawn(spawnArgs(h.root));
@@ -631,7 +631,7 @@ describe('createFileHost finish', () => {
 
 // #550: a settled worker behind its waiting marker already counts as "working", so the controller waits for its
 // next turn instead. These drive the real file host and the controller's wait with an injected clock and sleep.
-describe('controller wait on a settled worker behind its waiting marker (#550)', () => {
+describe('@SCN007 controller wait on a settled worker behind its waiting marker (#550)', () => {
   const POLL_MS = 250;
   const RESUME_MS = 60_000;
   const handoffFile = (h) => path.join(h.root, '.nmg-sdlc/handoffs/42-verify.json');

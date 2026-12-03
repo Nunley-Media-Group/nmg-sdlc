@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import { classifyEpicRelationships } from '../epic-relationships.mjs';
 
-describe('native epic relationship classification', () => {
+describe('@SCN006 native epic relationship classification', () => {
   const epic = {
     number: 10,
     state: 'OPEN',

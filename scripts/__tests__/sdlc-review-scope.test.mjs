@@ -87,7 +87,7 @@ function reviewWithFindings(cwd, findings = [finding('F1')]) {
 const scope = (cwd) => reviewScope({ issue: 42, cwd });
 const cli = (cwd, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' });
 
-describe('reviewScope (#551 AC16, FR27)', () => {
+describe('@SCN031 reviewScope (#551 AC16, FR27)', () => {
   it('is the review module\'s helper, re-exported by the scope script', () => {
     expect(reviewScope).toBe(reviewScopeOfReview);
   });
@@ -216,7 +216,7 @@ describe('reviewScope (#551 AC16, FR27)', () => {
   });
 });
 
-describe('sdlc-review-scope.mjs command line', () => {
+describe('@SCN031 sdlc-review-scope.mjs command line', () => {
   it('prints the scoped result as JSON and exits 0', () => {
     const { cwd, head } = project();
     reviewWithFindings(cwd);

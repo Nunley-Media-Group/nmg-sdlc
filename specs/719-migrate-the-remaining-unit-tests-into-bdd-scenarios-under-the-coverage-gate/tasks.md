@@ -34,8 +34,17 @@
 - FR4: `test-layers-report` shows no after-coverage count below its baseline; its numbers are in the pull request.
 - No shipped file changes, so `scripts/check-version-bump.mjs` reports `version_bump_not_needed` and `CHANGELOG.md` is unchanged.
 
+### T004: Pair the Unmatched Unit Test Files with Scenarios
+
+**File(s)**: `scripts/__tests__/`, `scripts/test-layers-allowlist.json`, `specs/719-migrate-the-remaining-unit-tests-into-bdd-scenarios-under-the-coverage-gate/feature.gherkin`, `CHANGELOG.md`, `README.md`, `VERSION`, `package.json`, `.claude-plugin/plugin.json`
+**Type**: Modify
+**Depends**: T003
+**Acceptance**:
+- FR5: each of the 36 files cites its scenario tag, `node scripts/check-test-layers.mjs --root .` reports no violation with an empty allowlist, and the whole suite passes.
+
 ## Change History
 
 | Issue | Date | Summary |
 |-------|------|---------|
 | #719 | 2026-12-03 | Initial tasks |
+| #719 | 2026-12-03 | Add T004 |

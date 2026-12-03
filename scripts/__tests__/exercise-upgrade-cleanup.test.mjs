@@ -160,7 +160,7 @@ afterEach(() => {
   }
 });
 
-describe('v2 exact runner-artifact cleanup exercise (issue #151)', () => {
+describe('@SCN016 v2 exact runner-artifact cleanup exercise (issue #151)', () => {
   test('removes all exact files and owned lines while preserving remote metadata and unrelated project bytes', () => {
     const root = makeProject();
     write(root, 'sdlc-config.json', '{"doNotParse":true}\n');

@@ -56,7 +56,7 @@ function deadPid() {
   return child.pid;
 }
 
-describe('sdlc-merge-queue.mjs command line', () => {
+describe('@SCN029 sdlc-merge-queue.mjs command line', () => {
   it('re-exports the shared-state queue functions', () => {
     expect(queueModule.enterMergeQueue).toBe(sharedState.enterMergeQueue);
     expect(queueModule.leaveMergeQueue).toBe(sharedState.leaveMergeQueue);

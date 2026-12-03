@@ -98,7 +98,7 @@ afterEach(() => {
   for (const root of temporaryRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('upgrade sealed-spec recovery exercise', () => {
+describe('@SCN017 upgrade sealed-spec recovery exercise', () => {
   test('prepares one exact stranded tree without changing the index, refs, or unrelated dirt', () => {
     const { work } = fixture();
     const sourceCommit = addSourceBranch(work, 'sealed-source', 'approved');

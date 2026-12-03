@@ -30,7 +30,7 @@ const forbiddenDraftArtifact = path.join(repoRoot, 'scripts', '__fixtures__', 's
 const writeSpecArtifact = path.join(repoRoot, 'scripts', '__fixtures__', 'skill-exercise', 'write-spec', 'artifacts', 'write-spec-pass.json');
 const forbiddenWriteSpecArtifact = path.join(repoRoot, 'scripts', '__fixtures__', 'skill-exercise', 'write-spec', 'artifacts', 'forbidden-obligations-fail.json');
 
-describe('skill exercise rubric evaluator', () => {
+describe('@SCN036 skill exercise rubric evaluator', () => {
   test('passing draft-issue feature artifact passes all applicable criteria', () => {
     const artifact = `# Add audit-ready deployment summaries
 
@@ -330,7 +330,7 @@ Done.`);
   });
 });
 
-describe('Claude Code exercise surface', () => {
+describe('@SCN036 Claude Code exercise surface', () => {
   test.each([
     ['name: status\ndescription: "Status."', 'pass'],
     ['name: status\nmodel: haiku\ndescription: "Status."', 'pass'],

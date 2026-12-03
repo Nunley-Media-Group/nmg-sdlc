@@ -76,7 +76,7 @@ function legacyLease(root, { pid = 42 } = {}) {
   return lease;
 }
 
-describe('controller lease', () => {
+describe('@SCN026 controller lease', () => {
   test('acquires one canonical project writer and permits only its run identity', () => {
     const root = makeRoot();
     const lease = acquireControllerLease({
@@ -150,7 +150,7 @@ describe('controller lease', () => {
   });
 });
 
-describe('stale lease reclaim with a supervising session holder', () => {
+describe('@SCN026 stale lease reclaim with a supervising session holder', () => {
   test('reclaims when the holder pid is dead and its session has no heartbeat file', () => {
     const root = makeRoot();
     const lease = supervisedLease(root);
@@ -289,7 +289,7 @@ describe('stale lease reclaim with a supervising session holder', () => {
   });
 });
 
-describe('stale lease reclaim with a legacy controller pane holder', () => {
+describe('@SCN026 stale lease reclaim with a legacy controller pane holder', () => {
   test('reclaims a controllerPaneId-only lease whose pid is dead, with no heartbeat consulted', () => {
     const root = makeRoot();
     const lease = legacyLease(root);
@@ -331,7 +331,7 @@ describe('stale lease reclaim with a legacy controller pane holder', () => {
   });
 });
 
-describe('stale lease reclaim does not consult the Herdr pane surface', () => {
+describe('@SCN026 stale lease reclaim does not consult the Herdr pane surface', () => {
   test('the lease module names no herdr surface and lists no agents', () => {
     const libraryPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdlc-controller-lease.mjs');
     const source = fs.readFileSync(libraryPath, 'utf8');

@@ -76,7 +76,7 @@ function fixture() {
   return { root, git, head, writeReport, writeArtifact, recover };
 }
 
-describe('verification recheck from live steering and branch evidence', () => {
+describe('@SCN030 verification recheck from live steering and branch evidence', () => {
   test('external Incomplete at the current head remains actionable without run.json or one-use ledger', async () => {
     const f = fixture();
     f.writeReport('Incomplete');

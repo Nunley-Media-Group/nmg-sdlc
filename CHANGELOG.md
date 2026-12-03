@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.43.1] - 2026-12-03
+
+### Changed
+
+- Every test file of this repository now implements a `feature.gherkin` scenario. The 36 remaining unit test files are `@SCN003` to `@SCN038` scenario tests owned by spec #719, with their assertions unchanged, and `scripts/test-layers-allowlist.json` is empty (#719)
+
 ## [4.43.0] - 2026-12-03
 
 ### Changed

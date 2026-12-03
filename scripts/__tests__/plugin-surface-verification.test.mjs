@@ -91,7 +91,7 @@ afterEach(() => {
   }
 });
 
-describe('plugin surface verification (issues #148 and #151)', () => {
+describe('@SCN022 plugin surface verification (issues #148 and #151)', () => {
   it('maps exactly ten valid Gherkin scenarios one-to-one to AC1 through AC10', () => {
     const specRoot = path.join(repoRoot, 'specs', '151-remove-the-automated-sdlc-loop-and-unattended-mode');
     const requirements = fs.readFileSync(path.join(specRoot, 'requirements.md'), 'utf8');

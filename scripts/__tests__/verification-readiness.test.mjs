@@ -123,7 +123,7 @@ function satisfiedReadiness(overrides = {}) {
   };
 }
 
-describe('check identity resolution', () => {
+describe('@SCN038 check identity resolution', () => {
   const check = (name, workflow, state = 'SUCCESS') => ({ name, workflow, state });
 
   it('reconstructs workflow-qualified identities from authoritative fields', () => {
@@ -173,7 +173,7 @@ describe('check identity resolution', () => {
   });
 });
 
-describe('verification readiness contract', () => {
+describe('@SCN038 verification readiness contract', () => {
   it('preserves ordinary Pass delivery without a readiness marker', () => {
     expect(inspectVerificationReadiness({
       content: report('Pass'),
@@ -475,7 +475,7 @@ describe('verification readiness contract', () => {
   });
 });
 
-describe('final delivery validation marker', () => {
+describe('@SCN038 final delivery validation marker', () => {
   it('pins final evidence to issue, PR, spec, head, and declared identities', () => {
     const evidence = [satisfiedItem({ headSha: HEAD_2 })];
     const body = marker('nmg-sdlc-delivery-validation', {
@@ -501,7 +501,7 @@ describe('final delivery validation marker', () => {
   });
 });
 
-describe('verification readiness CLI', () => {
+describe('@SCN038 verification readiness CLI', () => {
   let root;
 
   beforeEach(() => {
