@@ -4,7 +4,7 @@
 **Author**: NMG
 **Related Spec**: specs/464-run-each-sdlc-step-on-its-assigned-claude-code-model/
 
-# File: scripts/__tests__/sdlc-execute.test.mjs
+# File: scripts/__tests__/sdlc-execute.test.mjs; scripts/__tests__/sdlc-execute-dispatch.test.mjs
 # Generated from: specs/470-fix-sdlc-execute-closing-worker-panes-while-their-background-work-runs/requirements.md
 Feature: Fix sdlc-execute closing worker panes while their background work runs
 
