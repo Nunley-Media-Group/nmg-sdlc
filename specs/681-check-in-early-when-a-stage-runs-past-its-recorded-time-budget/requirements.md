@@ -68,6 +68,44 @@ Check-ins come on a fixed interval (default 300 s) or after a fixed one-hour lon
 **Then** that in-flight entry has `budget: { expectedSeconds, thresholdSeconds, elapsedSeconds, overBudget }`, with elapsed time measured from the record's `updatedAt`
 **And** an entry without a budget, or whose controller is not running, has `budget: null`
 
+### AC9: Declared conventions are followed by the implement stage
+
+**Given** a project whose structure steering has a `## File-Size and Code-Shape Conventions` section
+**When** the implement stage changes files
+**Then** before handing off it checks each changed file against that section and repairs or reports any breach
+**And** a project without the section behaves as before
+**And** in this repository the 900-line assertion on the four `/sdlc-execute` controller test files is removed from `scripts/__tests__/repository-surfaces.test.mjs` and declared in `steering/snippets/project-structure.md`
+
+Scenario: spec 584 `@SCN018`; spec 643 `@SCN007`.
+
+### AC10: CI's checks run at implement and at the gate
+
+**Given** the checks `.github/workflows/nmg-sdlc-verify.yml` ran: test layers, plugin surface, current specs and the version moved past the base branch
+**When** the implement stage and the pre-merge gate run
+**Then** each is a registered validation: `repository.test-layers`, `repository.plugin-surface`, `repository.current-specs`, and `repository.version`
+**And** `repository.version` runs at the gate only, because the version is prepared at the head of the merge queue after implement
+**And** `.github/workflows/nmg-sdlc-verify.yml` is removed
+
+Scenario: spec 584 `@SCN014`; spec 591 `@SCN017`.
+
+### AC11: No whole-suite run, and the contract tests always run
+
+**Given** a change at the pre-merge gate
+**When** the gate runs its tests
+**Then** it runs the selected tests and always runs `repository.contract-tests`: the `*-contract.test.mjs` files and `repository-surfaces.test.mjs`
+**And** no stage and no CI job runs the whole Jest suite
+
+Scenario: spec 584 `@SCN014`; spec 643 `@SCN007`.
+
+### AC12: Every project gets the model, with an upgrade path
+
+**Given** a project that uses nmg-sdlc and has no conventions section, or has merge-blocking checks that run only in CI
+**When** `/sdlc-upgrade-project` audits it
+**Then** the trusted-gate item reports those findings and applies repairs only on per-group approval, and never rewrites a project's CI workflow without it
+**And** onboarding guidance gives a new project the same model
+
+Scenario: spec 584 `@SCN015`, `@SCN016`, `@SCN017`.
+
 ## Functional Requirements
 
 | ID | Requirement | Priority | Acceptance |
@@ -77,6 +115,10 @@ Check-ins come on a fixed interval (default 300 s) or after a fixed one-hour lon
 | FR3 | `sdlc-status --json` shows each in-flight stage's budget when one applies | Should | AC8 |
 | FR4 | The history is written under the shared-state lock with an atomic write | Must | AC1 |
 | FR5 | `over_budget` is documented in `workflows/execute/WORKFLOW.md` and `README.md` | Must | AC4 |
+| FR6 | A green registered gate at the exact head is sufficient evidence to merge; no CI job runs a check the gate does not | Must | AC10, AC11 |
+| FR7 | File-size and code-shape conventions are declared in structure steering, not asserted by a test | Must | AC9 |
+| FR8 | The always-run contract test set is declared in steering and stays small | Must | AC11 |
+| FR9 | `/sdlc-upgrade-project` and onboarding carry the model to every project | Must | AC12 |
 
 ## Out of Scope
 
@@ -90,3 +132,4 @@ Check-ins come on a fixed interval (default 300 s) or after a fixed one-hour lon
 | Issue | Date | Summary |
 |-------|------|---------|
 | #681 | 2026-12-01 | Initial feature spec |
+| #681 | 2026-12-03 | Owner direction during delivery: AC9–AC12 and FR6–FR9 (verify is trusted). Their scenarios are in specs 584, 591 and 643, where the tests are kept |
