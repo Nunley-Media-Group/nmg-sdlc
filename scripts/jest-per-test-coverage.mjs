@@ -2,6 +2,7 @@
 /** Per-test coverage command for this repository (declared by steering/test-coverage.json).
  *
  * Usage: node scripts/jest-per-test-coverage.mjs <repo-relative test file or directory>...
+ *        NMG_SDLC_COVERAGE_ALL=1 node scripts/jest-per-test-coverage.mjs
  *
  * A directory stands for the Jest test files under it (`.mjs` files under `__tests__/`, or named `*.test.mjs` or
  * `*.spec.mjs`, outside node_modules and __fixtures__), so a selected directory runs as its test files.
@@ -24,7 +25,9 @@
  *   to run reports `(suite):failed`.
  *
  * Arguments are the selected test ids: each is read as a path with any `::` suffix, a leading `./`, `.` segments and a
- * trailing `/` removed. Exit status: 2 for a usage error (no arguments or a path that is not repository-relative); 1 when Jest produced no
+ * trailing `/` removed. With no arguments and NMG_SDLC_COVERAGE_ALL=1, which the test-layer migration sets, every Jest
+ * test file under scripts/ is reported; named ids always win over that signal. Exit status: 2 for a usage error (no
+ * arguments without that signal, or a path that is not repository-relative); 1 when Jest produced no
  * results or coverage for a file, or when any test failed (the report is still printed when it can be built); 0
  * otherwise. */
 import { spawnSync } from 'node:child_process';
@@ -33,6 +36,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isCliEntry } from './plugin-controller-path.mjs';
+import { COVERAGE_ALL_ENV } from './test-coverage.mjs';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptsDir, '..');
@@ -188,14 +192,29 @@ function testFileArgument(id) {
   return isRepoRelative(normalized) ? normalized : null;
 }
 
-export function main(ids) {
-  if (ids.length === 0) usage('jest-per-test-coverage: no test files given');
-  const files = ids.map((id) => {
+/**
+ * The test files one run reports, as `{ files }`, or `{ usage }` with the message of a usage error. Named ids are
+ * reported as given. With no ids, NMG_SDLC_COVERAGE_ALL=1 stands for every Jest test file under scripts/; without it
+ * the run is a usage error, so a caller that names nothing never gets the whole suite by accident.
+ */
+export function requestedTestFiles(ids, env = process.env, root = repoRoot) {
+  if (ids.length === 0) {
+    if (env[COVERAGE_ALL_ENV] !== '1') return { usage: 'jest-per-test-coverage: no test files given' };
+    return { files: expandTestPaths(['scripts'], root) };
+  }
+  const files = [];
+  for (const id of ids) {
     const file = testFileArgument(id);
-    if (file === null) usage(`jest-per-test-coverage: not a repository-relative path: ${JSON.stringify(id)}`);
-    return file;
-  });
-  const unique = [...new Set(expandTestPaths(files))];
+    if (file === null) return { usage: `jest-per-test-coverage: not a repository-relative path: ${JSON.stringify(id)}` };
+    files.push(file);
+  }
+  return { files: [...new Set(expandTestPaths(files, root))] };
+}
+
+export function main(ids) {
+  const request = requestedTestFiles(ids);
+  if (request.usage) usage(request.usage);
+  const unique = request.files;
   if (unique.length === 0) {
     process.stderr.write('jest-per-test-coverage: the given directories hold no test files\n');
     process.exitCode = 1;

@@ -9,7 +9,7 @@ import { explainSelection, selectionPreview } from "./sdlc-selection-explanation
 import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, unaccountedPaths, fallbackPathsOf, versionOnlyBetween, versionOnlyChanges } from "./sdlc-test-selection.mjs";
 import { StageModelsError } from "./stage-models.mjs";
 import { loadStageModels } from "./stage-models-file.mjs";
-import { COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
+import { COVERAGE_ALL_ENV, COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
 import { CANCEL_GRACE_MS, terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from "./process-supervision.mjs";
 
 const SAFE_ENV = ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
@@ -519,6 +519,8 @@ async function coverageCheck({ projectRoot, issue, baseRef, paths, tests, envKey
   }
   const env = Object.fromEntries(SAFE_ENV.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
   for (const key of envKeys) if (process.env[key] !== undefined) env[key] = process.env[key];
+  // The gate reports only the selected tests: the whole-suite signal of the test-layer migration never reaches it.
+  delete env[COVERAGE_ALL_ENV];
   let report;
   let held = null;
   try {
