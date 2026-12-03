@@ -725,7 +725,7 @@ Delivery also requires `CHANGELOG.md` with a `## [Unreleased]` heading. Onboardi
 
 The managed contribution gate correlates the current issue, singular spec identity, affected paths, steering alignment, verification evidence, and guide discoverability. Its documented reduced-evidence exceptions have path-validated predicates; they do not waive project CI or human review. Superseded rewrite-only behavior may use the explicit repository-rewrite contract, never a fabricated issue owner.
 
-This repository's merge evidence is its registered gate. Implement and the gate run the selected tests, the repository contract tests, the kept-layer check, plugin-surface validation, current-spec validation and, at the gate, the version check (see [A trusted gate](#a-trusted-gate)). CI keeps only the contribution gate, the skill-inventory audit and the post-merge marketplace sync. Local tests prove the source checkout; a fresh installed session proves installed discovery; actual consumer delivery proves smoke behavior. Keep those evidence layers separate.
+This repository's merge evidence is its registered gate. Implement and the gate run the selected tests, the repository contract tests, the kept-layer check, plugin-surface validation, current-spec validation, the skill-inventory audit when skill or reference text changes and, at the gate, the version check (see [A trusted gate](#a-trusted-gate)). CI keeps only the contribution gate and the post-merge marketplace sync. Local tests prove the source checkout; a fresh installed session proves installed discovery; actual consumer delivery proves smoke behavior. Keep those evidence layers separate.
 
 ## Contributing
 

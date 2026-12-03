@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.43.0] - 2026-12-03
+
+### Changed
+
+- This repository runs its skill-inventory audit as registered validations instead of a CI workflow: `repository.skill-inventory-tests`, `repository.skill-inventory` and the new `repository.skill-inventory-fresh` (`scripts/check-skill-inventory-fresh.mjs`, which fails when the committed baseline differs from a fresh scan) run when a workflow, agent, reference or audit file changes, and always at the full tier. `.github/workflows/skill-inventory-audit.yml` is removed, so CI keeps only the contribution gate and the marketplace sync (#718)
+
 ## [4.42.0] - 2026-12-03
 
 ### Added

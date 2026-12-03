@@ -143,5 +143,5 @@ Feature: Scope the pre-merge gate's tests and smoke to the change
   Scenario: This repository is on the trusted-gate model
     Given this repository
     When trusted-gate detection runs
-    Then it reports no missing conventions section and only the CI steps the owner kept
+    Then it proposes nothing: no missing conventions section and no CI-only step
     And structure steering declares the size convention for the four controller test files
