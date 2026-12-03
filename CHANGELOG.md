@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.42.0] - 2026-12-03
+
 ### Added
 
 - A green registered gate is now the merge evidence. This repository's implement stage and pre-merge gate run the checks its CI ran: `repository.test-layers`, `repository.plugin-surface` (with `--claude-validate`), `repository.current-specs`, the new `repository.version` version-bump check (`scripts/check-version-bump.mjs`, at the gate only), and `repository.contract-tests`, which always runs the repository contract tests beside the selected tests. The `nmg-sdlc contract verification` CI workflow, including its whole-suite Jest run, is removed (#681)
