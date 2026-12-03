@@ -10,6 +10,7 @@ import { requiredSurfaces } from '../../src/sdlc-test-selection.mjs';
 import { expandEntries, loadTestCoverageConfig, validateCoverageReport } from '../test-coverage.mjs';
 import { detectVerificationScope } from '../verification-scope.mjs';
 import { detectTrustedGate } from '../trusted-gate.mjs';
+import { checkTestLayers } from '../check-test-layers.mjs';
 import { jestArguments } from '../jest-per-test-coverage.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -270,5 +271,16 @@ describe('this repository runs the skill-inventory audit as registered validatio
     const tech = read('steering/snippets/project-tech.md');
     expect(tech).toContain('the managed contribution-evidence gate and the marketplace pointer sync');
     for (const id of Object.keys(commands)) expect(tech).toContain(`\`${id}\``);
+  });
+});
+
+describe('this repository keeps only the bdd test layer (#719)', () => {
+  it('@SCN001 the kept set is exactly bdd', () => {
+    const layers = JSON.parse(fs.readFileSync(path.join(repoRoot, 'steering', 'test-layers.json'), 'utf8'));
+    expect(layers.kept).toEqual(['bdd']);
+  });
+
+  it('@SCN002 no test breaks the kept-layer rule', () => {
+    expect(checkTestLayers(repoRoot)).toMatchObject({ ok: true, kept: ['bdd'], violations: [] });
   });
 });
