@@ -1190,7 +1190,12 @@ export const register: Register = on => {
         void $.prompt.submit({ text: FINISHED_EXIT_PROMPT })
       }
     }
-    if (suggest) void suggestNext($, turnSeq)
+    // A suggestion is attempted once per nmg-sdlc turn: a later turn that no /sdlc-* prompt started, such as a task
+    // notification, a scheduled trigger or a peer message, suggests nothing (#683, FR1).
+    if (suggest) {
+      sdlcTurn = false
+      void suggestNext($, turnSeq)
+    }
     return done
   })
 }

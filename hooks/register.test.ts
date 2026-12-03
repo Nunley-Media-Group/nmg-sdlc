@@ -2181,6 +2181,22 @@ describe('prompt-box suggestion (#683)', () => {
     expect(world.suggestions).toEqual([])
   })
 
+  // @SCN004 (FR1): a later turn that no /sdlc-* prompt started, after an nmg-sdlc turn already suggested, runs no status.
+  for (const kind of ['task-notification', 'scheduled-trigger', 'peer-send-message'] as const) {
+    test(`@SCN004 #683 a ${kind} turn after an nmg-sdlc turn runs no status and suggests nothing`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      await typedCommand($, world, 'sdlc-status')
+      await sdlcTurnEnd($, world)
+      expect(world.suggestions).toEqual(['/sdlc-execute #683'])
+      await $.prompt.submit({ text: 'done', wait: false, origin: { kind } } as never)
+      await world.clock.advance(5)
+      await sdlcTurnEnd($, world)
+      expect(statusRuns(world)).toHaveLength(1)
+      expect(world.suggestions).toEqual(['/sdlc-execute #683'])
+    })
+  }
+
   // @SCN005 (FR2): a headless session, whose tool list lacks AskUserQuestion, runs no status and suggests nothing.
   test('@SCN005 #683 a headless session runs no status and suggests nothing', async ($, on) => {
     const world = engine(on, { interactive: false, surfaces: [] })
