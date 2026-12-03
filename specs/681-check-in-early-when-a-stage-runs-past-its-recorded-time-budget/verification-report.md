@@ -5,13 +5,13 @@
 **Reviewer**: Claude (nmg-sdlc verify worker, gate phase)
 **Scope**: Implementation verification against spec
 
-**Verification head**: 898a3ada7482437e5a6e5daa6cff9a4a9c833cc5
+**Verification head**: 8001da0c3b56725f4293d6afd9dc6a165b1ac35a
 
 ---
 
 ## Executive Summary
 
-The review of head `7115cfc5a50ac08abb84980f74f0619f9f88b0dd` passed with no finding above `info`. Since then the branch has gained only the delivery version step (`VERSION`, `package.json`, `.claude-plugin/plugin.json`, `CHANGELOG.md`). At the queue head the pre-merge gate passed. The selected contract tests were carried from the implement run. Coverage of the selected tests reached every changed executable line (97/97). The live smoke delivery of smoke issue #422 merged PR #424 and closed the issue.
+The review of head `7115cfc5a50ac08abb84980f74f0619f9f88b0dd` passed with no finding above `info`. A first gate passed at `898a3ada`. Since then, commit `8001da0c` moved the #470 and #574 describe blocks out of `sdlc-execute-supervision.test.mjs` into `sdlc-execute-dispatch.test.mjs` and `sdlc-execute.test.mjs`, which keeps that file under the 900-line limit. It also amended the spec 470 file header to match. No production code changed. At the queue head `8001da0c`, the pre-merge gate ran again and passed. The 7 selected contract tests ran fresh (none were carried) and covered every changed executable line (97/97). The live smoke delivery of the newly provisioned smoke issue #425 merged PR #427 and closed the issue.
 
 | Category | Score (1-5) |
 |----------|-------------|
@@ -48,10 +48,10 @@ The review of head `7115cfc5a50ac08abb84980f74f0619f9f88b0dd` passed with no fin
 
 ## Deterministic Steering Artifact and Ceiling
 
-- Artifact: `.nmg-sdlc/verification/681.json`, generated 2026-12-03T16:14:47Z for head `898a3ada7482437e5a6e5daa6cff9a4a9c833cc5` (clean tree). The run started at 15:59:21Z and took 926 s.
+- Artifact: `.nmg-sdlc/verification/681.json` for head `8001da0c3b56725f4293d6afd9dc6a165b1ac35a` (clean tree). The run started at 2026-12-03T16:42:26Z and took 1005 s.
 - Coverage: declared 6, recorded 6, complete: true. There were no missing, duplicate or unknown results.
 - Ceiling: none. No selection rejection.
-- Selection: `selected` via `claude:opus` (medium). The stored selection was reused. It names 5 tests and the surfaces `execute` and `script-assets`.
+- Selection: `selected` via `claude:opus` (medium). The selection was stored by `--mode select` before the gate and reused by it. It names 7 tests and the surfaces `execute` and `script-assets`, and both required surfaces were selected.
 
 ---
 
@@ -114,24 +114,26 @@ Functional requirements FR1–FR5, design paths DP1–DP9 and consumers C1–C5 
 - Test-layer findings: none. Only the `bdd` layer is kept. The branch removed two entries from `scripts/test-layers-allowlist.json` and adds no non-kept test type.
 - Test execution: Pass
 
-### Test Results (gate at `898a3ada7482437e5a6e5daa6cff9a4a9c833cc5`)
+### Test Results (gate at `8001da0c3b56725f4293d6afd9dc6a165b1ac35a`)
+
+No result was carried or reused in this run. Every applicable validation ran at this head.
 
 | Validation | Tier | Selection | Status | Duration | Notes |
 |------------|------|-----------|--------|----------|-------|
-| `repository.tests` | change | claude:opus, selected, 5 tests | Passed (**carried**) | 62.8 s (at `7115cfc5a50ac08abb84980f74f0619f9f88b0dd`) | Carried from the implement run at head `7115cfc5a50ac08abb84980f74f0619f9f88b0dd` (generated 2026-12-03T15:45:48Z). Since then only version-step files changed. Selected tests: `sdlc-execute-supervision`, `sdlc-execute-supervisor`, `sdlc-shared-state`, `sdlc-status`, `test-layers-contract`. Coverage: 97/97 changed lines hit, 0 uncovered. |
+| `repository.tests` | change | claude:opus, selected, 7 tests | Passed (ran) | 89.4 s | Selected tests: `sdlc-execute-dispatch`, `sdlc-execute-supervision`, `sdlc-execute-supervisor`, `sdlc-execute`, `sdlc-shared-state`, `sdlc-status`, `test-layers-contract`. Coverage: 97/97 changed lines hit, 0 uncovered. |
 | `repository.plugin-tests` | change | — | Skipped (not applicable) | — | No `hooks/` or `src/` path changed |
-| `repository.nmg-sdlc-smoke` | — | surface `execute` selected | Passed | 779.9 s | Delivered smoke issue #422: PR #424 MERGED at `7274df5c746d21ee3a1d73bb2acd8ddbfe411a29` and the issue is CLOSED |
+| `repository.nmg-sdlc-smoke` | — | surface `execute` selected | Passed (ran) | 704.8 s | Delivered smoke issue #425: PR #427 MERGED with head `b5939e8b85469c3e3a89c29fd7c1b3481571a7de`, and the issue is CLOSED |
 | `repository.tests.full` | full | — | Skipped before merge | — | `/sdlc-verify-full` only |
 | `repository.plugin-tests.full` | full | — | Skipped before merge | — | `/sdlc-verify-full` only |
 | `repository.nmg-sdlc-smoke.full` | full | — | Skipped before merge | — | `/sdlc-verify-full` only |
 
 ### Real Smoke Lifecycle Evidence
 
-- Selection named `execute` and no interactive smoke surface. There was no `.nmg-sdlc/smoke/provisioned.json` in this worktree, so a fresh issue was provisioned through the real interactive workflows in a detached tmux session (`claude --plugin-dir <this checkout>`):
-  - `/sdlc-draft-issue <provision.need>`: the plan was approved and smoke issue #422 "Add greeting_uuid5 library helper" was drafted. **Permission block recorded:** the smoke session's auto mode blocked the plan-named `gh issue create --title "Add greeting_uuid5 library helper" --body-file <session scratchpad>/issue-body.md --label enhancement --milestone v3`. That exact command, scoped with `-R Nunley-Media-Group/nmg-sdlc-smoke`, was then run in the same session with the `!` prefix, as `steering/snippets/project-smoke.md` §8 permits.
-  - `/sdlc-write-spec #422`: the spec plan was approved. Spec PR #423 "docs: approve spec for #422" merged and #422 got `spec-created`. **Finished** was chosen.
-- Provisioning record: `.nmg-sdlc/smoke/provisioned.json` (issue 422).
-- The gate cloned the smoke repository, recorded the closing-PR baseline, ran `/sdlc-execute #422` headless and confirmed PR #424 MERGED with the issue CLOSED.
+- The selection named `execute` and no interactive smoke surface. The recorded smoke issue #422 had already been delivered and was CLOSED, so a fresh issue was provisioned. This used the real interactive workflows in a detached tmux session (`claude --plugin-dir <this checkout>`) in a fresh `--single-branch` clone:
+  - `/sdlc-draft-issue <provision.need>`: smoke issue #425 "Add greeting_without_vowels library helper" (enhancement, milestone v3) was drafted, and its plan was approved. **Permission block recorded:** the smoke session's auto mode blocked the plan-named `gh issue create --title "Add greeting_without_vowels library helper" --body-file <session scratchpad>/body.md --label enhancement --milestone v3`. That exact command, scoped with `-R Nunley-Media-Group/nmg-sdlc-smoke`, was then run in the same session with the `!` prefix, as `steering/snippets/project-smoke.md` §8 permits. The command stayed inside the smoke repository.
+  - `/sdlc-write-spec #425`: the spec plan was approved. Spec PR #426 "docs: approve spec for #425" merged, and #425 got the `spec-created` label. **Finished** was chosen.
+- Provisioning record: `.nmg-sdlc/smoke/provisioned.json` (issue 425). The tmux session was killed and the clone was removed.
+- The gate cloned the smoke repository and recorded the empty closing-PR baseline for #425. It then ran `/sdlc-execute #425` headless (session `2dcd749e-9de6-47c5-9f84-a059f6e19d41`) and confirmed that PR #427 MERGED (2026-12-03T16:57:33Z) and that the issue is CLOSED.
 
 ---
 
@@ -139,8 +141,8 @@ Functional requirements FR1–FR5, design paths DP1–DP9 and consumers C1–C5 
 
 | Gate | Status | Evidence |
 |------|--------|----------|
-| Contract tests (`repository.tests`) | Pass | Carried from `7115cfc5`; 5 selected tests; coverage 97/97 |
-| Live smoke project | Pass | #422 delivered via PR #424 |
+| Contract tests (`repository.tests`) | Pass | 7 selected tests ran at `8001da0c`; coverage 97/97 |
+| Live smoke project | Pass | #425 delivered via PR #427 |
 | Hooks module tests | Not applicable | No hooks/src change |
 | Claude Code plugin surface / skill inventory / git hygiene | Pass (implement evidence) | Recorded in the implement handoff; not re-run in this gate |
 
