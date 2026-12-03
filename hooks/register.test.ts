@@ -25,6 +25,10 @@ type World = {
   plans: string[]
   prompts: { text: string; asUser?: true }[]
   toasts: string[]
+  // What `prompt.suggest` was given, in order (#683).
+  suggestions: string[]
+  // How the `sdlc-status.mjs --json` run answers (#683): an exit code and stdout, or a rejected run.
+  status: { exitCode: number; stdout: string } | { throws: string }
   // How `ui.notify` answers (#678): sent, refused as `isSent: false`, or denied so the call rejects.
   notify: 'sent' | 'refused' | 'denied'
   notices: Record<string, unknown>[]
@@ -91,7 +95,8 @@ function fsKey(path: string): string {
 function engine(on: On, { interactive = true, surfaces = interactive ? ['terminal'] : [], env = {} as Record<string, string> }:
   { interactive?: boolean; surfaces?: string[]; env?: Record<string, string> } = {}): World {
   const world: World = {
-    plans: [], prompts: [], toasts: [], notify: 'sent', notices: [], renders: [], draft: '', renderFails: false, bash: [], bashInputs: [],
+    plans: [], prompts: [], toasts: [], suggestions: [], status: { exitCode: 0, stdout: statusJson('/sdlc-execute #683') },
+    notify: 'sent', notices: [], renders: [], draft: '', renderFails: false, bash: [], bashInputs: [],
     files: {}, writes: [], seen: [], envSet: {},
     sessionModel: 'claude-sonnet-5-5', surfaces: [...surfaces], toolsFail: false, planFails: false, enterPlanMode: 'entered', enterPlanCalls: 0,
     steps: [], origins: [], configWrites: [], modelFails: false, check: 'allow', asks: 0,
@@ -173,8 +178,15 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     return { value: { isSent: world.notify === 'sent' } as never }
   })
   on('ui.log', () => ({ value: undefined }))
+  on('prompt.suggest', (_, e) => { world.suggestions.push(e.text); return { isShown: true } as never })
   on('process.run', (_, e) => {
     world.renders.push([...e.argv])
+    if (e.argv[1]?.endsWith('/scripts/sdlc-status.mjs')) {
+      // A rejected run stands for a status script that cannot start (#683).
+      const answer = world.status
+      if ('throws' in answer) return { deny: answer.throws } as never
+      return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv[0] === 'gh' && e.argv[1] === 'pr' && e.argv[2] === 'checks') {
       // A refusal stands for a command that cannot start, so the run rejects with its reason.
       const answer = world.checks
@@ -283,6 +295,30 @@ async function typed($: Dollar, world: World, text: string, kind: 'composer' | '
 
 function mergeCommand(root: string, issue: number) {
   return `node ${JSON.stringify(`${root}/scripts/publish-approved-spec.mjs`)} merge --issue ${issue} --dir specs/${issue}-slug-${issue}`
+}
+
+// The `sdlc-status.mjs --json` document that names a next action (#683).
+function statusJson(command: string, manualRepairRequired = false): string {
+  return `${JSON.stringify({ nextAction: { command, reason: 'test', manualRepairRequired } }, null, 2)}\n`
+}
+
+// The argv of each status run the hooks module made, in order (#683).
+function statusRuns(world: World): string[][] {
+  return world.renders.filter(argv => argv[1]?.endsWith('/scripts/sdlc-status.mjs'))
+}
+
+// The person's typed `/<command>` for a command the hooks module does not register: the engine parses it, so the
+// prompt carries the command (#683).
+async function typedCommand($: Dollar, world: World, command: string) {
+  await $.prompt.submit({ text: `/${command}`, command: { name: command, args: '' }, wait: false, origin: { kind: 'composer' } } as never)
+  await world.clock.advance(5)
+}
+
+// A main-loop turn of the current prompt: its model request, then its end, with the background status run settled (#683).
+async function sdlcTurnEnd($: Dollar, world: World) {
+  await step($, world)
+  await endTurn($, world)
+  await world.clock.settle()
 }
 
 // Each /sdlc-execute session gets its own id, so a bridge left by an earlier test never answers this one.
@@ -2085,4 +2121,114 @@ describe('registered validations for stage workers (#679)', () => {
   })
 
   // @SCN008 (AC8) is not exercised: the agent-record entry is written only on an allow, which needs the approve path above.
+})
+
+describe('prompt-box suggestion (#683)', () => {
+  const SCN001_CASES = [
+    { roster: ROSTERS[0], command: 'sdlc-draft-issue' },
+    { roster: ROSTERS[1], command: 'sdlc-draft-issue' },
+    { roster: ROSTERS[0], command: 'sdlc-status' },
+  ]
+  for (const { roster, command } of SCN001_CASES) {
+    // @SCN001 (AC1, FR4): a main-loop turn that ran an nmg-sdlc command runs the status script and suggests its next command.
+    test(`@SCN001 #683 the next command is suggested after a ${command} turn on a ${roster.label} roster`, async ($, on) => {
+      const world = engine(on, { interactive: roster.interactive, surfaces: roster.surfaces })
+      await start($, world, roster.interactive)
+      if (command === 'sdlc-status') await typedCommand($, world, command)
+      else await run($, world, command, '#683')
+      await sdlcTurnEnd($, world)
+      expect(statusRuns(world)).toEqual([expect.arrayContaining(['--project', CWD, '--json'])])
+      expect(statusRuns(world)[0]?.[1]).toMatch(/\/scripts\/sdlc-status\.mjs$/)
+      expect(world.suggestions).toEqual(['/sdlc-execute #683'])
+    })
+  }
+
+  // @SCN002 (AC2): a manual repair makes no suggestion.
+  test('@SCN002 #683 a manual repair makes no suggestion', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.status = { exitCode: 0, stdout: statusJson('/sdlc-verify-code', true) }
+    await typedCommand($, world, 'sdlc-status')
+    await sdlcTurnEnd($, world)
+    expect(statusRuns(world)).toHaveLength(1)
+    expect(world.suggestions).toEqual([])
+  })
+
+  // @SCN003 (AC3): a status failure makes no suggestion and shows nothing.
+  for (const [failure, status] of [
+    ['exits 1', { exitCode: 1, stdout: '' }],
+    ['exits 0 and prints "not json"', { exitCode: 0, stdout: 'not json' }],
+  ] as const) {
+    test(`@SCN003 #683 a status run that ${failure} makes no suggestion and shows nothing`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      world.status = { ...status }
+      await typedCommand($, world, 'sdlc-status')
+      await sdlcTurnEnd($, world)
+      expect(statusRuns(world)).toHaveLength(1)
+      expect(world.suggestions).toEqual([])
+      expect(world.toasts).toEqual([])
+    })
+  }
+
+  // @SCN004 (FR1): a turn from a plain typed prompt runs no status and suggests nothing.
+  test('@SCN004 #683 a turn from a plain typed prompt runs no status and suggests nothing', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    await typed($, world, 'why does the parser fail on tabs?')
+    await sdlcTurnEnd($, world)
+    expect(statusRuns(world)).toEqual([])
+    expect(world.suggestions).toEqual([])
+  })
+
+  // @SCN004 (FR1): a later turn that no /sdlc-* prompt started, after an nmg-sdlc turn already suggested, runs no status.
+  for (const kind of ['task-notification', 'scheduled-trigger', 'peer-send-message'] as const) {
+    test(`@SCN004 #683 a ${kind} turn after an nmg-sdlc turn runs no status and suggests nothing`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      await typedCommand($, world, 'sdlc-status')
+      await sdlcTurnEnd($, world)
+      expect(world.suggestions).toEqual(['/sdlc-execute #683'])
+      await $.prompt.submit({ text: 'done', wait: false, origin: { kind } } as never)
+      await world.clock.advance(5)
+      await sdlcTurnEnd($, world)
+      expect(statusRuns(world)).toHaveLength(1)
+      expect(world.suggestions).toEqual(['/sdlc-execute #683'])
+    })
+  }
+
+  // @SCN005 (FR2): a headless session, whose tool list lacks AskUserQuestion, runs no status and suggests nothing.
+  test('@SCN005 #683 a headless session runs no status and suggests nothing', async ($, on) => {
+    const world = engine(on, { interactive: false, surfaces: [] })
+    world.tools = ['Bash', 'Read']
+    await start($, world, false)
+    await typedCommand($, world, 'sdlc-status')
+    await sdlcTurnEnd($, world)
+    expect(statusRuns(world)).toEqual([])
+    expect(world.suggestions).toEqual([])
+  })
+
+  // @SCN006 (FR3): a main-loop turn of an /sdlc-execute run whose bridge is active runs no status and suggests nothing.
+  test('@SCN006 #683 a main-loop turn of an active execute bridge runs no status and suggests nothing', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root)
+    await supervise($, world, root, uuid(683))
+    world.renders.length = 0
+    await sdlcTurnEnd($, world)
+    expect(statusRuns(world)).toEqual([])
+    expect(world.suggestions).toEqual([])
+  })
+
+  // @SCN007 (FR3): text in the prompt box makes no suggestion.
+  test('@SCN007 #683 text in the prompt box makes no suggestion', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.draft = 'draft'
+    await typedCommand($, world, 'sdlc-status')
+    await sdlcTurnEnd($, world)
+    expect(statusRuns(world)).toEqual([])
+    expect(world.suggestions).toEqual([])
+  })
 })

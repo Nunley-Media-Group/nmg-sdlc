@@ -152,6 +152,8 @@ const RESULT_FILE = 'result.json'
 // Exits 0 while the pid named by its argument is running; the hooks module imports no Node built-ins.
 const PID_ALIVE_SCRIPT = 'try{process.kill(Number(process.argv[1]),0)}catch(e){process.exit(e.code==="EPERM"?0:1)}'
 const PID_CHECK_TIMEOUT_MS = 10_000
+// The `sdlc-status.mjs --json` run behind the prompt-box suggestion (#683).
+const STATUS_TIMEOUT_MS = 60_000
 
 // One write-spec run per process: plan approval may clear context, so
 // published[] must outlive the conversation. Each new /sdlc-write-spec
@@ -196,6 +198,10 @@ let mainBusy = false
 let mainIdleSince = 0
 // A headless /sdlc-execute run has no UI; its goal handshake completes before its turn ends.
 let headlessRun = false
+// Whether the turn the person's prompt started runs an nmg-sdlc command, so its end may suggest the next one (#683).
+let sdlcTurn = false
+// The main-loop model requests (turn.step) so far: a suggestion read before a later request has started is dropped (#683).
+let turnSeq = 0
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -849,6 +855,8 @@ async function runInteractive($: Engine, name: string, args: string): Promise<Co
     const modelRefusal = await executeRefusal($)
     if (modelRefusal !== null) return { text: modelRefusal, exitCode: 1 }
   }
+  // The gates have passed: this command's turn is an nmg-sdlc turn, so its end may suggest the next command (#683).
+  sdlcTurn = true
   const rendered = await render($, ['--consumer', name, '--args', args])
   if (!rendered.ok) return { text: `NMG SDLC: /${name} could not render its workflow: ${rendered.message}` }
   startInteractiveCommand(name)
@@ -868,6 +876,54 @@ async function runInteractive($: Engine, name: string, args: string): Promise<Co
     }
   })
   return {}
+}
+
+const SDLC_COMMAND_NAME_RE = /^(?:nmg-sdlc:)?sdlc-[a-z0-9]+(?:-[a-z0-9]+)*$/
+const SUGGESTED_COMMAND_RE = /^\/sdlc-\S/
+
+// True for an nmg-sdlc slash command name: `sdlc-<kebab>`, optionally under the `nmg-sdlc:` plugin prefix (#683).
+function isSdlcCommandName(name: unknown): boolean {
+  return typeof name === 'string' && SDLC_COMMAND_NAME_RE.test(name)
+}
+
+// The command to suggest in the empty prompt box, from a `sdlc-status.mjs --json` run (#683): `nextAction.command` when
+// the run exited 0, its stdout is one JSON object, the command begins `/sdlc-`, and `nextAction.manualRepairRequired`
+// is exactly false. Otherwise null. Never throws. These helpers live here, not in src/host-events.mjs, because only the
+// hooks module uses them and only hooks/register.test.ts exercises them.
+function statusSuggestion({ exitCode, stdout }: { exitCode: unknown; stdout: unknown }): string | null {
+  if (exitCode !== 0 || typeof stdout !== 'string') return null
+  let status: unknown
+  try {
+    status = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  if (status === null || typeof status !== 'object' || Array.isArray(status)) return null
+  const next = (status as { nextAction?: unknown }).nextAction
+  if (next === null || typeof next !== 'object') return null
+  const { command, manualRepairRequired } = next as { command?: unknown; manualRepairRequired?: unknown }
+  if (typeof command !== 'string' || !SUGGESTED_COMMAND_RE.test(command) || manualRepairRequired !== false) return null
+  return command
+}
+
+// Proposes the next nmg-sdlc command in the empty prompt box (#683). turn.complete does not await it, so the turn's end is
+// not delayed. The status result is dropped when a later main-loop request has started (`seq` is no longer `turnSeq`).
+// Every failure is silent: no suggestion, no toast, no log.
+async function suggestNext($: Engine, seq: number): Promise<void> {
+  try {
+    if (!(await hasUi($))) return
+    if ((await $.prompt.read()).text !== '') return
+    const cwd = await $.session.cwd()
+    const { exitCode, stdout } = await $.process.run(
+      ['node', `${$.plugin.root}/scripts/sdlc-status.mjs`, '--project', cwd, '--json'],
+      { timeoutMs: STATUS_TIMEOUT_MS },
+    )
+    const command = statusSuggestion({ exitCode, stdout })
+    if (command === null || turnSeq !== seq) return
+    await $.prompt.suggest({ text: command })
+  } catch {
+    // A status run that fails, times out, or prints nothing readable suggests nothing and shows nothing.
+  }
 }
 
 export const register: Register = on => {
@@ -898,6 +954,8 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     if ((e.origin.kind !== 'composer' && e.origin.kind !== 'bridge') || e.isMeta === true) return next(e)
     modelOverride = null
+    // The turn this prompt starts is an nmg-sdlc turn when the prompt is one of its commands; a plain prompt clears it (#683).
+    sdlcTurn = isSdlcCommandName(e.command?.name)
     const match = e.command === undefined ? parseInteractiveSlash(e.text) : null
     if (match === null) return next(e)
     const result = await runInteractive($, match.command, match.args)
@@ -916,6 +974,7 @@ export const register: Register = on => {
       }
     } else {
       mainBusy = true
+      turnSeq += 1
     }
     return yield* next(await overrideStep($, e))
   })
@@ -1104,6 +1163,10 @@ export const register: Register = on => {
     }
     mainBusy = false
     mainIdleSince = await $.clock.now()
+    // The turn suggests the next command only when it ran an nmg-sdlc command and no goal, write-spec continuation,
+    // Finished exit or execute bridge follows its end (#683).
+    const suggest = sdlcTurn && execute.pendingIssues === null && !writeSpec.pending && !writeSpec.exitPending
+      && (bridge === null || bridge.finished)
     if (execute.pendingIssues !== null) {
       const issues = execute.pendingIssues
       execute.pendingIssues = null
@@ -1126,6 +1189,12 @@ export const register: Register = on => {
         exitNudged = true
         void $.prompt.submit({ text: FINISHED_EXIT_PROMPT })
       }
+    }
+    // A suggestion is attempted once per nmg-sdlc turn: a later turn that no /sdlc-* prompt started, such as a task
+    // notification, a scheduled trigger or a peer message, suggests nothing (#683, FR1).
+    if (suggest) {
+      sdlcTurn = false
+      void suggestNext($, turnSeq)
     }
     return done
   })
