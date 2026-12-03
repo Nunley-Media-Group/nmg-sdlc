@@ -26,6 +26,10 @@ No production code changes. The migration is the batch loop of `workflows/upgrad
 3. Per batch: `test-layers-batch begin`, edit only that batch's file and its paired feature, `test-layers-batch gate`.
 4. `sdlc-upgrade.mjs test-layers-report --root .`.
 
+## Outcome of the 2026-12-03 Run
+
+`test-layers-candidates` recorded the baseline (99 test files, 21225 lines, 8503 branches, 2266 outcomes) and listed 0 batches and 36 unmatched unit files: none duplicates a single `bdd` test and none pairs with a `.feature` file. No batch was begun, so no test was converted or deleted. `test-layers-report` returned `ok: true` with no accepted and no refused batch. The 36 files stay in `scripts/test-layers-allowlist.json` until each is paired with a scenario, which is authoring work outside this migration.
+
 ## Alternatives Considered
 
 | Option | Decision | Reason |

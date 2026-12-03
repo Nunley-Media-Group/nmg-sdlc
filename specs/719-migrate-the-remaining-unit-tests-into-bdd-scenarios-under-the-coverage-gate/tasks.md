@@ -27,12 +27,12 @@
 
 ### T003: Implement the Scenarios and Report
 
-**File(s)**: `scripts/__tests__/repository-surfaces.test.mjs`, `CHANGELOG.md`, `VERSION`, `package.json`, `.claude-plugin/plugin.json`
+**File(s)**: `scripts/__tests__/repository-surfaces.test.mjs`
 **Type**: Modify
 **Depends**: T002
 **Acceptance**:
 - FR4: `test-layers-report` shows no after-coverage count below its baseline; its numbers are in the pull request.
-- `CHANGELOG.md` gains a bullet ending `(#719)`.
+- No shipped file changes, so `scripts/check-version-bump.mjs` reports `version_bump_not_needed` and `CHANGELOG.md` is unchanged.
 
 ## Change History
 
