@@ -97,12 +97,15 @@ describe('@SCN016 the allowlist only shrinks (#591 AC5)', () => {
   });
 });
 
-describe('@SCN017 CI runs the kept-layer check before the tests (#591 AC6)', () => {
-  it('runs check-test-layers.mjs before the Jest suite in the verify job', () => {
-    const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/nmg-sdlc-verify.yml'), 'utf8');
-    const check = workflow.indexOf('run: node scripts/check-test-layers.mjs --root .');
-    const tests = workflow.indexOf('run: npm test');
-    expect(check).toBeGreaterThan(-1);
-    expect(tests).toBeGreaterThan(check);
+describe('@SCN017 The registered gate runs the kept-layer check (#591 AC6, amended by #681)', () => {
+  it('registers check-test-layers.mjs as an always-run validation that implement and the gate run, and no CI job runs it', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'steering/manifest.json'), 'utf8'));
+    expect(manifest.validations.find((entry) => entry.id === 'repository.test-layers')).toMatchObject({
+      provider: 'builtin.command', required: true, when: { kind: 'always' }, tier: 'change',
+      config: { program: 'node', args: ['scripts/check-test-layers.mjs', '--root', '.'], cwd: '.' },
+    });
+    expect(manifest.validations.find((entry) => entry.id === 'repository.test-layers').preparedBy).toBeUndefined();
+    const dir = path.join(repoRoot, '.github/workflows');
+    for (const file of fs.readdirSync(dir)) expect(fs.readFileSync(path.join(dir, file), 'utf8')).not.toContain('check-test-layers.mjs');
   });
 });

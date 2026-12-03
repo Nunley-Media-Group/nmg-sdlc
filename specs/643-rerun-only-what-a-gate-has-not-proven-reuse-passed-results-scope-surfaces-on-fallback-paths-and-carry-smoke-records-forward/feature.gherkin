@@ -100,3 +100,4 @@ Feature: Rerun only what a gate has not proven: reuse passed results, scope surf
     When the suite runs
     Then the controller tests are spread over four files sharing one fixture module
     And CI has no job that selects tests by a name no test has
+    And CI has no job that runs the whole suite

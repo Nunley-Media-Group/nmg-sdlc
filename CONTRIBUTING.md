@@ -54,6 +54,8 @@ Implement from the approved spec and keep edits scoped to the issue. Run simplif
 Verification should cover the behavior promised by the spec:
 
 - Run relevant script tests and audits from `scripts/`.
+- Run the registered validations with `node <plugin-root>/scripts/sdlc-verify-steering.mjs --project . --issue N --spec specs/N-slug --base main --stage implement`. They are the merge evidence: the selected tests, the repository contract tests, `scripts/check-test-layers.mjs`, `scripts/verify-plugin-surface.mjs --claude-validate`, `scripts/verify-current-specs.mjs` and, at the gate, `scripts/check-version-bump.mjs`. CI no longer runs the test suite or these checks; it keeps only the contribution gate and the skill-inventory audit.
+- Keep changed files within the `## File-Size and Code-Shape Conventions` of `steering/snippets/project-structure.md`.
 - Exercise changed workflows when the behavior depends on prompt workflows, not just static text: `node scripts/exercise-claude.mjs --cwd <project> -- /sdlc-<command> [args]` drives `claude -p` with this checkout as `--plugin-dir` (an interactive command reports `interactive_only` and exits 2 there), and interactive commands are exercised in a TUI session.
 - Verify generated or managed artifacts such as `README.md`, `CONTRIBUTING.md`, steering templates, issue forms, contribution workflows, `CHANGELOG.md`, `VERSION`, `package.json`, `.claude-plugin/plugin.json`, and the generated `commands/` files stay in sync.
 - Use verification evidence before delivery.

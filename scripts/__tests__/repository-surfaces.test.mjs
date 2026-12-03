@@ -9,6 +9,7 @@ import { matches } from '../../src/sdlc-glob.mjs';
 import { requiredSurfaces } from '../../src/sdlc-test-selection.mjs';
 import { expandEntries, loadTestCoverageConfig, validateCoverageReport } from '../test-coverage.mjs';
 import { detectVerificationScope } from '../verification-scope.mjs';
+import { detectTrustedGate } from '../trusted-gate.mjs';
 import { jestArguments } from '../jest-per-test-coverage.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -174,7 +175,6 @@ describe('this repository scopes fallback surfaces and keeps its suite parallel 
     for (const file of files) {
       const text = fs.readFileSync(path.join(repoRoot, 'scripts', '__tests__', file), 'utf8');
       expect(text).toContain("from '../__fixtures__/sdlc-execute-fixture.mjs'");
-      expect(text.split('\n').length).toBeLessThan(900);
       cases += (text.match(/^\s*(?:\(process\.platform[^\n]*\)|it|it\.each\([^\n]*)\(/gm) ?? []).length;
     }
     expect(cases).toBeGreaterThanOrEqual(120);
@@ -182,10 +182,59 @@ describe('this repository scopes fallback surfaces and keeps its suite parallel 
     expect(fs.existsSync(path.join(repoRoot, 'scripts', '__fixtures__', 'sdlc-execute-fixture.mjs'))).toBe(true);
   });
 
-  it('@SCN007 CI runs no job that selects tests by a name no test has', () => {
-    const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'nmg-sdlc-verify.yml'), 'utf8');
-    expect(workflow).not.toContain('--testNamePattern');
-    expect(workflow).not.toContain('checkpoint-portability');
-    expect(workflow).toContain('npm test');
+  it('@SCN007 CI runs no job that selects tests by a name no test has, and no whole-suite job', () => {
+    const dir = path.join(repoRoot, '.github', 'workflows');
+    for (const file of fs.readdirSync(dir)) {
+      const workflow = fs.readFileSync(path.join(dir, file), 'utf8');
+      expect(workflow).not.toContain('--testNamePattern');
+      expect(workflow).not.toContain('checkpoint-portability');
+      expect(workflow).not.toMatch(/run: npm test\s*$/m);
+    }
+  });
+});
+
+describe('this repository is on the trusted-gate model (#681)', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'steering', 'manifest.json'), 'utf8'));
+  const byId = (id) => manifest.validations.find((entry) => entry.id === id);
+  const workflows = () => fs.readdirSync(path.join(repoRoot, '.github', 'workflows'))
+    .map((file) => fs.readFileSync(path.join(repoRoot, '.github', 'workflows', file), 'utf8')).join('\n');
+
+  it('@SCN014 the registered validations run what CI ran, and the repository contract tests always run beside the selection', async () => {
+    const runtime = await loadSteeringRuntime(repoRoot, { metadataOnly: true });
+    expect(runtime.validations.map(({ id }) => id)).toEqual(expect.arrayContaining(['repository.test-layers', 'repository.plugin-surface',
+      'repository.current-specs', 'repository.version', 'repository.contract-tests']));
+    const always = { provider: 'builtin.command', required: true, when: { kind: 'always' }, tier: 'change' };
+    expect(byId('repository.test-layers')).toMatchObject({ ...always, config: { program: 'node', args: ['scripts/check-test-layers.mjs', '--root', '.'], cwd: '.' } });
+    expect(byId('repository.plugin-surface')).toMatchObject({ ...always,
+      config: { program: 'node', args: ['scripts/verify-plugin-surface.mjs', '--root', '.', '--label', 'repository', '--claude-validate'] } });
+    expect(byId('repository.current-specs')).toMatchObject({ ...always, config: { program: 'node', args: ['scripts/verify-current-specs.mjs'] } });
+    // The version is prepared at the head of the merge queue, after implement, so only the gate runs the check.
+    expect(byId('repository.version')).toMatchObject({ ...always, preparedBy: 'verify', config: { program: 'node', args: ['scripts/check-version-bump.mjs'] } });
+    const contract = byId('repository.contract-tests');
+    expect(contract).toMatchObject({ ...always, config: { program: 'npm', cwd: 'scripts' } });
+    expect(contract.selection).toBeUndefined();
+    const patterns = contract.config.args.slice(2).map((pattern) => new RegExp(pattern));
+    const tests = fs.readdirSync(path.join(repoRoot, 'scripts', '__tests__'));
+    const alwaysRun = tests.filter((file) => patterns.some((pattern) => pattern.test(file)));
+    expect(alwaysRun).toEqual(expect.arrayContaining(['repository-surfaces.test.mjs', 'changelog-citation-contract.test.mjs']));
+    expect(alwaysRun.length).toBeLessThan(25);
+    for (const id of ['repository.test-layers.full', 'repository.plugin-surface.full', 'repository.current-specs.full']) expect(byId(id).tier).toBe('full');
+    // CI keeps no step the gate now runs: the verify workflow is gone.
+    expect(fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'nmg-sdlc-verify.yml'))).toBe(false);
+    for (const moved of ['check-test-layers.mjs', 'verify-current-specs.mjs', '--claude-validate', 'must be above']) expect(workflows()).not.toContain(moved);
+  });
+
+  it('@SCN018 structure steering declares the controller test file convention and detection proposes nothing for it', () => {
+    const structure = fs.readFileSync(path.join(repoRoot, 'steering', 'snippets', 'project-structure.md'), 'utf8');
+    const section = structure.slice(structure.indexOf('## File-Size and Code-Shape Conventions'));
+    expect(section.startsWith('## File-Size and Code-Shape Conventions')).toBe(true);
+    for (const file of ['sdlc-execute.test.mjs', 'sdlc-execute-dispatch.test.mjs', 'sdlc-execute-supervision.test.mjs', 'sdlc-execute-queue.test.mjs']) {
+      expect(section).toContain(`scripts/__tests__/${file}`);
+    }
+    expect(section).toContain('under 900 lines');
+    const item = detectTrustedGate(repoRoot);
+    // Only the skill-inventory audit, which the owner kept in CI, is left for a person to decline or move.
+    expect(item?.findings ?? []).not.toContain('structure_conventions_missing');
+    expect([...new Set((item?.ciOnlySteps ?? []).map((step) => step.workflow))]).toEqual(['.github/workflows/skill-inventory-audit.yml']);
   });
 });

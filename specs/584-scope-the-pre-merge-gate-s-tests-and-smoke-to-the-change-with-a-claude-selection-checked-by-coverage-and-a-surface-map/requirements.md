@@ -160,6 +160,46 @@ The prompt registry (`src/sdlc-prompt-snippets.mjs`) already renders plugin frag
 **And** a test asserts that every tracked file under `workflows/`, `agents/`, `references/`, `commands/`, `hooks/` and `.claude-plugin/` matches at least one surface
 **And** `references/steering-schema.md`, `README.md` and the smoke and verification rules in `steering/snippets/` describe scoped selection, the checks, escalation and surface-scoped smoke
 
+### AC13: The gate runs what CI ran, and the repository contract tests always run
+
+Added by #681 (owner direction): a green registered gate at the exact head is the merge evidence.
+
+**Given** this repository's `steering/manifest.json`
+**When** the implement stage or the pre-merge gate runs the registered validations
+**Then** `repository.test-layers`, `repository.plugin-surface` and `repository.current-specs` run `scripts/check-test-layers.mjs`, `scripts/verify-plugin-surface.mjs --claude-validate` and `scripts/verify-current-specs.mjs`
+**And** `repository.contract-tests` always runs the repository contract tests that read repository files as text, beside the selected tests
+**And** `repository.version` runs at the gate, after the version is prepared, and implement leaves it for verify
+**And** no CI workflow runs the whole Jest suite or a check those validations run
+
+### AC14: The version check refuses an unmoved version
+
+**Given** a branch whose shipped plugin files differ from the base branch
+**When** `scripts/check-version-bump.mjs` runs
+**Then** it fails when `VERSION` is not above the base branch's `VERSION`
+**And** it passes when `VERSION` is above it, or when only specs, CI, tests, docs and the top-level Markdown files changed
+
+### AC15: Implement follows declared structure conventions
+
+**Given** a project whose structure steering declares a `## File-Size and Code-Shape Conventions` section
+**When** the implement stage hands off
+**Then** it has checked every file it changed against the section and repaired or reported each breach in its handoff
+**And** a project that declares no section behaves as before
+
+### AC16: Upgrade proposes moving a project to the trusted-gate model
+
+**Given** a project whose structure steering has no conventions section and whose merge-blocking CI runs a check no registered validation runs
+**When** `scripts/trusted-gate.mjs detect` runs
+**Then** it reports a digest-bound `trusted-gate` item naming each finding and each CI-only step
+**And** applying the approved proposal adds the section, registers the validations and removes only the approved CI steps or workflows
+**And** a stale digest, an invalid proposal or an unsafe target changes nothing
+
+### AC17: This repository is on the trusted-gate model
+
+**Given** this repository
+**When** trusted-gate detection runs
+**Then** it reports no missing conventions section, and lists only the skill-inventory audit steps the owner kept in CI
+**And** `steering/snippets/project-structure.md` declares the size convention for the four `/sdlc-execute` controller test files
+
 ## Functional Requirements
 
 | ID | Requirement | Priority |
@@ -178,6 +218,8 @@ The prompt registry (`src/sdlc-prompt-snippets.mjs`) already renders plugin frag
 | FR12 | Onboard and upgrade detect missing, legacy or incomplete configuration and propose an idempotent, digest-bound fix with a stack-appropriate coverage command and a structure-derived surface map | Must |
 | FR13 | This repository adopts the configuration, with a test that its surface map covers every tracked plugin file | Must |
 | FR14 | The schema reference, README, verify/execute/upgrade/onboard workflows and the steering snippets document the behavior | Must |
+| FR15 | (#681) Every check a merge depends on is a registered validation run at implement and at the gate; CI keeps no copy of it and runs no whole-suite job | Must |
+| FR16 | (#681) The write-code workflow checks changed files against the structure conventions section; onboarding and the `trusted-gate` upgrade item give projects that section and move CI-only checks into validations on approval | Must |
 
 ## Out of Scope
 
@@ -192,3 +234,4 @@ The prompt registry (`src/sdlc-prompt-snippets.mjs`) already renders plugin frag
 | Issue | Date | Summary |
 |-------|------|---------|
 | #584 | 2026-11-19 | Initial feature spec |
+| #681 | 2026-12-03 | AC13–AC17 and FR15–FR16 (owner direction): the trusted-gate model |

@@ -124,7 +124,8 @@ Feature: Record bdd as the only kept test layer and convert the doc contract tes
     And an invalid steering/test-layers.json exits 1 with test_layers_invalid
 
   @SCN017
-  Scenario: CI runs the kept-layer check before the tests
-    Given .github/workflows/nmg-sdlc-verify.yml
-    When the verify job runs
-    Then node scripts/check-test-layers.mjs --root . runs before the Jest suite
+  Scenario: The registered gate runs the kept-layer check
+    Given steering/manifest.json
+    When the implement stage or the pre-merge gate runs the registered validations
+    Then repository.test-layers runs node scripts/check-test-layers.mjs --root .
+    And no CI workflow runs it
