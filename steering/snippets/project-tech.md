@@ -314,7 +314,7 @@ Repair every failure before the handoff and name each command and its result in 
 
 ### CI
 
-CI is not a second opinion on the gate. `.github/workflows/` keeps only what the gate cannot run: the managed contribution-evidence gate, the skill-inventory audit, and the marketplace pointer sync after a merge to `main`. Every other check a merge depends on is a registered validation, run at implement and at the gate.
+CI is not a second opinion on the gate. `.github/workflows/` keeps only what the gate cannot run: the managed contribution-evidence gate and the marketplace pointer sync after a merge to `main`. Every other check a merge depends on is a registered validation, run at implement and at the gate. The skill-inventory audit is three of them: `repository.skill-inventory-tests` (the canary tests), `repository.skill-inventory` (`scripts/skill-inventory-audit.mjs --check`) and `repository.skill-inventory-fresh` (`scripts/check-skill-inventory-fresh.mjs`, which fails when the committed baseline differs from a fresh scan). They run when a workflow, agent, reference or audit file changes, and always at the full tier.
 
 ## Verification Gates
 

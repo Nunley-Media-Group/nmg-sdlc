@@ -232,9 +232,43 @@ describe('this repository is on the trusted-gate model (#681)', () => {
       expect(section).toContain(`scripts/__tests__/${file}`);
     }
     expect(section).toContain('under 900 lines');
-    const item = detectTrustedGate(repoRoot);
-    // Only the skill-inventory audit, which the owner kept in CI, is left for a person to decline or move.
-    expect(item?.findings ?? []).not.toContain('structure_conventions_missing');
-    expect([...new Set((item?.ciOnlySteps ?? []).map((step) => step.workflow))]).toEqual(['.github/workflows/skill-inventory-audit.yml']);
+    // The skill-inventory audit now runs as registered validations, so no CI step is left to move.
+    expect(detectTrustedGate(repoRoot)).toBeNull();
+    expect(fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'skill-inventory-audit.yml'))).toBe(false);
+  });
+});
+
+describe('this repository runs the skill-inventory audit as registered validations (#718)', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'steering', 'manifest.json'), 'utf8'));
+  const byId = (id) => manifest.validations.find((entry) => entry.id === id);
+  const commands = {
+    'repository.skill-inventory-tests': { program: 'npm', args: ['test', '--', 'skill-inventory-audit\\.test\\.mjs$'], cwd: 'scripts' },
+    'repository.skill-inventory': { program: 'node', args: ['scripts/skill-inventory-audit.mjs', '--check'], cwd: '.' },
+    'repository.skill-inventory-fresh': { program: 'node', args: ['scripts/check-skill-inventory-fresh.mjs'], cwd: '.' },
+  };
+
+  it('@SCN003 the gate runs the audit at both tiers', () => {
+    const audited = ['workflows/execute/WORKFLOW.md', 'agents/starter.md', 'references/trusted-gate.md', 'workflows/execute/references/x.md',
+      'scripts/skill-inventory.baseline.json', 'scripts/skill-inventory-audit.mjs', 'scripts/check-skill-inventory-fresh.mjs',
+      'scripts/__fixtures__/audit-canary/good/x.md', 'scripts/__tests__/skill-inventory-audit.test.mjs'];
+    for (const [id, config] of Object.entries(commands)) {
+      const change = byId(id);
+      expect(change).toMatchObject({ provider: 'builtin.command', required: true, tier: 'change', config });
+      expect(change.when.kind).toBe('changed_paths');
+      for (const file of audited) expect(matches(file, change.when.include)).toBe(true);
+      expect(matches('README.md', change.when.include)).toBe(false);
+      expect(byId(`${id}.full`)).toMatchObject({ provider: 'builtin.command', required: true, tier: 'full', when: { kind: 'always' }, config });
+    }
+  });
+
+  it('@SCN004 CI no longer runs the audit', () => {
+    expect(fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'skill-inventory-audit.yml'))).toBe(false);
+    expect(detectTrustedGate(repoRoot)).toBeNull();
+    const read = (file) => fs.readFileSync(path.join(repoRoot, file), 'utf8');
+    expect(read('README.md')).toContain('CI keeps only the contribution gate and the post-merge marketplace sync.');
+    expect(read('CONTRIBUTING.md')).toContain('it keeps only the contribution gate.');
+    const tech = read('steering/snippets/project-tech.md');
+    expect(tech).toContain('the managed contribution-evidence gate and the marketplace pointer sync');
+    for (const id of Object.keys(commands)) expect(tech).toContain(`\`${id}\``);
   });
 });

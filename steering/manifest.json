@@ -411,6 +411,156 @@
         ]
       },
       "tier": "full"
+    },
+    {
+      "id": "repository.skill-inventory-tests",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "changed_paths",
+        "include": [
+          "workflows/**/WORKFLOW.md",
+          "agents/**/*.md",
+          "**/references/**",
+          "scripts/skill-inventory.baseline.json",
+          "scripts/skill-inventory-audit.mjs",
+          "scripts/check-skill-inventory-fresh.mjs",
+          "scripts/__fixtures__/audit-canary/**",
+          "scripts/__tests__/skill-inventory-audit.test.mjs"
+        ]
+      },
+      "config": {
+        "program": "npm",
+        "args": [
+          "test",
+          "--",
+          "skill-inventory-audit\\.test\\.mjs$"
+        ],
+        "cwd": "scripts",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
+      "id": "repository.skill-inventory",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "changed_paths",
+        "include": [
+          "workflows/**/WORKFLOW.md",
+          "agents/**/*.md",
+          "**/references/**",
+          "scripts/skill-inventory.baseline.json",
+          "scripts/skill-inventory-audit.mjs",
+          "scripts/check-skill-inventory-fresh.mjs",
+          "scripts/__fixtures__/audit-canary/**",
+          "scripts/__tests__/skill-inventory-audit.test.mjs"
+        ]
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/skill-inventory-audit.mjs",
+          "--check"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
+      "id": "repository.skill-inventory-fresh",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "changed_paths",
+        "include": [
+          "workflows/**/WORKFLOW.md",
+          "agents/**/*.md",
+          "**/references/**",
+          "scripts/skill-inventory.baseline.json",
+          "scripts/skill-inventory-audit.mjs",
+          "scripts/check-skill-inventory-fresh.mjs",
+          "scripts/__fixtures__/audit-canary/**",
+          "scripts/__tests__/skill-inventory-audit.test.mjs"
+        ]
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/check-skill-inventory-fresh.mjs"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
+      "id": "repository.skill-inventory-tests.full",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "npm",
+        "args": [
+          "test",
+          "--",
+          "skill-inventory-audit\\.test\\.mjs$"
+        ],
+        "cwd": "scripts",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "full"
+    },
+    {
+      "id": "repository.skill-inventory.full",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/skill-inventory-audit.mjs",
+          "--check"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "full"
+    },
+    {
+      "id": "repository.skill-inventory-fresh.full",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/check-skill-inventory-fresh.mjs"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "full"
     }
   ],
   "selection": {
