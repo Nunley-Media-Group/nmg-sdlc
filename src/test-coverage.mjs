@@ -10,6 +10,9 @@ import path from 'node:path';
 
 export const TEST_COVERAGE_PATH = 'steering/test-coverage.json';
 export const COVERAGE_OUTPUT_ENV = 'NMG_SDLC_COVERAGE_OUTPUT';
+/** Set to `1` by the test-layer migration, which runs the coverage command with no test ids: the command must then
+ * report every test. The pre-merge gate never sets it, so a run with no ids and no signal is never the whole suite. */
+export const COVERAGE_ALL_ENV = 'NMG_SDLC_COVERAGE_ALL';
 const TOP_LEVEL_KEYS = Object.freeze(['version', 'suite', 'coverage']);
 const COMMAND_KEYS = Object.freeze(['program', 'args']);
 const REPORT_KEYS = Object.freeze(['version', 'tests', 'executableLines']);

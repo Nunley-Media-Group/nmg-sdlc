@@ -21,6 +21,7 @@ import {
   writeTestLayers,
 } from './test-layers.mjs';
 import {
+  COVERAGE_ALL_ENV,
   COVERAGE_OUTPUT_ENV,
   TEST_COVERAGE_PATH,
   compactTest,
@@ -383,11 +384,12 @@ function typeResolver(root, layers) {
 }
 
 /** Runs the coverage command with a fresh NMG_SDLC_COVERAGE_OUTPUT file and reads its report: the v2 file when the
- * command wrote one, otherwise its v1 stdout. Tests come back in the compact form with their file's `type`. */
+ * command wrote one, otherwise its v1 stdout. The command gets no test ids and NMG_SDLC_COVERAGE_ALL=1, which asks
+ * for every test. Tests come back in the compact form with their file's `type`. */
 function collectCoverage(root, config, layers) {
   const output = createCoverageOutput();
   try {
-    const run = runCommand(root, config.coverage, { [COVERAGE_OUTPUT_ENV]: output.file });
+    const run = runCommand(root, config.coverage, { [COVERAGE_OUTPUT_ENV]: output.file, [COVERAGE_ALL_ENV]: '1' });
     if (run.status !== 0) {
       return { error: { reasonCode: 'test_layers_coverage_failed', status: run.status, message: run.stderr.trim().slice(0, 2000) } };
     }

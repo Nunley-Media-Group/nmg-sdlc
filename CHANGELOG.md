@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.40.1] - 2026-12-02
+
+### Fixed
+
+- `test-layers-candidates` and the other test-layer migration steps now run on this repository. The migration runs the coverage command with no test ids and now sets `NMG_SDLC_COVERAGE_ALL=1` to ask for every test; `scripts/jest-per-test-coverage.mjs` reports every Jest test file on that signal, where it used to exit 2 with `no test files given`. Without the signal a run with no ids is still an error, and the pre-merge gate never sends it, so the gate cannot count whole-suite coverage for a selection (#712).
+
 ## [4.40.0] - 2026-12-02
 
 ### Changed
