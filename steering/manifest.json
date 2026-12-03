@@ -241,6 +241,176 @@
         }
       },
       "tier": "full"
+    },
+    {
+      "id": "repository.contract-tests",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "npm",
+        "args": [
+          "test",
+          "--",
+          "contract\\.test\\.mjs$",
+          "repository-surfaces\\.test\\.mjs$"
+        ],
+        "cwd": "scripts",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
+      "id": "repository.test-layers",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/check-test-layers.mjs",
+          "--root",
+          "."
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
+      "id": "repository.plugin-surface",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/verify-plugin-surface.mjs",
+          "--root",
+          ".",
+          "--label",
+          "repository",
+          "--claude-validate"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
+      "id": "repository.current-specs",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/verify-current-specs.mjs"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change"
+    },
+    {
+      "id": "repository.version",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/check-version-bump.mjs"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "change",
+      "preparedBy": "verify"
+    },
+    {
+      "id": "repository.test-layers.full",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/check-test-layers.mjs",
+          "--root",
+          "."
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "full"
+    },
+    {
+      "id": "repository.plugin-surface.full",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/verify-plugin-surface.mjs",
+          "--root",
+          ".",
+          "--label",
+          "repository",
+          "--claude-validate"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "full"
+    },
+    {
+      "id": "repository.current-specs.full",
+      "provider": "builtin.command",
+      "required": true,
+      "when": {
+        "kind": "always"
+      },
+      "config": {
+        "program": "node",
+        "args": [
+          "scripts/verify-current-specs.mjs"
+        ],
+        "cwd": ".",
+        "env": [
+          "CI"
+        ]
+      },
+      "tier": "full"
     }
   ],
   "selection": {
@@ -314,6 +484,7 @@
         "workflows/migrate-project/**",
         "scripts/sdlc-upgrade.mjs",
         "scripts/verification-scope.mjs",
+        "scripts/trusted-gate.mjs",
         "hooks/register.ts",
         "hooks/hooks.json"
       ],

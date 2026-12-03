@@ -692,7 +692,9 @@ posix('execute CLI cancellation of its stage subagent and lease', () => {
 
     const haltDecided = await cli(value, ['decide', '--session', session, '--seq', '2', 'halt', '--text', 'tests need a fixture fix outside the spec']);
     const halted = await awaitTerminal(value, session, haltDecided);
-    expect(halted).toEqual({ code: 1, stdout: '', stderr: 'supervisor_halt: tests need a fixture fix outside the spec\n' });
+    expect(halted).toEqual({ code: 1, stdout: expect.any(String), stderr: 'supervisor_halt: tests need a fixture fix outside the spec\n' });
+    // A halted run still prints the stage time lines it closed (#681). Their seconds come from this run's real clock.
+    expect(halted.stdout).toMatch(/^#42: time \S+ in 2 stage runs — implement \S+, implement \S+\n$/);
     // The controller stops the running subagent before it exits, and waits for the hooks module to confirm.
     expect(value.responder.stops.map((request) => request.agentId)).toEqual(['agent-1', 'agent-3']);
     expect(value.responder.invalid).toEqual([]);

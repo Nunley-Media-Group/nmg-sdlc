@@ -56,11 +56,14 @@ The doc test files keep their paths because specs and `references/rewrite-contra
 **Then** the check exits 1 with `test_layers_allowlist_stale`
 **And** an invalid `steering/test-layers.json` exits 1 with `test_layers_invalid`
 
-### AC6: CI runs the check before the tests
+### AC6: The registered gate runs the check
 
-**Given** `.github/workflows/nmg-sdlc-verify.yml`
-**When** the verify job runs
-**Then** it runs `node scripts/check-test-layers.mjs --root .` before the Jest suite
+**Given** `steering/manifest.json`
+**When** the implement stage or the pre-merge gate runs the registered validations
+**Then** the `repository.test-layers` validation runs `node scripts/check-test-layers.mjs --root .`
+**And** no CI workflow runs it
+
+Amended by #681: the check moved from `.github/workflows/nmg-sdlc-verify.yml`, which #681 removed, to a registered validation, so a green gate at the exact head is the merge evidence.
 
 ## Functional Requirements
 
@@ -69,8 +72,8 @@ The doc test files keep their paths because specs and `references/rewrite-contra
 | FR1 | Record `bdd` as the only kept test type in `steering/test-layers.json` | Must |
 | FR2 | Tag each doc test file's top-level `describe` with its scenario id and name the file in `feature.gherkin` | Must |
 | FR3 | Add `scripts/check-test-layers.mjs` and the shrink-only `scripts/test-layers-allowlist.json` | Must |
-| FR4 | Run the check in `nmg-sdlc-verify.yml` before the tests | Must |
-| FR5 | Document the CI check in `README.md` | Should |
+| FR4 | Run the check as the registered `repository.test-layers` validation (amended by #681; it ran in `nmg-sdlc-verify.yml` before) | Must |
+| FR5 | Document the check in `README.md` | Should |
 
 ## Out of Scope
 

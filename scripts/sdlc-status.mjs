@@ -11,7 +11,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { heavyPoolHolders, heavyPoolSize } from '../src/heavy-pool.mjs';
-import { gitCommonDir, listHostInFlight, listInFlight, listMergeQueue } from './sdlc-shared-state.mjs';
+import { gitCommonDir, listHostInFlight, listInFlight, listMergeQueue, readStageDurations, stageBudget } from './sdlc-shared-state.mjs';
 import { listWorktrees, worktreesRoot } from './sdlc-worktree.mjs';
 
 import {
@@ -596,7 +596,7 @@ export function inferLifecycle(evidence) {
  * merge-queue position, the queue, every project's in-flight issues on this host, the host's heavy-job slot
  * holders, and worktrees left by crashed or abandoned runs. Null outside a git repository.
  */
-export function collectParallelState(projectRoot, { env = process.env, run } = {}) {
+export function collectParallelState(projectRoot, { env = process.env, run, now = Date.now } = {}) {
   const options = run ? { run } : {};
   let commonDir;
   try { commonDir = gitCommonDir(projectRoot, run); } catch { return null; }
@@ -604,6 +604,16 @@ export function collectParallelState(projectRoot, { env = process.env, run } = {
   const queue = attempt(() => listMergeQueue(projectRoot, options), []);
   const position = (issue) => queue.find((entry) => entry.issue === issue)?.position ?? null;
   const records = attempt(() => listInFlight(projectRoot, options), []);
+  const durations = attempt(() => readStageDurations(projectRoot, options), {});
+  // The budget of an in-flight stage whose controller is running, from the stage the record holds (not the queue
+  // position shown); elapsed time runs from the record's last update.
+  const budgetOf = ({ alive, stage, updatedAt }) => {
+    const budget = alive === true && Number.isSafeInteger(updatedAt) && stage ? stageBudget(durations[stage] ?? []) : null;
+    if (!budget) return null;
+    const elapsedMs = now() - updatedAt;
+    return { expectedSeconds: Math.round(budget.expectedMs / 1000), thresholdSeconds: Math.round(budget.thresholdMs / 1000),
+      elapsedSeconds: Math.round(elapsedMs / 1000), overBudget: elapsedMs >= budget.thresholdMs };
+  };
   const worktrees = attempt(() => listWorktrees(projectRoot, run), []);
   const live = new Set(records.filter((record) => record.alive).map((record) => record.worktree));
   const real = (target) => attempt(() => fs.realpathSync(target), target);
@@ -617,7 +627,8 @@ export function collectParallelState(projectRoot, { env = process.env, run } = {
       worktreeRoot,
       inFlight: records.map(({ issue, branch, worktree, stage, session, pid, alive, updatedAt }) => ({
         issue, kind: kindOf(branch), worktree, branch, stage: position(issue) === 1 ? 'queue-head' : position(issue) ? 'queued' : stage ?? 'start',
-        queuePosition: position(issue), leaseHeld: alive === true, session: session ?? null, pid, updatedAt: updatedAt ?? null })),
+        queuePosition: position(issue), leaseHeld: alive === true, session: session ?? null, pid, updatedAt: updatedAt ?? null,
+        budget: budgetOf({ alive, stage, updatedAt }) })),
       queue: queue.map(({ issue, branch, worktree, position: place, alive, enqueuedAt }) => ({
         issue, position: place, state: place === 1 ? 'integrating' : 'waiting', branch, worktree, ownerAlive: alive, enqueuedAt: enqueuedAt ?? null })),
       // A worktree under the worktree root whose run holds no live controller and that is not queued.

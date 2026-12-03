@@ -67,10 +67,12 @@
 
 ### AC7: The controller tests run in parallel and CI runs no empty job
 
-**Given** the contract suite and `.github/workflows/nmg-sdlc-verify.yml`
+**Given** the contract suite and the CI workflows
 **When** the suite runs
 **Then** the `/sdlc-execute` controller tests are spread over four files sharing one fixture module, with the same tests
 **And** CI has no job that selects tests by a name no test has
+
+Amended by #681: CI no longer runs the whole suite at all (`.github/workflows/nmg-sdlc-verify.yml` is removed), and the size of the four files is a convention in `steering/snippets/project-structure.md` that the implement stage checks, not a test assertion.
 
 ## Functional Requirements
 
@@ -97,3 +99,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #643 | 2026-11-27 | Initial requirements |
+| #681 | 2026-12-03 | AC7: CI runs no whole-suite job; the controller test file size is a structure convention |

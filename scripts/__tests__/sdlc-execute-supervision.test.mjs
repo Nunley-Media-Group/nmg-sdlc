@@ -2,121 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from '../sdlc-execute.mjs';
-import { reconcileBackground } from '../../src/execute-host.mjs';
-import { packageRoot } from '../../src/sdlc-workflows.mjs';
 import { git, fixture } from '../__fixtures__/sdlc-execute-fixture.mjs';
-
-describe('worker supervision while its background work runs (#470)', () => {
-  const marker = (f) => path.join(f.root, '.nmg-sdlc/handoffs/42-verify.json.waiting');
-  const deliver = ({ state }) => { state.merged = true; state.closed = true; return { status: 'passed', next: null }; };
-
-  it('keeps a worker waiting on its background gate until its later handoff', () => {
-    const f = fixture();
-    let gateRunning = false;
-    f.setWorker((context) => {
-      if (context.step === 'verify') {
-        fs.mkdirSync(path.dirname(marker(f)), { recursive: true });
-        fs.writeFileSync(marker(f), 'sdlc-verify-steering.mjs\n');
-        gateRunning = true;
-        // Settled with its marker: the background gate's notification resumes the turn, and the turn then ends
-        // with the passing handoff once the controller has removed the marker.
-        context.record.onWait = ({ timeoutMs }, record) => {
-          if (timeoutMs !== 60000 || !gateRunning) return;
-          gateRunning = false;
-          record.status = 'running';
-          record.onFinish = () => {
-            expect(fs.existsSync(marker(f))).toBe(false);
-            f.passGate();
-            f.writeHandoff('verify', { status: 'passed', next: 'deliver' });
-          };
-        };
-        return { handoff: false };
-      }
-      if (context.step === 'deliver') return deliver(context);
-      throw new Error(context.step);
-    });
-    expect(f.execute('#42')).toMatchObject({ status: 0 });
-    expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'deliver']);
-    expect(f.state.waits).toContainEqual({ agentId: f.state.starts[0].agentId, until: 'started', timeoutMs: 60000 });
-    expect(f.state.reminders).toEqual([]);
-    // Each stage's worker is stopped once its stage finishes (#638 FR3), so every spawned worker ends stopped.
-    expect(f.state.stops).toEqual(f.state.starts.map((entry) => entry.agentId));
-  });
-
-  it('removes a stale waiting marker and reminds a settled worker once before it counts as stopped', () => {
-    const f = fixture();
-    fs.mkdirSync(path.dirname(marker(f)), { recursive: true });
-    fs.writeFileSync(marker(f), 'left by an earlier invocation\n');
-    f.setWorker((context) => {
-      if (context.step === 'verify') return { handoff: false };
-      if (context.step === 'deliver') return deliver(context);
-      throw new Error(context.step);
-    });
-    f.setReminder(({ step, passGate }) => {
-      expect(step).toBe('verify');
-      passGate();
-      return { status: 'passed', next: 'deliver' };
-    });
-    expect(f.execute('#42')).toMatchObject({ status: 0 });
-    expect(f.state.reminders).toHaveLength(1);
-    expect(f.state.reminders[0].prompt).toContain('.nmg-sdlc/handoffs/42-verify.json');
-    expect(f.state.reminders[0].prompt).toContain('.nmg-sdlc/handoffs/42-verify.json.waiting');
-    expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'deliver']);
-  });
-
-  it('retries verify, not an implement repair, after a verify worker settles without a handoff (missing_handoff)', () => {
-    const f = fixture();
-    let verifications = 0;
-    f.setWorker((context) => {
-      if (context.step === 'verify' && verifications++ === 0) return { handoff: false };
-      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
-      if (context.step === 'deliver') return deliver(context);
-      throw new Error(context.step);
-    });
-    expect(f.execute('#42')).toMatchObject({ status: 0 });
-    expect(f.state.reminders).toHaveLength(1);
-    expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'verify', 'deliver']);
-    expect(f.state.prompts[1].prompt).toContain('missing_handoff');
-  });
-
-  it.each([['failed', 'process_lost'], ['killed', 'process_lost']])(
-    'ends a %s worker without a handoff as %s, with no reminder and no resume wait', (agentStatus, reasonCode) => {
-      const f = fixture();
-      let verifications = 0;
-      f.setWorker((context) => {
-        if (context.step === 'verify' && verifications++ === 0) {
-          context.record.status = agentStatus;
-          return { handoff: false };
-        }
-        if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
-        if (context.step === 'deliver') return deliver(context);
-        throw new Error(context.step);
-      });
-      expect(f.execute('#42')).toMatchObject({ status: 0 });
-      expect(f.state.reminders).toEqual([]);
-      expect(f.state.waits.some((wait) => wait.timeoutMs !== undefined)).toBe(false);
-      expect(f.state.prompts[1].prompt).toContain(reasonCode);
-      expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'verify', 'deliver']);
-    });
-
-  it('verifies a branch with no commits once this invocation implemented it at that head', () => {
-    const f = fixture({ branch: 'main' });
-    f.setWorker((context) => {
-      if (context.step === 'start') {
-        git(context.root, 'checkout', '-b', '42-example');
-        git(context.root, 'push', '-u', 'origin', '42-example');
-        return { status: 'passed', next: 'implement' };
-      }
-      // The implement worker finds nothing left to change and publishes no commit.
-      if (context.step === 'implement') return { status: 'passed', next: 'verify' };
-      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
-      if (context.step === 'deliver') return deliver(context);
-      throw new Error(context.step);
-    });
-    expect(f.execute('#42')).toMatchObject({ status: 0 });
-    expect(f.state.starts.map((entry) => entry.step)).toEqual(['start', 'implement', 'verify', 'deliver']);
-  });
-});
 
 describe('Opus supervisor decisions (#491)', () => {
   const steps = (f) => f.state.starts.map((entry) => entry.step);
@@ -604,8 +490,9 @@ describe('Opus supervisor decisions (#491)', () => {
     runningWorker(f, { slices: 5, clock });
     const { supervise } = supervisor(f, (report) =>
       (report.kind === 'checkin' ? { action: 'halt', text: 'worker is editing unrelated files' } : null));
+    // A halted run still prints the time line of the stage run it closed (#681).
     expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 30_000 }))
-      .toEqual({ status: 1, stdout: '', stderr: 'supervisor_halt: worker is editing unrelated files\n' });
+      .toEqual({ status: 1, stdout: '#42: time 30s in 1 stage run — verify:review 30s\n', stderr: 'supervisor_halt: worker is editing unrelated files\n' });
     expect(steps(f)).toEqual(['verify']);
     expect(f.state.stops).toEqual([f.state.starts[0].agentId]);
     expect(fs.existsSync(path.join(f.root, '.nmg-sdlc/controller.lock'))).toBe(false);
@@ -814,76 +701,124 @@ describe('idle workers, prompt refusals, restart routing and background activity
   });
 });
 
-// #574: a settled worker's tracked background commands are reconciled against the host's in-flight list at each
-// stop event, so the settle wait returns without the worker taking another turn.
-describe('a finished worker\'s exited background commands (#574)', () => {
-  const steps = (f) => f.state.starts.map((entry) => entry.step);
-  const supervise = (report) => ({ action: report.kind === 'stage' ? 'accept' : 'continue' });
-  // A verify worker that passes its gate and writes its handoff, settled, with one tracked background command; at
-  // each of its settle waits, `stopEvent(n)` returns the stop event's in-flight list the hooks module reconciles.
-  const settledWithBackground = (f, stopEvent) => {
-    const seen = { pauses: 0, listedAtStage: null };
+describe('stage budgets and over_budget check-ins (#681)', () => {
+  const deliver = ({ state }) => { state.merged = true; state.closed = true; return { status: 'passed', next: null }; };
+  const historyFile = (f) => path.resolve(f.root, git(f.root, 'rev-parse', '--git-common-dir'), 'nmg-sdlc', 'stage-durations.json');
+  // Seeds the stage-duration history with the seconds each earlier stage run took, per stage label.
+  const seed = (f, stages) => {
+    fs.mkdirSync(path.dirname(historyFile(f)), { recursive: true });
+    fs.writeFileSync(historyFile(f), JSON.stringify({ schemaVersion: 1, stages: Object.fromEntries(Object.entries(stages)
+      .map(([label, seconds]) => [label, seconds.map((second, index) => ({ ms: second * 1000, issue: 41, at: index }))])) }));
+  };
+  const recorded = (f) => JSON.parse(fs.readFileSync(historyFile(f), 'utf8')).stages;
+  // Records every report; `answer(report)` returns a decision, and the default accepts stage reports and continues check-ins.
+  const supervisor = (answer = () => null) => {
+    const reports = [];
+    const supervise = (report) => {
+      reports.push(report);
+      return answer(report) ?? { action: report.kind === 'stage' ? 'accept' : 'continue' };
+    };
+    return { reports, supervise };
+  };
+  // An implement worker that runs `slices` 30 s slices of the controller's clock, then hands back passed. `onSlice(n)`
+  // runs after slice n, to add work time the slices do not model.
+  const timedImplement = (f, { clock, slices, onSlice = () => {} }) => {
+    f.hooks.advance = (ms) => { clock.now += ms; };
     f.setWorker((context) => {
-      if (context.step === 'deliver') { context.state.merged = true; context.state.closed = true; return { status: 'passed', next: null }; }
-      context.passGate();
-      Object.assign(context.record, {
-        background: [{ taskId: 'task-1', command: 'npm run gate', startedAt: 0 }],
-        onWait: ({ until }, record) => {
-          if (until !== 'started') return;
-          seen.pauses += 1;
-          Object.assign(record, reconcileBackground(record, stopEvent(seen.pauses), seen.pauses));
-        },
-      });
-      return { status: 'passed', next: 'deliver' };
+      if (context.step === 'implement') {
+        Object.assign(context.record, { status: 'running', slices, onSlice,
+          onFinish: () => { f.publish('fix: finish #42'); f.writeHandoff('implement', { status: 'passed', next: 'verify' }); } });
+        return { handoff: false };
+      }
+      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+      return deliver(context);
     });
-    return seen;
   };
 
-  it('@SCN001 routes the next step once the stop event no longer lists the exited command, with no further worker turn', () => {
-    const f = fixture();
-    // The command has exited: the next stop event reports nothing in flight.
-    const seen = settledWithBackground(f, () => []);
-    expect(f.execute('#42', { supervise })).toMatchObject({ status: 0 });
-    expect(seen.pauses).toBe(1);
-    expect(f.state.appends).toEqual([]);
-    expect(f.state.reminders).toEqual([]);
-    expect(steps(f)).toEqual(['verify', 'deliver']);
+  it('@SCN002 records only the handed-back stage runs of at least a second, and the time line still names every run (#681 AC1, AC2)', () => {
+    const f = fixture({ dirty: true });
+    const clock = { now: 0 };
+    f.hooks.advance = (ms) => { clock.now += ms; };
+    let implementRuns = 0;
+    f.setWorker((context) => {
+      if (context.step === 'implement') {
+        implementRuns += 1;
+        // The first implement run hands back after 120 s; the second runs until the supervisor halts it at 300 s.
+        Object.assign(context.record, { status: 'running', slices: implementRuns === 1 ? 4 : 10,
+          onFinish: () => { f.publish('fix: finish #42'); f.writeHandoff('implement', { status: 'passed', next: 'verify' }); } });
+        return { handoff: false };
+      }
+      if (context.step === 'verify') {
+        // The review hands back failed after 40 s: one 30 s slice and 10 s of its own work.
+        Object.assign(context.record, { status: 'running', slices: 1, onSlice: () => { clock.now += 10_000; },
+          onFinish: () => f.writeHandoff('verify', { status: 'failed', next: 'implement', reasonCode: 'review_findings', summary: 'a finding', artifacts: [] }) });
+        return { handoff: false };
+      }
+      return deliver(context);
+    });
+    const { supervise } = supervisor((report) => (report.kind === 'checkin' ? { action: 'halt', text: 'stop the run' } : null));
+    const result = f.execute('#42', { supervise, now: () => clock.now, checkInMs: 300_000 });
+
+    expect(result).toMatchObject({ status: 1, stderr: 'supervisor_halt: stop the run\n' });
+    expect(result.stdout).toMatch(/^#42: time 7m40s in 3 stage runs — implement 2m00s, verify:review 40s, implement 5m00s$/m);
+    // The halted run is not recorded; the two handed-back runs of at least a second are.
+    expect(recorded(f)).toEqual({
+      implement: [{ ms: 120_000, issue: 42, at: expect.any(Number) }],
+      'verify:review': [{ ms: 40_000, issue: 42, at: expect.any(Number) }],
+    });
   });
 
-  it('@SCN001 the hooks module reconciles stage workers at subagent and main-loop stops, passing each stop through', () => {
-    const source = fs.readFileSync(path.join(packageRoot, 'hooks/register.ts'), 'utf8');
-    expect(source).toMatch(/on\('classic\.SubagentStop', async \(\$, e, next\) => \{\n\s+await reconcileWorker\(\$, e\.agent_id, e\.background_tasks\)\n\s+return next\(e\)/);
-    // The main loop's stop reconciles before the headless hold decides the outcome, which reconciliation never changes.
-    expect(source).toMatch(/on\('classic\.Stop', async \(\$, e, next\) => \{\n\s+await reconcileSettledWorkers\(\$, e\.background_tasks\)\n\s+const hold = await headlessHoldNotice\(\$\)\n\s+return hold === null \? next\(e\) : \{ block: hold \}/);
-    expect(source.match(/on\('classic\.Stop'/g)).toHaveLength(1);
-    // The main loop's stop reconciles only settled workers, all at once, keeping commands started after its list.
-    expect(source).toMatch(/if \(since !== undefined && !SETTLED_AGENT_STATUSES\.includes\(record\.status\)\) return/);
-    expect(source).toContain('reconcileBackground(record, inFlight, await $.clock.now(), since)');
-    expect(source).toContain('Promise.all([...workers.keys()].map((agentId) => reconcileWorker($, agentId, inFlight, since)))');
-    // An unchanged or missing record is never written.
-    expect(source).toContain('if (reconciled !== record) await writeJsonFile($, path, reconciled)');
-    expect(source).not.toMatch(/from 'node:/);
+  it('@SCN004 checks in once when a stage run passes its budget, and not again after continue (#681 AC4, FR1)', () => {
+    const f = fixture({ dirty: true });
+    seed(f, { implement: [100, 100, 100] });
+    const clock = { now: 0 };
+    // Thirty-second slices reach the 150 s threshold at the fifth; the worker then runs 600 s more before it hands back.
+    timedImplement(f, { clock, slices: 25 });
+    const { reports, supervise } = supervisor();
+
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 3_600_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns).toHaveLength(1);
+    expect(checkIns[0]).toMatchObject({ reason: 'over_budget', stage: 'implement', sinceDispatchSeconds: 150,
+      budget: { expectedSeconds: 100, thresholdSeconds: 150, elapsedSeconds: 150 }, decisions: ['continue', 'prompt', 'redispatch', 'halt'] });
   });
 
-  it('@SCN002 keeps waiting while the command is still listed in flight, and routes only after it is removed', () => {
-    const f = fixture();
-    // Two stops list the command, one stop reports no list at all, then the command exits.
-    const events = [[{ id: 'task-1', type: 'shell', status: 'running' }], [{ id: 'task-1' }, { id: 'task-9' }], undefined, []];
-    const seen = settledWithBackground(f, (n) => events[n - 1]);
-    expect(f.execute('#42', { supervise })).toMatchObject({ status: 0 });
-    expect(seen.pauses).toBe(4);
-    expect(f.state.appends).toEqual([]);
-    expect(steps(f)).toEqual(['verify', 'deliver']);
+  it('@SCN005 with fewer than three recorded runs no budget applies and check-ins are as before (#681 AC5)', () => {
+    const quiet = fixture({ dirty: true });
+    seed(quiet, { implement: [100, 100] });
+    const quietClock = { now: 0 };
+    // 290 s: the ninth slice adds 20 s of work, so the run ends before the 300 s interval is due.
+    timedImplement(quiet, { clock: quietClock, slices: 9, onSlice: (n) => { if (n === 9) quietClock.now += 20_000; } });
+    const quietReports = supervisor();
+    expect(quiet.execute('#42', { supervise: quietReports.supervise, now: () => quietClock.now, checkInMs: 300_000 })).toMatchObject({ status: 0 });
+    expect(quietReports.reports.filter((report) => report.kind === 'checkin')).toEqual([]);
+
+    const timed = fixture({ dirty: true });
+    seed(timed, { implement: [100, 100] });
+    const clock = { now: 0 };
+    // 310 s: the tenth slice adds 10 s, so the 300 s interval is reached once, as an interval check-in with no budget.
+    timedImplement(timed, { clock, slices: 10, onSlice: (n) => { if (n === 10) clock.now += 10_000; } });
+    const { reports, supervise } = supervisor();
+    expect(timed.execute('#42', { supervise, now: () => clock.now, checkInMs: 300_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns).toHaveLength(1);
+    expect(checkIns[0]).toMatchObject({ reason: 'interval', sinceDispatchSeconds: 310 });
+    expect(checkIns[0]).not.toHaveProperty('budget');
   });
 
-  it('@SCN002 a listed command is kept, and a stop without a list leaves the record unchanged', () => {
-    const record = { agentId: 'a', background: [{ taskId: 'task-1' }, { taskId: 'task-2' }], updatedAt: 1 };
-    expect(reconcileBackground(record, [{ id: 'task-1' }, { id: 'task-2' }], 5)).toBe(record);
-    expect(reconcileBackground(record, undefined, 5)).toBe(record);
-    expect(reconcileBackground(record, [{ id: 'task-2' }], 5)).toEqual({ ...record, background: [{ taskId: 'task-2' }], updatedAt: 5 });
-    // A command started at or after the list was taken is still running, though the list cannot name it.
-    const late = { ...record, background: [{ taskId: 'task-1', startedAt: 3 }, { taskId: 'task-2', startedAt: 7 }] };
-    expect(reconcileBackground(late, [], 9, 7)).toEqual({ ...late, background: [{ taskId: 'task-2', startedAt: 7 }], updatedAt: 9 });
-    expect(reconcileBackground(late, [], 9, 3)).toBe(late);
+  it('@SCN006 a long_running report that falls at the first over-budget check carries the budget, and no over_budget follows (#681 AC6)', () => {
+    const f = fixture({ dirty: true });
+    seed(f, { implement: [2400, 2400, 2400] });
+    const clock = { now: 0 };
+    // The worker is first checked at 3600 s, where the one-hour long-running threshold and the 1.5 x 2400 s budget meet.
+    // An hour of 30 s slices is more waits than the fixture allows between resets, so each slice clears its count.
+    timedImplement(f, { clock, slices: 120, onSlice: () => { f.state.waits.length = 0; } });
+    const { reports, supervise } = supervisor();
+
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 100_000_000 })).toMatchObject({ status: 0 });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns).toHaveLength(1);
+    expect(checkIns[0]).toMatchObject({ reason: 'long_running', longRunning: { elapsedSeconds: 3600, thresholdSeconds: 3600 },
+      budget: { expectedSeconds: 2400, thresholdSeconds: 3600, elapsedSeconds: 3600 } });
   });
 });

@@ -491,3 +491,115 @@ describe('post-delivery branch cleanup (#523)', () => {
     expect(f.state.starts).toEqual([]);
   });
 });
+
+describe('worker supervision while its background work runs (#470)', () => {
+  const marker = (f) => path.join(f.root, '.nmg-sdlc/handoffs/42-verify.json.waiting');
+  const deliver = ({ state }) => { state.merged = true; state.closed = true; return { status: 'passed', next: null }; };
+
+  it('keeps a worker waiting on its background gate until its later handoff', () => {
+    const f = fixture();
+    let gateRunning = false;
+    f.setWorker((context) => {
+      if (context.step === 'verify') {
+        fs.mkdirSync(path.dirname(marker(f)), { recursive: true });
+        fs.writeFileSync(marker(f), 'sdlc-verify-steering.mjs\n');
+        gateRunning = true;
+        // Settled with its marker: the background gate's notification resumes the turn, and the turn then ends
+        // with the passing handoff once the controller has removed the marker.
+        context.record.onWait = ({ timeoutMs }, record) => {
+          if (timeoutMs !== 60000 || !gateRunning) return;
+          gateRunning = false;
+          record.status = 'running';
+          record.onFinish = () => {
+            expect(fs.existsSync(marker(f))).toBe(false);
+            f.passGate();
+            f.writeHandoff('verify', { status: 'passed', next: 'deliver' });
+          };
+        };
+        return { handoff: false };
+      }
+      if (context.step === 'deliver') return deliver(context);
+      throw new Error(context.step);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'deliver']);
+    expect(f.state.waits).toContainEqual({ agentId: f.state.starts[0].agentId, until: 'started', timeoutMs: 60000 });
+    expect(f.state.reminders).toEqual([]);
+    // Each stage's worker is stopped once its stage finishes (#638 FR3), so every spawned worker ends stopped.
+    expect(f.state.stops).toEqual(f.state.starts.map((entry) => entry.agentId));
+  });
+
+  it('removes a stale waiting marker and reminds a settled worker once before it counts as stopped', () => {
+    const f = fixture();
+    fs.mkdirSync(path.dirname(marker(f)), { recursive: true });
+    fs.writeFileSync(marker(f), 'left by an earlier invocation\n');
+    f.setWorker((context) => {
+      if (context.step === 'verify') return { handoff: false };
+      if (context.step === 'deliver') return deliver(context);
+      throw new Error(context.step);
+    });
+    f.setReminder(({ step, passGate }) => {
+      expect(step).toBe('verify');
+      passGate();
+      return { status: 'passed', next: 'deliver' };
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.reminders).toHaveLength(1);
+    expect(f.state.reminders[0].prompt).toContain('.nmg-sdlc/handoffs/42-verify.json');
+    expect(f.state.reminders[0].prompt).toContain('.nmg-sdlc/handoffs/42-verify.json.waiting');
+    expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'deliver']);
+  });
+
+  it('retries verify, not an implement repair, after a verify worker settles without a handoff (missing_handoff)', () => {
+    const f = fixture();
+    let verifications = 0;
+    f.setWorker((context) => {
+      if (context.step === 'verify' && verifications++ === 0) return { handoff: false };
+      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+      if (context.step === 'deliver') return deliver(context);
+      throw new Error(context.step);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.reminders).toHaveLength(1);
+    expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'verify', 'deliver']);
+    expect(f.state.prompts[1].prompt).toContain('missing_handoff');
+  });
+
+  it.each([['failed', 'process_lost'], ['killed', 'process_lost']])(
+    'ends a %s worker without a handoff as %s, with no reminder and no resume wait', (agentStatus, reasonCode) => {
+      const f = fixture();
+      let verifications = 0;
+      f.setWorker((context) => {
+        if (context.step === 'verify' && verifications++ === 0) {
+          context.record.status = agentStatus;
+          return { handoff: false };
+        }
+        if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+        if (context.step === 'deliver') return deliver(context);
+        throw new Error(context.step);
+      });
+      expect(f.execute('#42')).toMatchObject({ status: 0 });
+      expect(f.state.reminders).toEqual([]);
+      expect(f.state.waits.some((wait) => wait.timeoutMs !== undefined)).toBe(false);
+      expect(f.state.prompts[1].prompt).toContain(reasonCode);
+      expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'verify', 'deliver']);
+    });
+
+  it('verifies a branch with no commits once this invocation implemented it at that head', () => {
+    const f = fixture({ branch: 'main' });
+    f.setWorker((context) => {
+      if (context.step === 'start') {
+        git(context.root, 'checkout', '-b', '42-example');
+        git(context.root, 'push', '-u', 'origin', '42-example');
+        return { status: 'passed', next: 'implement' };
+      }
+      // The implement worker finds nothing left to change and publishes no commit.
+      if (context.step === 'implement') return { status: 'passed', next: 'verify' };
+      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+      if (context.step === 'deliver') return deliver(context);
+      throw new Error(context.step);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.starts.map((entry) => entry.step)).toEqual(['start', 'implement', 'verify', 'deliver']);
+  });
+});

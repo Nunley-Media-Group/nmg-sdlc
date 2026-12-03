@@ -261,3 +261,59 @@ export function inFlightOverlaps(cwd, { issue, declaredFiles }, options = {}) {
     .map((record) => ({ issue: record.issue, branch: record.branch, files: declaredOverlap(declaredFiles, record.declaredFiles) }))
     .filter((overlap) => overlap.files.length > 0);
 }
+
+// --- Stage durations ---------------------------------------------------------------------------------------------
+
+const STAGE_DURATIONS_FILE = 'stage-durations.json';
+/** The most recent recorded stage runs kept per stage label. */
+export const STAGE_DURATION_KEEP = 20;
+/** The fewest recorded stage runs a label needs before it has a budget. */
+export const STAGE_BUDGET_MIN = 3;
+/** The budget's expected duration is this nearest-rank percentile of the recorded runs. */
+export const STAGE_BUDGET_PERCENTILE = 0.8;
+/** A stage run's budget threshold is this multiple of the expected duration. */
+export const STAGE_BUDGET_FACTOR = 1.5;
+
+// The valid entries per stage label of a history file; a file of any other shape has none.
+function stageHistory(record) {
+  if (record?.schemaVersion !== 1 || !record.stages || typeof record.stages !== 'object' || Array.isArray(record.stages)) return {};
+  const stages = {};
+  for (const [label, entries] of Object.entries(record.stages)) {
+    if (!Array.isArray(entries)) continue;
+    const valid = entries.filter((entry) => Number.isSafeInteger(entry?.ms) && entry.ms >= 0);
+    if (valid.length) stages[label] = valid;
+  }
+  return stages;
+}
+
+/** The recorded durations in ms per stage label, in recorded order, from `<git-common-dir>/nmg-sdlc/`. The directory
+ * is not created; any read or parse failure gives `{}`. */
+export function readStageDurations(cwd, { run = defaultRun } = {}) {
+  try {
+    const stages = stageHistory(readJson(join(gitCommonDir(cwd, run), 'nmg-sdlc', STAGE_DURATIONS_FILE)));
+    return Object.fromEntries(Object.entries(stages).map(([label, entries]) => [label, entries.map((entry) => entry.ms)]));
+  } catch { return {}; }
+}
+
+/** Appends the recorded stage runs (`[{ label, ms, issue }]`) to the history under the shared-state lock and keeps the
+ * newest STAGE_DURATION_KEEP per label. An unreadable history is replaced by a valid file. No entries write nothing. */
+export function recordStageDurations(cwd, entries, { run = defaultRun, now = Date.now } = {}) {
+  if (!entries.length) return;
+  const dir = sharedStateDir(cwd, run);
+  withLock(dir, 'stage-durations', () => {
+    const stages = stageHistory(readJson(join(dir, STAGE_DURATIONS_FILE)));
+    for (const { label, ms, issue } of entries) {
+      stages[label] = [...(stages[label] ?? []), { ms, issue, at: now() }].slice(-STAGE_DURATION_KEEP);
+    }
+    writeAtomic(join(dir, STAGE_DURATIONS_FILE), { schemaVersion: 1, stages });
+  });
+}
+
+/** The budget of a stage label from its recorded durations in ms: null with fewer than STAGE_BUDGET_MIN, otherwise
+ * `{ expectedMs, thresholdMs }`, the nearest-rank percentile of the sorted durations and its factor. */
+export function stageBudget(durations) {
+  if (!Array.isArray(durations) || durations.length < STAGE_BUDGET_MIN) return null;
+  const sorted = [...durations].sort((left, right) => left - right);
+  const expectedMs = sorted[Math.ceil(STAGE_BUDGET_PERCENTILE * sorted.length) - 1];
+  return { expectedMs, thresholdMs: STAGE_BUDGET_FACTOR * expectedMs };
+}

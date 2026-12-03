@@ -29,7 +29,7 @@ import { isCliEntry, materializeControllerPaths } from './plugin-controller-path
 import { readReview, repairPathsSince, repairScope, reviewFindings } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
-import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, recordInFlight } from './sdlc-shared-state.mjs';
+import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
 
 export const VALID_STEPS = ['start', 'implement', 'verify', 'deliver'];
@@ -940,6 +940,10 @@ export function stageTimingLine(issue, stageTimes) {
   if (!timed.length) return null;
   return `#${issue}: time ${span(timed.reduce((sum, { ms }) => sum + ms, 0))} in ${timed.length} stage ${timed.length === 1 ? 'run' : 'runs'} — ${timed.map(({ label, ms }) => `${label} ${span(ms)}`).join(', ')}`;
 }
+/** The budget a supervised stage label gets at dispatch from the recorded history; a history that cannot be read gives none. */
+function budgetForStage(cwd, run, label) {
+  try { return stageBudget(readStageDurations(cwd, { run })[label] ?? []); } catch { return null; }
+}
 function clearGateIntent(cwd, issue) { rmSync(gateIntentPath(cwd, issue), { force: true }); }
 function readGateArtifact(cwd, issue) {
   try {
@@ -1016,7 +1020,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
   };
   /** Waits for one dispatched stage subagent under supervision: check-in reports while it runs, then a stage
    * report at its settlement. Returns `{ handoff, state }` to accept, plus `decision` to re-dispatch or halt. */
-  const superviseWorker = ({ issue, step, host, agentId, name, prior, before, history, workdir, overlaps = [], gatePreview = null }) => {
+  const superviseWorker = ({ issue, step, host, agentId, name, prior, before, history, workdir, overlaps = [], gatePreview = null, budget = null }) => {
     const cwd = workdir;
     const handoffPath = `${HANDOFF_DIR}/${issue}-${step}.json`;
     const waitingPath = join(cwd, `${handoffPath}.waiting`);
@@ -1027,7 +1031,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
     } catch { /* reported without spec-scoped paths */ }
     const dispatchedAt = now();
     const monitor = { lastCheckIn: dispatchedAt, activityAt: null, changedAt: dispatchedAt, activityReported: false, markerReported: null,
-      longRunningAt: dispatchedAt + longRunningMs, waitingMarker: null, waitingContinues: 0, overdueReported: null };
+      longRunningAt: dispatchedAt + longRunningMs, waitingMarker: null, waitingContinues: 0, overdueReported: null, budgetReported: false };
     const base = () => ({ issue, stage: step, worker: name, agentId, ...addedWork(cwd, run, before, specPath),
       failureHistory: reportHistory(history), ...(overlaps.length ? { overlaps } : {}) });
     const guide = (decision, boundary) => host.append({ agentId,
@@ -1058,9 +1062,13 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       const due = withinWait
         ? Math.min(interval * 2 ** monitor.waitingContinues, Math.max(interval, waitingCheckInCapMs)) : interval;
       const longRunning = at >= monitor.longRunningAt;
-      const reason = longRunning ? 'long_running' : waitOverdue ? 'wait_overdue' : at - monitor.lastCheckIn >= due ? 'interval'
+      // A stage run past its budget is reported once, at the first check past its threshold, whatever the interval, a
+      // wait or the last check-in; a long_running report due at the same check carries the budget instead.
+      const overBudget = Boolean(budget) && !monitor.budgetReported && at - dispatchedAt >= budget.thresholdMs;
+      const reason = longRunning ? 'long_running' : overBudget ? 'over_budget' : waitOverdue ? 'wait_overdue' : at - monitor.lastCheckIn >= due ? 'interval'
         : activityStalled ? 'activity_unchanged' : markerStale ? 'waiting_marker_stale' : null;
       if (!reason) return;
+      if (overBudget) monitor.budgetReported = true;
       // The worker is told to measure progress before the supervising session is asked about the wait.
       let workerPrompted = null;
       if (reason === 'wait_overdue') {
@@ -1080,6 +1088,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             overdueSeconds: withinWait ? 0 : Math.max(0, Math.round((at - marker.modified - expectedMs) / 1000)),
             ...(workerPrompted === null ? {} : { workerPrompted }) } : null,
           ...(longRunning ? { longRunning: { elapsedSeconds: Math.round((at - dispatchedAt) / 1000), thresholdSeconds: Math.round(longRunningMs / 1000) } } : {}),
+          ...(overBudget ? { budget: { expectedSeconds: Math.round(budget.expectedMs / 1000),
+            thresholdSeconds: Math.round(budget.thresholdMs / 1000), elapsedSeconds: Math.round((at - dispatchedAt) / 1000) } } : {}),
           note, decisions: CHECK_IN_DECISIONS });
         if (decision.action === 'continue') {
           if (marker && reason === 'interval') monitor.waitingContinues += 1;
@@ -1160,6 +1170,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
     }
   };
   const output = [];
+  // The stage time line of each issue that ended, kept apart so a stopped run still reports it.
+  const timingLines = [];
   // Every stage worker this run spawned: its stop attempts so far, and whether the hooks module confirmed the stop.
   const spawned = new Map();
   const STOP_ATTEMPTS = 2;
@@ -1265,8 +1277,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       // Where the issue's time went: one entry per dispatched stage, closed when the next one starts or the issue ends.
       const stageTimes = [];
       let openStage = null;
-      const closeStage = () => {
-        if (openStage) stageTimes.push({ label: openStage.label, ms: Math.max(0, now() - openStage.at) });
+      // Only a run that handed back a handoff is handed back; a redispatch, a lost handoff, a halt or the issue's end is not.
+      const closeStage = (handedBack = false) => {
+        if (openStage) stageTimes.push({ label: openStage.label, ms: Math.max(0, now() - openStage.at), handedBack });
         openStage = null;
       };
       try {
@@ -1499,6 +1512,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         ].join('\n\n');
         // A verify dispatch is recorded before it starts, so a restart at this head resumes verify.
         if (step === 'verify') writeGateIntent(at, { issue, head: current.head, dispatchedAt: now() });
+        // A supervised stage whose label has recorded history gets its budget at dispatch; the check-ins measure against it.
+        const budget = supervise ? budgetForStage(cwd, run, phase ? `${step}:${phase}` : step) : null;
         // The spawn carries the whole worker prompt; the hooks module registers `execute-<entry>` with this model and effort.
         const { agentId } = host.spawn({
           issue, step, entry: entryName(step, failure), agent: STAGE_AGENTS[step], name,
@@ -1511,7 +1526,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         guidance = null;
         const { handoff, state, decision } = supervise
           ? superviseWorker({ issue, step, host, agentId, name, prior, before: current.head, history, workdir: at, overlaps: overlaps ?? [],
-            gatePreview: gateStageReport })
+            gatePreview: gateStageReport, budget })
           : awaitWorkerHandoff({ host, agentId, cwd: at, issue, step, prior, run });
         host.finish();
         // A verify stage that completed without a redispatch or halt is answered, so its intent no longer applies.
@@ -1546,7 +1561,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           needsImplement = after.head === current.head && step === 'implement';
           continue;
         }
-        closeStage();
+        closeStage(true);
         let after = checkout(at, run);
         // A review that the finalizer closed: a passed one sends the branch to the merge queue for its gate.
         const reviewed = step === 'verify' && handoff.phase === 'review';
@@ -1661,7 +1676,12 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         if (queued) leaveQueue();
         closeStage();
         const timing = stageTimingLine(issue, stageTimes);
-        if (timing) output.push(timing);
+        if (timing) { output.push(timing); timingLines.push(timing); }
+        // The budget history keeps the handed-back runs of at least a second; a failure to record never changes the result.
+        try {
+          recordStageDurations(cwd, stageTimes.filter((entry) => entry.handedBack && entry.ms >= 1000)
+            .map(({ label, ms }) => ({ label, ms, issue })), { run, now });
+        } catch { /* the history is informational */ }
       }
     }
     return settleWorkers(warned({ status: 0, stdout: `${output.join('\n')}${output.length ? '\n' : ''}`, stderr: '' }));
@@ -1669,8 +1689,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
     // A diagnostic beyond the bare reason code, such as the file and field of an invalid setting, is shown too.
     const reasonCode = error?.reasonCode;
     const message = error?.message;
-    return settleWorkers(warned(fail(reasonCode && message && message !== reasonCode ? `${reasonCode}: ${message}`
-      : reasonCode ?? message ?? 'controller_failed')));
+    const failed = fail(reasonCode && message && message !== reasonCode ? `${reasonCode}: ${message}`
+      : reasonCode ?? message ?? 'controller_failed');
+    // A stopped run prints the stage time lines it closed, as a finished run does (#681).
+    return settleWorkers(warned({ ...failed, stdout: timingLines.map((line) => `${line}\n`).join('') }));
   }
   finally {
     dropLease();

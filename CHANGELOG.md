@@ -12,6 +12,18 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Added
+
+- A green registered gate is now the merge evidence. This repository's implement stage and pre-merge gate run the checks its CI ran: `repository.test-layers`, `repository.plugin-surface` (with `--claude-validate`), `repository.current-specs`, the new `repository.version` version-bump check (`scripts/check-version-bump.mjs`, at the gate only), and `repository.contract-tests`, which always runs the repository contract tests beside the selected tests. The `nmg-sdlc contract verification` CI workflow, including its whole-suite Jest run, is removed (#681)
+- The implement stage follows the `## File-Size and Code-Shape Conventions` section of a project's structure steering and checks every file it changed against it before handing off, repairing or reporting each breach. This repository declares the 900-line limit for its four `/sdlc-execute` controller test files there instead of asserting it in a test (#681)
+- `/sdlc-upgrade-project` offers a `trusted-gate:<digest>` item (`scripts/trusted-gate.mjs`) that detects a missing conventions section and merge-blocking CI steps no registered validation runs, and on approval adds the section, registers the validations and removes exactly the approved CI steps or workflows. `/sdlc-onboard-project` starts new projects on the same model (#681)
+
+## [4.41.0] - 2026-12-03
+
+### Added
+
+- `/sdlc-execute` checks in early when a supervised stage runs past its recorded time budget. A stage label with three or more recorded handed-back runs gets a budget of 1.5 times its 80th-percentile duration, and a worker that passes it without a handoff gets one `over_budget` check-in with that `budget`, whatever the check-in interval. `sdlc-status --json` shows each running stage's `budget` (#681)
+
 ## [4.40.1] - 2026-12-02
 
 ### Fixed

@@ -41,8 +41,12 @@ import {
 import { TEST_LAYER_TYPES } from './test-layers.mjs';
 import { applyTestLayers, detectTestLayers, runTestLayersCli, TEST_LAYERS_COMMANDS } from './upgrade-test-layers.mjs';
 import { detectVerificationScope } from './verification-scope.mjs';
+import { detectTrustedGate } from './trusted-gate.mjs';
 
 const VERIFICATION_SCOPE_SCRIPT = fileURLToPath(new URL('./verification-scope.mjs', import.meta.url));
+const TRUSTED_GATE_SCRIPT = fileURLToPath(new URL('./trusted-gate.mjs', import.meta.url));
+// The approved trusted-gate proposal the plan writes; a full apply that approves the item reads it from here.
+const TRUSTED_GATE_PROPOSAL = '.nmg-sdlc/plans/trusted-gate.json';
 
 const LEGACY_DIR_PREFIX_RE = /^(feature|bug|epic)-/;
 const NUM_SLUG_RE = /^(\d+)-(.*)$/;
@@ -2907,6 +2911,8 @@ function detectUpgrade(root, { run, includeIssueDependencies = run === defaultRu
   if (testLayers) items.push(testLayers);
   const verificationScope = detectVerificationScope(rootAbs);
   if (verificationScope) items.push(verificationScope);
+  const trustedGate = detectTrustedGate(rootAbs);
+  if (trustedGate) items.push(trustedGate);
 
   if (dependencyItem) {
     items.push(dependencyItem);
@@ -3188,6 +3194,20 @@ function applyVerificationScopeItem(root, item, proposalPath) {
   return { ...(output ?? {}), id: item.id, status: `failed:${reasonCode}`, message: output?.message ?? (result.stderr || String(result.error ?? '')) };
 }
 
+// The trusted-gate apply also re-validates with the async steering runtime, so it runs as its own CLI process, bound
+// to the state the earlier approved items of this run left (a verification-scope apply rewrites the manifest).
+function applyTrustedGateItem(root, item) {
+  const current = detectTrustedGate(root);
+  if (!current) return { id: item.id, status: 'already-current' };
+  const result = spawnSync(process.execPath, [
+    TRUSTED_GATE_SCRIPT, 'apply', '--root', root, '--approve', current.id, '--proposal', path.join(root, TRUSTED_GATE_PROPOSAL),
+  ], { cwd: root, encoding: 'utf8', maxBuffer: MAX_COMMAND_OUTPUT_BYTES });
+  let output = null;
+  try { output = JSON.parse(result.stdout); } catch { /* reported below */ }
+  if (output?.ok) return { ...output, id: item.id, status: 'applied' };
+  return { ...(output ?? {}), id: item.id, status: `failed:${output?.reasonCode ?? 'trusted_gate_failed'}` };
+}
+
 function applyUpgrade(root, approvedItemIds = [], run, {
   includeIssueDependencies = run === defaultRun,
   kept = null,
@@ -3215,6 +3235,12 @@ function applyUpgrade(root, approvedItemIds = [], run, {
   if (approvedScopeId && report.items.find((item) => item.kind === 'verification-scope')?.id !== approvedScopeId) {
     const error = new Error('Steering manifest, test-coverage config or tracked files changed after plan approval');
     error.reasonCode = 'verification_scope_plan_stale';
+    throw error;
+  }
+  const approvedGateId = [...approvedSet].find((id) => id.startsWith('trusted-gate:'));
+  if (approvedGateId && report.items.find((item) => item.kind === 'trusted-gate')?.id !== approvedGateId) {
+    const error = new Error('Steering, structure steering or a CI workflow changed after plan approval');
+    error.reasonCode = 'trusted_gate_plan_stale';
     throw error;
   }
   if (approvedScopeId && !scopeProposal) {
@@ -3305,6 +3331,8 @@ function applyUpgrade(root, approvedItemIds = [], run, {
       res = applyTestLayers(rootAbs, item, kept);
     } else if (item.kind === 'verification-scope') {
       res = applyVerificationScopeItem(rootAbs, item, scopeProposal);
+    } else if (item.kind === 'trusted-gate') {
+      res = applyTrustedGateItem(rootAbs, item);
     } else if (item.kind === 'issue-dependencies') {
       res = applyIssueDependencyUpgrade(item, { cwd: rootAbs, run });
     } else if (item.kind === 'packaging' || item.kind === 'legacy-layout' || item.kind === 'already-current') {
@@ -3568,6 +3596,7 @@ if (isCliEntry(import.meta.url) && TEST_LAYERS_COMMANDS.has(process.argv[2])) {
 export {
   applyPublicationUpgrade,
   applyUpgrade,
+  applyTrustedGateItem,
   applyVerificationScopeItem,
   detectPublicationUpgrade,
   detectUpgrade,

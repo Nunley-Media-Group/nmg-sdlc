@@ -225,3 +225,12 @@ Only the skill that owns a stage performs that mutation. Implementation does not
 - Product direction: `steering/snippets/project-product.md`
 - Technical standards: `steering/snippets/project-tech.md`
 - Public workflow: `README.md`
+
+## File-Size and Code-Shape Conventions
+
+The implement stage follows these conventions and, before it hands off, checks every file it changed against them: it repairs a breach, or names the file, the convention and the reason in its handoff summary. A file no row matches has no size or shape limit beyond technical steering.
+
+| Files | Convention |
+|-------|------------|
+| `scripts/__tests__/sdlc-execute.test.mjs`, `scripts/__tests__/sdlc-execute-dispatch.test.mjs`, `scripts/__tests__/sdlc-execute-supervision.test.mjs`, `scripts/__tests__/sdlc-execute-queue.test.mjs` | The four `/sdlc-execute` controller test files stay under 900 lines each, so Jest runs them in parallel. A new controller scenario goes in the file whose subject it shares; when that file would reach 900 lines, move a whole `describe` block to the controller test file with the most room. All four import their helpers from `scripts/__fixtures__/sdlc-execute-fixture.mjs` and define none of their own. |
+| `workflows/*/WORKFLOW.md` | Under 500 lines. Move variants, algorithms and extended examples to the workflow's on-demand `references/`. |

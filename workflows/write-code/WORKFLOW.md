@@ -94,6 +94,10 @@ The wrapper waits for a slot, reports how long it waited on stderr, runs the com
 
 Repair does not waive task completion, simplification, verification, or the commit/push/clean-tree/upstream-equality gates below. A failed handoff never advances to verify without satisfying commit/push/clean/upstream gates.
 
+## Structure Conventions
+
+When the injected `project.structure` snippet has a `## File-Size and Code-Shape Conventions` section, follow it while you write: it is how the project keeps files small enough to review and to run in parallel, and no gate test enforces it for you. After all tasks and the simplification below, and before the commit, check every file this issue changed against each row that matches it. Repair a breach (for example, move a whole `describe` block to the sibling file with the most room), or, when the repair would break an approved acceptance criterion, keep the file and name it, the convention and the reason in the handoff summary. A project without that section has no conventions to check. `../../references/trusted-gate.md` describes the section.
+
 ## Pre-Publication Simplification
 
 If this worker prompt includes the appended `# Simplify` workflow, execute that entire section now, after all implementation tasks and before any final verification, commit, push, or handoff write. Return here only after its narrow checks pass. Never defer simplification until after publication.
