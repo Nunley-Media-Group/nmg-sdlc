@@ -62,6 +62,12 @@ Replace `42` with the actual GitHub issue number. Review and approve the interac
 
 `/sdlc-write-spec` loops in plan mode. After each spec publication merges, the plugin waits for the turn to end and, when the prompt box is empty, re-enters plan mode with the Continue prompt so you can pick the next issue or finish. A draft in the prompt box keeps the Continue prompt pending. Choosing **Finished** ends the reply with an `ExitPlanMode` call that the plugin approves, so plan mode ends without a dialog. If the reply ends without that call, the plugin asks for it once, then warns that Shift+Tab exits plan mode.
 
+### Next-command suggestion
+
+When a turn that ran an `/sdlc-*` command ends and the prompt box is empty, the plugin runs `/sdlc-status --json` in the background and shows the recommended next command dimly in the prompt box. Press Tab to take it; nothing runs until you submit it. The status run does not delay the turn's end.
+
+No suggestion is shown when the status run fails, times out, or prints unreadable output, when its next action needs a manual repair, after a turn that ran no `/sdlc-*` command, in a headless session (no attached surface and no `AskUserQuestion` tool), while an `/sdlc-execute` run is supervised, or while the prompt box holds text. A suggestion read for a turn is dropped when a later model request has started. A suggestion that is not made shows nothing: there is no toast, notice or log line.
+
 ### Automated commands and stage subagents
 
 `/sdlc-execute` is registered by the hooks module like the interactive commands, so it runs as plain `/sdlc-execute`. It renders its workflow and submits it as your prompt without entering plan mode, because its controller mutates the repository. It also runs headless under `claude -p`, which delivers the queue to completion (see [Headless runs](#headless-runs)).
