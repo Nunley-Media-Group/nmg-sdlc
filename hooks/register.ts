@@ -515,19 +515,15 @@ function unquoted(command: string, at: number): boolean {
   return quote === null
 }
 
-// Shows `text` on this session's status line, or clears the line when it is undefined (#686). Only a session with an
-// attached surface shows one, as the run notification does (#678): the roster read is the fallback for a headless
-// session, which has no surface to draw the line on. A clear needs no roster, so it runs at once.
-async function showStatus($: Engine, text: string | undefined): Promise<void> {
-  if (text !== undefined && (await $.session.surfaces()).length === 0) return
-  $.ui.status(text)
-}
-
 // Clears the status line the bridge set (#686). A bridge that set none clears nothing; a refused clear is ignored.
 function clearDeliveryStatus($: Engine, state: Bridge): void {
   if (state.statusText === undefined) return
   state.statusText = undefined
-  showStatus($, undefined).catch(() => undefined)
+  try {
+    $.ui.status(undefined)
+  } catch {
+    // The line is left to the host.
+  }
 }
 
 function stopBridge($: Engine, state: Bridge): void {
@@ -837,20 +833,29 @@ async function refreshLatestText($: Engine, state: Bridge, now: number): Promise
 
 // The stage workers this bridge started that are still running (#686), read from the agent records in the bridge
 // directory. A record names its stage's issue, step and start, written when the worker spawned; it counts while its
-// status has not settled and its worker has not been stopped. An unreadable record, or one that names no stage, is not
-// a running worker. The supervising session's `names` are the directory listing this tick read.
+// status has not settled, it is not marked stopped, its worker was not stopped here, and the host lists that subagent
+// as active. A record an earlier session left behind (the directory is reused after a resume) names a subagent this
+// session does not list, so a worker whose session died mid-turn is never shown as running. An unreadable record, one
+// that names no stage, or a failed list read is not a running worker. The supervising session's `names` are the
+// directory listing this tick read.
 async function runningWorkers($: Engine, state: Bridge, names: string[]): Promise<{ issue: number; step: string; startedAt: number }[]> {
-  const running: { issue: number; step: string; startedAt: number }[] = []
+  const candidates: { agentId: string; issue: number; step: string; startedAt: number }[] = []
   for (const name of names) {
     const agentId = AGENT_RECORD_FILE.exec(name)?.[1]
     if (agentId === undefined || stopped.has(agentId)) continue
-    const record = await readJsonFile<{ status?: unknown; issue?: unknown; step?: unknown; startedAt?: unknown }>($, `${state.dir}/${name}`)
-    if (record === null || (typeof record.status === 'string' && SETTLED_AGENT_STATUSES.includes(record.status))) continue
+    const record = await readJsonFile<{ status?: unknown; stopped?: unknown; issue?: unknown; step?: unknown; startedAt?: unknown }>($, `${state.dir}/${name}`)
+    if (record === null || record.stopped === true) continue
+    if (typeof record.status === 'string' && SETTLED_AGENT_STATUSES.includes(record.status)) continue
     const { issue, step, startedAt } = record
     if (!Number.isSafeInteger(issue) || (issue as number) <= 0 || typeof step !== 'string' || !Number.isSafeInteger(startedAt)) continue
-    running.push({ issue: issue as number, step, startedAt: startedAt as number })
+    candidates.push({ agentId, issue: issue as number, step, startedAt: startedAt as number })
   }
-  return running
+  if (candidates.length === 0) return []
+  const listed = await $.agent.list().catch(() => [])
+  const active = new Set(listed
+    .filter((agent) => (ACTIVE_AGENT_STATUSES as readonly string[]).includes(agent.status))
+    .map((agent) => agent.id))
+  return candidates.filter(({ agentId }) => active.has(agentId)).map(({ issue, step, startedAt }) => ({ issue, step, startedAt }))
 }
 
 // The git common directory the shared delivery state lives under (#686), resolved once per bridge: null when git cannot
@@ -897,7 +902,12 @@ async function refreshDeliveryStatus($: Engine, state: Bridge, names: string[], 
     }
     // A bridge that ended while this tick read the state keeps its line cleared.
     if (state.finished || text === state.statusText) return
-    await showStatus($, text)
+    // Only a session with an attached surface shows the line, as the run notification does (#678): the roster read is
+    // the fallback for a headless session, which draws no line and so has none to clear later.
+    if (text !== undefined && (await $.session.surfaces()).length === 0) return
+    // The bridge may have ended, and cleared its line, while the roster was read: it is not drawn again.
+    if (state.finished) return
+    $.ui.status(text)
     state.statusText = text
   } catch {
     // The next tick retries.

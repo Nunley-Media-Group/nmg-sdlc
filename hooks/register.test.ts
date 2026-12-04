@@ -2490,12 +2490,15 @@ function mergeQueue(world: World, issues: number[]): void {
   })
 }
 
-// Seeds a stage worker's agent record in the bridge directory, as the bridge writes it when a stage spawns (#686). The
-// test kit starts no subagent, so the record stands for the started worker: its stage and the time it started.
-function seedStage(world: World, session: string, agentId: string, stage: { issue: number; step: string; startedAt: number; status?: string }): void {
+// Seeds a stage worker's agent record in the bridge directory, as the bridge writes it when a stage spawns, and lists
+// that subagent as running, as the host lists a started one (#686). The test kit starts no subagent, so the record and
+// the listing stand for the started worker: its stage and the time it started.
+function seedStage(world: World, session: string, agentId: string, stage: { issue: number; step: string; startedAt: number; status?: string; stopped?: boolean }): void {
   world.files[`${executeDir(session)}/agent-${agentId}.json`] = JSON.stringify({
     ...emptyAgentRecord(agentId, 0), status: stage.status ?? 'running', issue: stage.issue, step: stage.step, startedAt: stage.startedAt,
+    ...(stage.stopped === undefined ? {} : { stopped: stage.stopped }),
   })
+  world.agents[agentId] = 'running'
 }
 
 // A supervised /sdlc-execute run for issue 686 whose bridge is serviced, with its status line not yet set (#686). The
@@ -2535,6 +2538,11 @@ describe('delivery status line (#686)', () => {
     const session = uuid(62)
     const started = await bridgedRun($, world, session)
     seedStage(world, session, 'worker-688', { issue: 688, step: 'deliver', startedAt: started })
+    // Records an earlier session left running in the reused directory are not this bridge's running stages: one names a
+    // subagent the host no longer lists, the other one an earlier stop marked stopped.
+    seedStage(world, session, 'earlier-690', { issue: 690, step: 'verify', startedAt: started })
+    delete world.agents['earlier-690']
+    seedStage(world, session, 'earlier-691', { issue: 691, step: 'verify', startedAt: started, stopped: true })
     await world.clock.advance(20_000)
     seedStage(world, session, 'worker-686', { issue: 686, step: 'implement', startedAt: started + 20_000 })
     await world.clock.advance(10_000)
