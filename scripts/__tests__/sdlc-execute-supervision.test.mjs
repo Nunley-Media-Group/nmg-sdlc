@@ -865,4 +865,27 @@ describe('routine inputs on check-in and verify reports (#682)', () => {
     const verify = reports.find((report) => report.kind === 'stage' && report.stage === 'verify');
     expect(verify.verification).toMatchObject({ nonPassing: [] });
   });
+
+  it('@SCN001 @SCN003 adds the line of each decision answered without decide to the controller output (#682 AC1, AC2)', () => {
+    const f = fixture({ dirty: true });
+    const clock = { now: 0 };
+    f.hooks.advance = (ms) => { clock.now += ms; };
+    f.setWorker((context) => {
+      if (context.step === 'implement') {
+        Object.assign(context.record, { status: 'running', slices: 6,
+          onFinish: () => { f.publish('fix: finish #42'); f.writeHandoff('implement', { status: 'passed', next: 'verify' }); } });
+        return { handoff: false };
+      }
+      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+      Object.assign(context.state, { merged: true, closed: true });
+      return { status: 'passed', next: null };
+    });
+    const supervise = (report) => report.kind === 'stage'
+      ? { action: 'accept', line: `#42: auto-accepted ${report.stage} report (routine)` }
+      : { action: 'continue', line: `#42: auto-continued ${report.stage} check-in (routine)` };
+    const result = f.execute('#42', { supervise, now: () => clock.now, checkInMs: 100_000 });
+    expect(result).toMatchObject({ status: 0 });
+    expect(result.stdout.split('\n')).toEqual(expect.arrayContaining(['#42: auto-continued implement check-in (routine)',
+      '#42: auto-accepted implement report (routine)', '#42: auto-accepted verify report (routine)']));
+  });
 });
