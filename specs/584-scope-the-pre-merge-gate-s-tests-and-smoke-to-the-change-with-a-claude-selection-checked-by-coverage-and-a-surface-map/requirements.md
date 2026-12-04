@@ -9,6 +9,8 @@
 
 > **Amended in 4.37.0:** the selection call now chooses the tests for every change, fallback paths included, and has no `all` answer. Nothing runs the whole suite: a call that fails 3 times is rejected as `selection_failed`. Where the text below says that a fallback path, a failed call or an `all` answer runs every test, or that a whole-suite run is flagged, the scenarios in `feature.gherkin` and `references/steering-schema.md` state the current behavior.
 
+> **Amended in 4.48.0:** an opted-in validation may declare `afterCoverage: true`. The coverage and accounting checks (AC4, AC6) then run once the other opted-in validations and the required local commands pass, and that validation runs after the checks: a rejection fails it without running it, and a gate still passes only when it ran and passed. `references/steering-schema.md` states the behavior.
+
 ## User Story
 
 **As a** developer delivering changes with `/sdlc-execute` in any project that uses nmg-sdlc, whatever its stack and whether or not it is a Claude Code plugin

@@ -40,6 +40,15 @@ Feature: Scope the pre-merge gate's tests and smoke to the change
     Then the opted-in result records coverage with changedLines, hitLines and uncovered
     And the selection is rejected as selection_uncovered naming the line
 
+  @SCN004
+  Scenario: An afterCoverage validation waits behind the selection checks
+    Given an opted-in validation that declares afterCoverage true
+    And a changed executable line that no selected test hits
+    When the gate runs
+    Then the selection is rejected as selection_uncovered before that validation starts
+    And the validation fails with the rejection without running
+    And with every changed line covered the validation runs and the gate passes only when it passes
+
   @SCN005
   Scenario: Changed surfaces must be selected
     Given a surfaces map whose surface sources match a changed path

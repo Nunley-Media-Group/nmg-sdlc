@@ -53,7 +53,10 @@ export function validationReasons({ runtime, paths, applies, selection = null, s
     if (carriedFrom) return entry(`carried: passed at ${carriedFrom}, nothing it depends on changed`, false, true);
     if (selection && validation.selection === true) {
       if (selection.mode === "failed") return entry("fails: the selection call failed (selection_failed)");
-      return selection.tests.length ? entry(`runs the ${selection.tests.length} selected test(s)`, true) : entry("runs no test (none selected)");
+      if (!selection.tests.length) return entry("runs no test (none selected)");
+      // An `afterCoverage` validation waits behind the selection checks of a selected run.
+      const waits = validation.afterCoverage === true && selection.mode === "selected";
+      return entry(`runs the ${selection.tests.length} selected test(s)${waits ? " once the coverage check passes" : ""}`, true);
     }
     const bound = runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).map((surface) => surface.id);
     if (selection && bound.length) {

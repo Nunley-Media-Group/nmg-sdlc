@@ -790,6 +790,11 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       }
       return { ...base(validation), applicable: true, effectiveStatus: result.status, ...recorded, ...(pool ? { heavy: pool } : {}), durationMs: Date.now() - began, request, result };
     };
+    // An opted-in `afterCoverage: true` validation runs tests the coverage command does not report (a device run, a
+    // deployed stack). When this run checks the selection it waits behind those checks, so uncovered changed lines
+    // are reported before it starts instead of after it ends. A run that makes no selection checks runs it in place.
+    const checksSelection = selection?.mode === "selected" && !rejection && !docsOnly;
+    const afterChecks = (validation) => checksSelection && optedIn(validation) && validation.afterCoverage === true;
     // Phase 1: run required local builtin.command validations, and those opted into the selection, first.
     // Whether every required local result passed: the required commands, and then the selection checks of them.
     let requiredLocalPassed = true;
@@ -803,6 +808,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         resultById.set(validation.id, { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null });
         continue;
       }
+      if (afterChecks(validation)) continue;
       if (validation.provider === "builtin.command" && (validation.required || optedIn(validation))) {
         const entry = await execute(validation);
         resultById.set(validation.id, entry);
@@ -813,15 +819,19 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     // Both run only once the selected tests and every required local command passed: a failing test, coverage
     // command or other required command is an ordinary failure for the implementation to repair, never a selection
     // rejection.
-    if (selection?.mode === "selected" && !rejection && !docsOnly) {
+    if (checksSelection) {
       const opted = runtime.validations.filter((validation) => optedIn(validation) && resultById.get(validation.id)?.applicable);
       const ran = opted.map((validation) => resultById.get(validation.id)).filter((entry) => entry.selection?.reason === "selected");
+      // The applicable validations still waiting behind the checks; they run the selected tests when there are any.
+      const waiting = runtime.validations.filter((validation) => afterChecks(validation) && !resultById.has(validation.id));
       let checks = requiredLocalPassed && ran.every((entry) => entry.effectiveStatus === "passed");
       let reportPaths = new Set();
       let reportTestFiles = [];
-      if (checks && ran.length) {
-        const envKeys = [...new Set(opted.flatMap((validation) => validation.config?.env ?? []))];
-        const checked = await coverageCheck({ projectRoot: root, issue, baseRef, paths, tests: selection.tests, envKeys, runCoverage, acquireSlot, signal,
+      // What the coverage check found, for the results of the validations that run after it.
+      let checked = null;
+      if (checks && (ran.length || (waiting.length && selection.tests.length))) {
+        const envKeys = [...new Set([...opted, ...waiting].flatMap((validation) => validation.config?.env ?? []))];
+        checked = await coverageCheck({ projectRoot: root, issue, baseRef, paths, tests: selection.tests, envKeys, runCoverage, acquireSlot, signal,
           limits: limits.coverage });
         if (checked.status === "failed" || checked.status === "incomplete") {
           checks = false;
@@ -858,6 +868,25 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           if (!entry.selection) entry.selection = resultSelection(rejection.reasonCode);
           entry.result = resultEnvelope("failed", summary, entry.request.identity, [...(entry.result?.evidence ?? []), { kind: "selection", summary, headSha: entry.request.identity.headSha }]);
         }
+      }
+      // The validations that waited now run, one at a time in manifest order. A rejection fails each without
+      // running it, and so does a coverage command that failed or was cancelled: the selection is unchecked.
+      for (const validation of waiting) {
+        let entry;
+        if (!rejection && (checked?.status === "failed" || checked?.status === "incomplete")) {
+          const request = requestFor(validation);
+          entry = { ...base(validation), applicable: true, effectiveStatus: checked.status,
+            selection: resultSelection(checked.status === "failed" ? "coverage_failed" : "coverage_cancelled"), request,
+            result: resultEnvelope(checked.status, checked.summary, request.identity, [{ kind: "selection", summary: checked.summary, headSha: request.identity.headSha }]) };
+        } else {
+          entry = await execute(validation);
+          if (!rejection && entry.selection?.reason === "selected" && entry.result) {
+            if (checked?.status === "checked") entry.coverage = checked.coverage;
+            else if (checked?.status === "skipped") entry.result.evidence.push({ kind: "selection", summary: checked.summary, headSha: entry.request.identity.headSha });
+            ran.push(entry);
+          }
+        }
+        resultById.set(validation.id, entry);
       }
       if (!rejection) for (const entry of ran) {
         if (entry.effectiveStatus !== "passed") selectionCeiling = worseCeiling(selectionCeiling, entry.effectiveStatus === "incomplete" ? "Incomplete" : "Fail");
