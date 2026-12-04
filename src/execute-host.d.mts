@@ -4,6 +4,11 @@ export const WORKER_PERMISSION_MODES: readonly ["default", "acceptEdits", "auto"
 export const REQUEST_KINDS: readonly ["spawn", "append", "send", "stop"];
 export const HOST_HEARTBEAT_MS: number;
 export function heartbeatFresh(record: { at?: unknown } | null | undefined, now: () => number): boolean;
+export function readRewrittenJson(readText: () => string | null, sleep: (ms: number) => void): Record<string, unknown> | null;
+export function heartbeatMonitor(readText: () => string | null, now: () => number, sleep: (ms: number) => void): {
+  alive(): boolean;
+  known(): boolean;
+};
 export const ACTIVE_AGENT_STATUSES: readonly ["pending", "running", "waiting"];
 export const SETTLED_AGENT_STATUSES: readonly string[];
 

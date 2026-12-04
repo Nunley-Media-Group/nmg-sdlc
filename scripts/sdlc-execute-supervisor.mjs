@@ -7,7 +7,7 @@ import { createConnection, createServer } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packageRoot } from '../src/sdlc-workflows.mjs';
-import { heartbeatFresh } from '../src/execute-host.mjs';
+import { heartbeatFresh, heartbeatMonitor, readRewrittenJson } from '../src/execute-host.mjs';
 import { terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from '../src/process-supervision.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 import {
@@ -87,19 +87,25 @@ function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
 }
 
-/** Whether the session's hooks-module heartbeat (`host.json`) was written within the heartbeat window. */
+function hostText(dir) {
+  try { return readFileSync(join(dir, 'host.json'), 'utf8'); } catch { return null; }
+}
+/** Whether the session's hooks-module heartbeat (`host.json`) was written within the heartbeat window. A heartbeat
+ * read mid-write is read again, so one unparseable read is not taken for a missing heartbeat. */
 function hostFresh(dir, now) {
-  return heartbeatFresh(readJson(join(dir, 'host.json')), now);
+  return heartbeatFresh(readRewrittenJson(() => hostText(dir), pause), now);
 }
 
 /** A yielded run's check on its supervising session: true once a heartbeat that was seen fresh has gone stale, and
- * `onLost` then runs once. A session that never wrote a fresh heartbeat is never lost. */
-export function sessionWatchdog({ dir, now = Date.now, onLost }) {
+ * `onLost` then runs once. A session that never wrote a fresh heartbeat is never lost, and a check that finds the
+ * heartbeat absent or unparseable goes by the last heartbeat that parsed. */
+export function sessionWatchdog({ dir, now = Date.now, sleep = pause, onLost }) {
+  const heartbeat = heartbeatMonitor(() => hostText(dir), now, sleep);
   let seen = false;
   let lost = false;
   return () => {
     if (lost) return true;
-    if (hostFresh(dir, now)) seen = true;
+    if (heartbeat.alive()) seen = true;
     else if (seen) {
       lost = true;
       onLost();
@@ -114,6 +120,8 @@ export function sessionWatchdog({ dir, now = Date.now, onLost }) {
  * heartbeat has gone stale halts the run so its lease is never stranded. */
 export function fileSupervisor({ dir, session, now = Date.now, sleep = pause,
   pollMs = DECISION_POLL_MS, hostCheckMs = HOST_CHECK_MS }) {
+  // One view of the heartbeat for every report: a check that finds it absent or unparseable goes by the last one read.
+  const heartbeat = heartbeatMonitor(() => hostText(dir), now, sleep);
   let seq = 0;
   return (report) => {
     seq += 1;
@@ -131,7 +139,7 @@ export function fileSupervisor({ dir, session, now = Date.now, sleep = pause,
       if (decision?.session === session && decision.seq === seq) return { action: decision.action, text: decision.text };
       if (now() - checked >= hostCheckMs) {
         checked = now();
-        if (!hostFresh(dir, now)) return { action: 'halt', text: 'supervising session ended' };
+        if (!heartbeat.alive()) return { action: 'halt', text: 'supervising session ended' };
       }
       sleep(pollMs);
     }

@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { heartbeatFresh } from '../src/execute-host.mjs';
+import { heartbeatFresh, readRewrittenJson } from '../src/execute-host.mjs';
 
 const LEASE_FILE = join('.nmg-sdlc', 'controller.lock');
 
@@ -54,13 +54,18 @@ export function readControllerLease(projectRoot) {
   }
 }
 
-/** Whether the supervising session's heartbeat is fresh: its `host.json` exists and was written within the window. */
-function supervisorAlive(projectRoot, session, now) {
-  try {
-    return heartbeatFresh(JSON.parse(readFileSync(join(projectRoot, '.nmg-sdlc', 'execute', session, 'host.json'), 'utf8')), now);
-  } catch {
-    return false;
-  }
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Whether the supervising session's heartbeat is fresh: its `host.json` exists and was written within the window.
+ * A heartbeat read mid-write is read again, so a live holder's lease is not reclaimed on one unparseable read. */
+function supervisorAlive(projectRoot, session, now, sleep) {
+  const path = join(projectRoot, '.nmg-sdlc', 'execute', session, 'host.json');
+  const readText = () => {
+    try { return readFileSync(path, 'utf8'); } catch { return null; }
+  };
+  return heartbeatFresh(readRewrittenJson(readText, sleep), now);
 }
 
 /**
@@ -72,6 +77,7 @@ export function reclaimStaleControllerLease({
   runId,
   processApi = process,
   now = Date.now,
+  sleep = pause,
 } = {}) {
   const canonicalRoot = realpathSync(projectRoot);
   const path = controllerLeasePath(canonicalRoot);
@@ -103,7 +109,7 @@ export function reclaimStaleControllerLease({
 
   // A worktree's lease names the checkout that holds the supervising session's heartbeat.
   const sessionRoot = typeof record.sessionRoot === 'string' && record.sessionRoot ? record.sessionRoot : canonicalRoot;
-  if (typeof record.supervisorSession === 'string' && supervisorAlive(sessionRoot, record.supervisorSession, now)) {
+  if (typeof record.supervisorSession === 'string' && supervisorAlive(sessionRoot, record.supervisorSession, now, sleep)) {
     throw leaseError();
   }
 

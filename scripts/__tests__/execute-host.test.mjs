@@ -621,6 +621,67 @@ describe('@SCN007 createFileHost supervising session heartbeat', () => {
   });
 });
 
+describe('@SCN007 createFileHost tolerates a heartbeat read mid-write', () => {
+  // What a reader can see while the hooks module rewrites host.json in place: nothing yet, or the first bytes.
+  const TORN = ['', '{\n  "schemaVersion": 1,\n  "claudeSessionId": "0000'];
+  const hostPath = (h) => path.join(h.sessionDir, 'host.json');
+
+  it.each(TORN)('keeps waiting on a worker when host.json reads %j between two fresh heartbeats', (torn) => {
+    const h = harness({
+      onSleep: (count, clock) => {
+        if (count === 2) fs.writeFileSync(hostPath(h), torn);
+        if (count === 12) h.writeHeartbeat(clock.now);
+        if (count === 16) h.writeAgent('agent-1', { status: 'idle' });
+      },
+    });
+    h.writeAgent('agent-1', { status: 'running' });
+    expect(h.host.hostAlive()).toBe(true);
+    expect(h.host.wait({ agentId: 'agent-1' })).toMatchObject({ timedOut: false, record: { status: 'idle' } });
+    expect(h.host.hostAlive()).toBe(true);
+  });
+
+  it.each(TORN)('still answers a request when host.json reads %j after a fresh heartbeat', (torn) => {
+    const h = harness({ handler: () => ({ ok: true, agentId: 'agent-torn' }) });
+    expect(h.host.hostAlive()).toBe(true);
+    fs.writeFileSync(hostPath(h), torn);
+    expect(h.host.spawn(spawnArgs(h.root))).toEqual({ agentId: 'agent-torn' });
+  });
+
+  it('throws supervising_session_lost once the last heartbeat that parsed is older than the window', () => {
+    const h = harness();
+    h.writeAgent('agent-1', { status: 'running' });
+    expect(h.host.hostAlive()).toBe(true);
+    fs.writeFileSync(hostPath(h), '');
+    expect(() => h.host.wait({ agentId: 'agent-1' })).toThrow('supervising_session_lost');
+    expect(h.clock.now - NOW).toBeGreaterThan(HOST_HEARTBEAT_MS);
+    expect(h.clock.now - NOW).toBeLessThan(HOST_HEARTBEAT_MS + 5_000);
+  });
+
+  it('throws supervising_session_lost when a parsed heartbeat is stale, whatever was read before it', () => {
+    const h = harness();
+    h.writeAgent('agent-1', { status: 'running' });
+    expect(h.host.hostAlive()).toBe(true);
+    h.writeHeartbeat(NOW - HOST_HEARTBEAT_MS - 1);
+    expect(() => h.host.wait({ agentId: 'agent-1' })).toThrow('supervising_session_lost');
+    expect(h.sleeps).toEqual([]);
+  });
+
+  it('treats an unparseable host.json as no heartbeat yet for a request made before the bridge has started', () => {
+    const h = harness({ handler: () => ({ ok: true, agentId: 'agent-first' }) });
+    fs.writeFileSync(hostPath(h), '');
+    expect(h.host.spawn(spawnArgs(h.root))).toEqual({ agentId: 'agent-first' });
+  });
+
+  it('reads an agent record again when it is read mid-write', () => {
+    const h = harness({
+      onSleep: (count) => { if (count === 1) h.writeAgent('agent-1', { status: 'idle' }); },
+    });
+    fs.writeFileSync(path.join(h.sessionDir, 'agent-agent-1.json'), '{\n  "schemaVersion": 1,');
+    expect(h.host.activity('agent-1')).toMatchObject({ status: 'idle' });
+    expect(h.sleeps).toHaveLength(1);
+  });
+});
+
 describe('@SCN007 createFileHost finish', () => {
   it('removes the running-worker marker once its turn has been observed, and tolerates a repeat', () => {
     const h = harness({ handler: () => ({ ok: true, agentId: 'agent-1' }) });
