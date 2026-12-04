@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.47.1] - 2026-12-04
+
+### Fixed
+
+- `/sdlc-execute` no longer stops with `supervising_session_lost` when it reads the session heartbeat `host.json` while the hooks module is rewriting it. The hooks module rewrites that file in place, so a read could find it empty or partial, and one such read ended the run. The controller's worker wait and request wait, the supervisor's report wait, the yielded-run watchdog and the stale-lease check now go by the last heartbeat that parsed: the session is lost only once that heartbeat is older than 60 s. A check with no earlier heartbeat to go by reads an unparseable file again, up to four times 25 ms apart, and a stage worker's agent record read mid-write is read again the same way, so the lease of a live run is not reclaimed and a worker is not reported `process_lost` on one such read (#564)
+
 ## [4.47.0] - 2026-12-04
 
 ### Added

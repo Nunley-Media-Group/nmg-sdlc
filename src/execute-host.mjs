@@ -22,6 +22,47 @@ export const HOST_HEARTBEAT_MS = 60_000;
 export function heartbeatFresh(record, now) {
   return Number.isSafeInteger(record?.at) && now() - record.at <= HOST_HEARTBEAT_MS;
 }
+// The hooks module rewrites its files (`host.json`, `agent-<id>.json`) in place, so a read can land mid-write and
+// see an empty or partial file.
+const REWRITE_REREADS = 4;
+const REWRITE_REREAD_MS = 25;
+
+/**
+ * Reads a JSON record that its writer rewrites in place. `readText` returns the file's text, or null when it is
+ * absent. Text that does not parse to an object was probably read mid-write, so it is read again a few times,
+ * `sleep` apart; null when the file is absent or still unparseable.
+ */
+export function readRewrittenJson(readText, sleep) {
+  for (let attempt = 0; ; attempt += 1) {
+    const text = readText();
+    if (typeof text !== 'string') return null;
+    try {
+      const record = JSON.parse(text);
+      if (record !== null && typeof record === 'object') return record;
+    } catch {
+      // Read mid-write: read again.
+    }
+    if (attempt >= REWRITE_REREADS) return null;
+    sleep(REWRITE_REREAD_MS);
+  }
+}
+
+/**
+ * A long-lived reader's view of one session's heartbeat. It keeps the last record that parsed, so a read that
+ * finds the file absent or unparseable changes nothing: the session is alive while the last parsed heartbeat is
+ * within the window, and gone once that heartbeat is older, whether a newer one could be read or not.
+ * `alive()` reads and answers; `known()` is whether any record has parsed yet.
+ */
+export function heartbeatMonitor(readText, now, sleep) {
+  let last = null;
+  return {
+    alive() {
+      last = readRewrittenJson(readText, sleep) ?? last;
+      return heartbeatFresh(last, now);
+    },
+    known: () => last !== null,
+  };
+}
 /** Agent statuses that mean the subagent is still doing work. */
 export const ACTIVE_AGENT_STATUSES = Object.freeze(['pending', 'running', 'waiting']);
 /** Agent statuses that mean the subagent's turn has ended. */

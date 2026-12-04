@@ -819,6 +819,50 @@ describe('fileSupervisor (file transport)', () => {
     expect(sleeps).toBe(100);
   });
 
+  it.each(['', '{\n  "schemaVersion": 1,\n  "claudeSess'])(
+    'keeps waiting when host.json reads %j between two fresh heartbeats', (torn) => {
+      const dir = tempDir();
+      let clock = 1_000_000;
+      let sleeps = 0;
+      const hostPath = path.join(dir, 'host.json');
+      const beat = () => fs.writeFileSync(hostPath,
+        JSON.stringify({ schemaVersion: 1, claudeSessionId: CLAUDE_HEARTBEAT, at: clock }));
+      beat();
+      const supervise = fileSupervisor({ dir, session, now: () => clock, pollMs: 500, hostCheckMs: 15_000, sleep: (ms) => {
+        // The re-reads of an unparseable heartbeat sleep too; only the decision poll advances the script.
+        clock += ms ?? 500;
+        if (ms !== 500) return;
+        sleeps += 1;
+        // Fresh at the first check, mid-write at the second, fresh again before the third.
+        if (sleeps === 29) beat();
+        if (sleeps === 31) fs.writeFileSync(hostPath, torn);
+        if (sleeps === 80) beat();
+        if (sleeps === 100) {
+          fs.writeFileSync(path.join(dir, 'decision-1.json'),
+            JSON.stringify({ session, seq: 1, action: 'prompt', text: 'check the gate' }));
+        }
+      } });
+      expect(supervise(report)).toEqual({ action: 'prompt', text: 'check the gate' });
+      expect(sleeps).toBe(100);
+    });
+
+  it('halts once the last heartbeat that parsed is older than the window, though host.json is unparseable', () => {
+    const dir = tempDir();
+    let clock = 1_000_000;
+    let polls = 0;
+    const hostPath = path.join(dir, 'host.json');
+    fs.writeFileSync(hostPath, JSON.stringify({ schemaVersion: 1, claudeSessionId: CLAUDE_HEARTBEAT, at: clock }));
+    const supervise = fileSupervisor({ dir, session, now: () => clock, pollMs: 500, hostCheckMs: 15_000, sleep: (ms) => {
+      clock += ms;
+      if (ms !== 500) return;
+      polls += 1;
+      if (polls === 31) fs.writeFileSync(hostPath, '');
+    } });
+    expect(supervise(report)).toEqual({ action: 'halt', text: 'supervising session ended' });
+    expect(clock - 1_000_000).toBeGreaterThan(60_000);
+    expect(clock - 1_000_000).toBeLessThan(80_000);
+  });
+
   it('halts with supervising session ended once the heartbeat goes stale', () => {
     const dir = tempDir();
     let clock = 1_000_000;
@@ -1152,6 +1196,39 @@ describe('@SCN002 a lost session does not leave an orphaned controller', () => {
     }
     clock += 61_000;
     expect(check()).toBe(true);
+    expect(check()).toBe(true);
+    expect(lost).toBe(1);
+  });
+
+  it.each(['', '{\n  "schemaVersion": 1,\n  "claudeSess'])(
+    'does not cancel when host.json reads %j between two fresh heartbeats', (torn) => {
+      const dir = tempDir();
+      let clock = 1_000_000;
+      let lost = 0;
+      const check = sessionWatchdog({ dir, now: () => clock, sleep: () => {}, onLost: () => { lost += 1; } });
+      beat(dir, clock);
+      expect(check()).toBe(false);
+      clock += 15_000;
+      fs.writeFileSync(path.join(dir, 'host.json'), torn);
+      expect(check()).toBe(false);
+      clock += 15_000;
+      beat(dir, clock);
+      expect(check()).toBe(false);
+      expect(lost).toBe(0);
+    });
+
+  it('cancels once the last heartbeat that parsed is older than the window, though host.json is unparseable or gone', () => {
+    const dir = tempDir();
+    let clock = 1_000_000;
+    let lost = 0;
+    const check = sessionWatchdog({ dir, now: () => clock, sleep: () => {}, onLost: () => { lost += 1; } });
+    beat(dir, clock);
+    expect(check()).toBe(false);
+    fs.writeFileSync(path.join(dir, 'host.json'), '');
+    clock += 60_000;
+    expect(check()).toBe(false);
+    fs.rmSync(path.join(dir, 'host.json'));
+    clock += 1;
     expect(check()).toBe(true);
     expect(lost).toBe(1);
   });

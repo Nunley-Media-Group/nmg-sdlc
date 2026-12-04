@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { ACTIVE_AGENT_STATUSES, HOST_HEARTBEAT_MS, heartbeatFresh } from '../src/execute-host.mjs';
+import { ACTIVE_AGENT_STATUSES, HOST_HEARTBEAT_MS, heartbeatMonitor, readRewrittenJson } from '../src/execute-host.mjs';
 
 const POLL_MS = 250;
 
@@ -14,11 +14,19 @@ function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function readJson(path) {
+function readText(path) {
   try {
     const stat = lstatSync(path);
     if (!stat.isFile()) return null;
-    return JSON.parse(readFileSync(path, 'utf8'));
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function readJson(path) {
+  try {
+    return JSON.parse(readText(path));
   } catch {
     return null;
   }
@@ -53,22 +61,18 @@ export function createFileHost({ sessionDir, now = Date.now, sleep = pause } = {
   const workerPath = join(sessionDir, 'worker.json');
   let counter = Math.max(0, ...requestNumbers(sessionDir));
 
-  // Set once a fresh heartbeat has been read: from then on a missing or stale one means the session is gone.
-  let heartbeatSeen = false;
-  const hostAlive = () => {
-    const alive = heartbeatFresh(readJson(hostPath), now);
-    if (alive) heartbeatSeen = true;
-    return alive;
-  };
+  // The last heartbeat that parsed decides: a read that finds `host.json` absent, empty or partial is not a loss.
+  const heartbeat = heartbeatMonitor(() => readText(hostPath), now, sleep);
+  const hostAlive = () => heartbeat.alive();
   const assertAlive = () => {
     if (!hostAlive()) throw supervisingSessionLost();
   };
   // The hooks module starts its bridge, and so the heartbeat, only once the supervise call has returned, and that
-  // call returns when it sees this request waiting. Until a first heartbeat appears, a request waits for it for
-  // one heartbeat window; a heartbeat that is present but stale still fails at once.
+  // call returns when it sees this request waiting. Until a first heartbeat has been read, a request waits for it
+  // for one heartbeat window; a heartbeat that was read and is stale still fails at once.
   const assertAliveOrStarting = (since) => {
     if (hostAlive()) return;
-    const starting = !heartbeatSeen && readJson(hostPath) === null && now() - since <= HOST_HEARTBEAT_MS;
+    const starting = !heartbeat.known() && now() - since <= HOST_HEARTBEAT_MS;
     if (!starting) throw supervisingSessionLost();
   };
 
@@ -93,7 +97,8 @@ export function createFileHost({ sessionDir, now = Date.now, sleep = pause } = {
     }
   };
 
-  const agentRecord = (agentId) => readJson(join(sessionDir, `agent-${agentId}.json`));
+  // The hooks module rewrites an agent record in place: one read mid-write must not look like a worker with no record.
+  const agentRecord = (agentId) => readRewrittenJson(() => readText(join(sessionDir, `agent-${agentId}.json`)), sleep);
 
   return {
     session,

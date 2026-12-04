@@ -194,6 +194,48 @@ describe('@SCN026 stale lease reclaim with a supervising session holder', () => 
     expect(fs.readFileSync(lease.path, 'utf8')).toBe(lease.serialized);
   });
 
+  test.each(['', '{\n  "schemaVersion": 1,\n  "claudeSess'])(
+    'refuses when the heartbeat reads %j mid-write and parses fresh on a re-read', (torn) => {
+      const root = makeRoot();
+      const lease = supervisedLease(root);
+      writeHeartbeat(root, NOW - 5_000);
+      fs.writeFileSync(heartbeatPath(root), torn);
+      const sleeps = [];
+
+      expect(() => reclaimStaleControllerLease({
+        projectRoot: root,
+        runId: 'new-invocation',
+        processApi: deadProcess(),
+        now: () => NOW,
+        // The writer finishes its rewrite while the reader waits to read again.
+        sleep: (ms) => {
+          sleeps.push(ms);
+          if (sleeps.length === 2) writeHeartbeat(root, NOW - 5_000);
+        },
+      })).toThrow('controller_lease_held');
+      expect(sleeps).toHaveLength(2);
+      expect(fs.readFileSync(lease.path, 'utf8')).toBe(lease.serialized);
+    });
+
+  test('reclaims when the heartbeat stays unparseable through a bounded number of re-reads', () => {
+    const root = makeRoot();
+    const lease = supervisedLease(root);
+    fs.mkdirSync(path.dirname(heartbeatPath(root)), { recursive: true });
+    fs.writeFileSync(heartbeatPath(root), '{');
+    const sleeps = [];
+
+    expect(reclaimStaleControllerLease({
+      projectRoot: root,
+      runId: 'new-invocation',
+      processApi: deadProcess(),
+      now: () => NOW,
+      sleep: (ms) => { sleeps.push(ms); },
+    })).toEqual({ reclaimed: true, record: lease.record });
+    expect(sleeps.length).toBeGreaterThan(0);
+    expect(sleeps.length).toBeLessThanOrEqual(10);
+    expect(sleeps.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(1_000);
+  });
+
   test('refuses with controller_lease_held when the heartbeat is fresh and preserves the lease', () => {
     const root = makeRoot();
     const lease = supervisedLease(root);
