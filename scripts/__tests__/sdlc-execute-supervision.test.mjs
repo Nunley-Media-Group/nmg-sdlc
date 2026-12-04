@@ -822,3 +822,70 @@ describe('stage budgets and over_budget check-ins (#681)', () => {
       budget: { expectedSeconds: 2400, thresholdSeconds: 3600, elapsedSeconds: 3600 } });
   });
 });
+
+describe('routine inputs on check-in and verify reports (#682)', () => {
+  it('@SCN009 reports activityChanged on an interval check-in, and leaves other-tier skips out of verification.nonPassing (#682 AC2, AC4)', () => {
+    const f = fixture({ dirty: true });
+    const clock = { now: 0 };
+    f.hooks.advance = (ms) => { clock.now += ms; };
+    f.setWorker((context) => {
+      if (context.step === 'implement') {
+        // Activity first shows at the 30 s slice, before the 100 s interval check-in at 120 s; the worker hands back at 180 s.
+        Object.assign(context.record, { status: 'running', slices: 6,
+          onSlice: (slice, record) => { if (slice === 1) Object.assign(record, { lastActivityAt: clock.now }); },
+          onFinish: () => { f.publish('fix: finish #42'); f.writeHandoff('implement', { status: 'passed', next: 'verify' }); } });
+        return { handoff: false };
+      }
+      if (context.step === 'verify') {
+        context.passGate();
+        // A pre-merge gate records the full tier's validation as skipped and not applicable: another kind of run.
+        const gatePath = path.join(f.root, '.nmg-sdlc', 'verification', '42.json');
+        const gate = JSON.parse(fs.readFileSync(gatePath, 'utf8'));
+        fs.writeFileSync(gatePath, JSON.stringify({ ...gate, tier: 'pre-merge', results: [...gate.results,
+          { id: 'repository.nmg-sdlc-smoke.full', tier: 'full', required: true, applicable: false, effectiveStatus: 'skipped', result: null }] }));
+        return { status: 'passed', next: 'deliver' };
+      }
+      context.state.merged = true;
+      context.state.closed = true;
+      return { status: 'passed', next: null };
+    });
+    // The run stops at the verify report: the edited gate artifact is not the registered gate, so accepting it would
+    // re-dispatch implement. The report under test is the one the controller builds from the artifact.
+    const reports = [];
+    const supervise = (report) => {
+      reports.push(report);
+      if (report.kind === 'stage' && report.stage === 'verify') return { action: 'halt', text: 'stop at the verify report' };
+      return { action: report.kind === 'stage' ? 'accept' : 'continue' };
+    };
+
+    expect(f.execute('#42', { supervise, now: () => clock.now, checkInMs: 100_000 }))
+      .toMatchObject({ status: 1, stderr: 'supervisor_halt: stop at the verify report\n' });
+    const checkIns = reports.filter((report) => report.kind === 'checkin');
+    expect(checkIns[0]).toMatchObject({ reason: 'interval', activityChanged: true, overBudget: false });
+    const verify = reports.find((report) => report.kind === 'stage' && report.stage === 'verify');
+    expect(verify.verification).toMatchObject({ nonPassing: [] });
+  });
+
+  it('@SCN001 @SCN003 adds the line of each decision answered without decide to the controller output (#682 AC1, AC2)', () => {
+    const f = fixture({ dirty: true });
+    const clock = { now: 0 };
+    f.hooks.advance = (ms) => { clock.now += ms; };
+    f.setWorker((context) => {
+      if (context.step === 'implement') {
+        Object.assign(context.record, { status: 'running', slices: 6,
+          onFinish: () => { f.publish('fix: finish #42'); f.writeHandoff('implement', { status: 'passed', next: 'verify' }); } });
+        return { handoff: false };
+      }
+      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+      Object.assign(context.state, { merged: true, closed: true });
+      return { status: 'passed', next: null };
+    });
+    const supervise = (report) => report.kind === 'stage'
+      ? { action: 'accept', line: `#42: auto-accepted ${report.stage} report (routine)` }
+      : { action: 'continue', line: `#42: auto-continued ${report.stage} check-in (routine)` };
+    const result = f.execute('#42', { supervise, now: () => clock.now, checkInMs: 100_000 });
+    expect(result).toMatchObject({ status: 0 });
+    expect(result.stdout.split('\n')).toEqual(expect.arrayContaining(['#42: auto-continued implement check-in (routine)',
+      '#42: auto-accepted implement report (routine)', '#42: auto-accepted verify report (routine)']));
+  });
+});
