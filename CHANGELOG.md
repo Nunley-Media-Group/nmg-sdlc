@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.48.0] - 2026-12-04
+
+### Added
+
+- A validation that opts into the selection can declare `afterCoverage: true` in `steering/manifest.json`. The pre-merge gate then runs it after the coverage and accounting checks instead of before them. Uncovered changed lines (`selection_uncovered`) are reported as soon as the other selected tests and the coverage command finish, and the validation is failed with that rejection without running. Before, every opted-in validation ran first, so a project whose device tests take 13 minutes waited for them before a coverage rejection that was already decided. Nothing is dropped: when the checks pass the validation runs, and the gate passes only when it passes. The selection explanation and the gate preview mark such a validation with `once the coverage check passes` (#584)
+
 ## [4.47.1] - 2026-12-04
 
 ### Fixed

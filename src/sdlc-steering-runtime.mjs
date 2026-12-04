@@ -10,7 +10,7 @@ export const OPTIONAL_TOP_KEYS = Object.freeze(["worktree", "changelog", "fullGr
 const SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coveragePaths"]);
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9.-]*$/;
 export const SELECTION_TAKES_A_PROMPT = "selection takes a prompt: declare the top-level selection object and set selection: true on change-tier builtin.command validations";
-const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "fallbackPaths", "preparedBy"];
+const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "afterCoverage", "fallbackPaths", "preparedBy"];
 /** The only `preparedBy` value: the validation needs preparation only the verify worker performs, so implement leaves it. */
 export const PREPARED_BY_VERIFY = "verify";
 export const VALIDATION_TIERS = Object.freeze(["change", "full"]);
@@ -101,6 +101,8 @@ function validateSelection(validation, manifestSelection) {
     if (commandForm(validation.selection)) fail("steering_validation_invalid", SELECTION_TAKES_A_PROMPT);
     if (validation.selection !== true || !scoped || !manifestSelection) fail("steering_validation_invalid", "selection");
   }
+  // `afterCoverage: true` moves an opted-in validation behind the selection checks, so it names one that opted in.
+  if (Object.hasOwn(validation, "afterCoverage") && (validation.afterCoverage !== true || validation.selection !== true)) fail("steering_validation_invalid", "afterCoverage");
   if (Object.hasOwn(validation, "fallbackPaths")) {
     const paths = validation.fallbackPaths;
     if (!scoped || !Array.isArray(paths) || !paths.every((x) => safeRelativePath(x) && !x.startsWith("!"))) fail("steering_validation_invalid", "fallbackPaths");

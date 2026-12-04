@@ -478,6 +478,172 @@ describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)
   }, TIMEOUT);
 });
 
+describe('@SCN004 an afterCoverage validation waits behind the selection checks (#584 AC4)', () => {
+  // Stands for a device run: appends its id to late.log each time it starts, and exits 1 while `fail-late` exists.
+  const LATE = "const fs=require('node:fs');fs.appendFileSync('late.log','late\\n');process.exitCode=fs.existsSync('fail-late')?1:0";
+  const device = { id: 'device.tests', provider: 'builtin.command', required: true, when: { kind: 'always' }, tier: 'change', selection: true,
+    afterCoverage: true, config: { program: process.execPath, args: ['-e', LATE], cwd: '.', env: [] } };
+  // Fails when the device validation has already started, so a passing coverage check proves the order.
+  const COVERAGE_FIRST = "const fs=require('node:fs');if(fs.existsSync('late.log'))process.exit(7);process.stdout.write(fs.readFileSync('coverage-report.json','utf8'))";
+  const lateRuns = (root) => (fs.existsSync(path.join(root, 'late.log')) ? fs.readFileSync(path.join(root, 'late.log'), 'utf8').split('\n').filter(Boolean).length : 0);
+  const coverageFirst = (root) => {
+    fs.writeFileSync(path.join(root, 'steering/test-coverage.json'), `${JSON.stringify({ version: 1,
+      suite: { program: process.execPath, args: ['-e', '0'] }, coverage: { program: process.execPath, args: ['-e', COVERAGE_FIRST] } }, null, 2)}\n`);
+    fs.appendFileSync(path.join(root, '.gitignore'), 'late.log\nfail-late\n');
+    // Committed on main, so the work branch starts from it and the change under test is the only changed path.
+    git(root, 'checkout', 'main');
+    git(root, 'add', '.');
+    git(root, 'commit', '-m', 'coverage command that checks the order');
+    git(root, 'checkout', '-B', 'work');
+  };
+  const prepared = async (extra = {}) => {
+    const root = await project({ validations: [device], ...extra });
+    coverageFirst(root);
+    return root;
+  };
+
+  it('reports uncovered changed lines without starting the validation', async () => {
+    const root = await prepared();
+    change(root, 'src/app.js', 'const a = 1;\nconst b = 2;\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, { version: 1, executableLines: ['src/app.js:1', 'src/app.js:2'],
+      tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines: ['src/app.js:1'], branches: [], outcomes: [] }] });
+    const artifact = await verify(root);
+    expect(artifact.selection.rejection).toEqual({ ...NONE, reasonCode: 'selection_uncovered', uncovered: ['src/app.js:2'] });
+    expect(lateRuns(root)).toBe(0);
+    expect(ranWith(root)).toContain('tests/app.test.js');
+    const late = byId(artifact)['device.tests'];
+    expect(late).toMatchObject({ applicable: true, effectiveStatus: 'failed', selection: { reason: 'selected' } });
+    expect(late.result.summary).toBe('selection_uncovered: src/app.js:2');
+    expect(late.durationMs).toBeUndefined();
+    expect(byId(artifact)['unit.tests'].effectiveStatus).toBe('failed');
+    expect(artifact.coverage.complete).toBe(true);
+    expect(artifact.ceiling).not.toBeNull();
+  }, TIMEOUT);
+
+  it('runs the validation after a clean coverage check, and a green gate holds its passed result', async () => {
+    const root = await prepared();
+    change(root, 'src/app.js', 'a();\nb();\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, testReport(['src/app.js:1', 'src/app.js:2']));
+    const artifact = await verify(root);
+    // The coverage command exits 7 when the validation started before it.
+    expect(artifact.selection.rejection).toBeNull();
+    expect(lateRuns(root)).toBe(1);
+    const late = byId(artifact)['device.tests'];
+    expect(late).toMatchObject({ effectiveStatus: 'passed', selection: { reason: 'selected', selectedCount: 1 } });
+    expect(late.request.command.args.at(-1)).toBe('tests/app.test.js');
+    expect(late.coverage.counts).toEqual({ changedLines: 2, hitLines: 2, uncovered: 0 });
+    expect(artifact.ceiling).toBeNull();
+    expect(readiness(artifact)).toMatchObject({ gaps: [], failedLocal: [], failedExternal: [], incomplete: [] });
+    // The results stay in manifest order.
+    expect(artifact.results.map((result) => result.id)).toEqual(['unit.tests', 'device.tests', 'site.smoke', 'lint']);
+  }, TIMEOUT);
+
+  it('fails the gate when the validation fails after a clean coverage check', async () => {
+    const root = await prepared();
+    change(root, 'src/app.js', 'a();\n');
+    fs.writeFileSync(path.join(root, 'fail-late'), '');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, testReport(['src/app.js:1']));
+    const artifact = await verify(root);
+    expect(lateRuns(root)).toBe(1);
+    expect(byId(artifact)['device.tests'].effectiveStatus).toBe('failed');
+    expect(artifact.selection.rejection).toBeNull();
+    expect(byId(artifact)['unit.tests'].effectiveStatus).toBe('passed');
+    // A failed required local command defers the project providers.
+    expect(byId(artifact).lint.effectiveStatus).toBe('incomplete');
+    expect(artifact.ceiling).not.toBeNull();
+  }, TIMEOUT);
+
+  it('caps the ceiling when a validation that is not required fails after the checks', async () => {
+    const root = await prepared({ validations: [{ ...device, required: false }] });
+    change(root, 'src/app.js', 'a();\n');
+    fs.writeFileSync(path.join(root, 'fail-late'), '');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, testReport(['src/app.js:1']));
+    const artifact = await verify(root);
+    expect(byId(artifact)['device.tests'].effectiveStatus).toBe('failed');
+    expect(artifact.ceiling).toBe('Fail');
+  }, TIMEOUT);
+
+  it('runs the validation when a selected test failed, so every ordinary failure is reported at once', async () => {
+    const root = await prepared();
+    change(root, 'src/app.js', 'a();\n');
+    fs.writeFileSync(path.join(root, 'fail-tests'), '');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, testReport(['src/app.js:1']));
+    const artifact = await verify(root);
+    expect(byId(artifact)['unit.tests'].effectiveStatus).toBe('failed');
+    expect(lateRuns(root)).toBe(1);
+    expect(byId(artifact)['device.tests'].effectiveStatus).toBe('passed');
+    expect(artifact.selection.rejection).toBeNull();
+    expect(artifact.ceiling).not.toBeNull();
+  }, TIMEOUT);
+
+  it('does not start the validation when the coverage command fails, and the gate is not green', async () => {
+    const root = await prepared();
+    change(root, 'src/app.js', 'a();\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, { version: 2 });
+    const artifact = await verify(root);
+    expect(lateRuns(root)).toBe(0);
+    expect(byId(artifact)['device.tests']).toMatchObject({ effectiveStatus: 'failed', selection: { reason: 'coverage_failed' } });
+    expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'failed', selection: { reason: 'coverage_failed' } });
+    expect(artifact.selection.rejection).toBeNull();
+    expect(artifact.ceiling).not.toBeNull();
+  }, TIMEOUT);
+
+  it('checks coverage first when it is the only opted-in validation that applies', async () => {
+    const root = await prepared({ registered: [device, plain], surfaces: [{ id: 'app', sources: ['src/**'] }] });
+    change(root, 'src/app.js', 'const a = 1;\nconst b = 2;\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, { version: 1, executableLines: ['src/app.js:1', 'src/app.js:2'],
+      tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines: ['src/app.js:1'], branches: [], outcomes: [] }] });
+    const rejected = await verify(root);
+    expect(rejected.selection.rejection.reasonCode).toBe('selection_uncovered');
+    expect(lateRuns(root)).toBe(0);
+    report(root, testReport(['src/app.js:1', 'src/app.js:2'], { executableLines: ['src/app.js:1', 'src/app.js:2'] }));
+    const passed = await verify(root);
+    expect(lateRuns(root)).toBe(1);
+    expect(passed.ceiling).toBeNull();
+  }, TIMEOUT);
+
+  it('runs the validation in place when the gate makes no selection checks', async () => {
+    const root = await prepared();
+    change(root, 'docs/guide.md', 'text\n');
+    answer = { mode: 'selected', tests: [], surfaces: [] };
+    const artifact = await verify(root);
+    expect(lateRuns(root)).toBe(0);
+    expect(byId(artifact)['device.tests']).toMatchObject({ effectiveStatus: 'passed', selection: { reason: 'selection_empty' } });
+    expect(artifact.ceiling).toBeNull();
+  }, TIMEOUT);
+
+  it('says in the explanation that the validation waits for the coverage check', async () => {
+    const root = await prepared();
+    change(root, 'src/app.js', 'a();\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, testReport(['src/app.js:1']));
+    const lines = [];
+    await verify(root, { onExplain: (text) => lines.push(text) });
+    expect(lines.join('\n')).toContain('  device.tests: runs the 1 selected test(s) once the coverage check passes');
+    expect(lines.join('\n')).toContain('  unit.tests: runs the 1 selected test(s)\n');
+  }, TIMEOUT);
+
+  it.each([
+    ['a value other than true', { afterCoverage: false, selection: true }],
+    ['a validation that does not opt into the selection', { afterCoverage: true }],
+  ])('refuses afterCoverage on %s', async (_name, keys) => {
+    const { selection: _selection, afterCoverage: _afterCoverage, ...bare } = device;
+    const root = await project({ validations: [{ ...bare, ...keys }] });
+    change(root, 'src/app.js', 'a();\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    const artifact = await verify(root);
+    expect(artifact.ceiling).toBe('Incomplete');
+    expect(artifact.runtimeError).toMatchObject({ reasonCode: 'steering_validation_invalid', summary: 'steering_validation_invalid: afterCoverage' });
+  }, TIMEOUT);
+});
+
 describe('@SCN005 changed surfaces must be selected (#584 AC5)', () => {
   it('rejects an answer that omits a matched surface before anything runs, naming it', async () => {
     const root = await project();
