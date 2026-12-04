@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.44.0] - 2026-12-04
+
 ### Added
 
 - `/sdlc-execute` answers routine supervised reports itself, so they need no supervising-session turn: a stage report whose handoff passed cleanly, and an interval check-in whose activity changed with no overdue wait and no budget overrun, are decided with `auto: true` and shown as one `#N: auto-accepted` or `#N: auto-continued` line in the next output. A verify report now lists its non-passing validations as `verification.nonPassing`, leaving out other-tier skips. Every other report still needs `decide` (#682)
