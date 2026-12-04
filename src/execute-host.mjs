@@ -227,3 +227,57 @@ export function executeOutcomeNotice(outcome) {
     .find((row) => row.length > 0) ?? 'controller_failed';
   return `/sdlc-execute stopped: ${detail}`;
 }
+
+/** An elapsed time for the status line (#686): whole seconds below a minute (`42s`), minutes and two-digit seconds
+ * below an hour (`4m 12s`), then hours and two-digit minutes (`1h 03m`). */
+export function formatElapsed(ms) {
+  const seconds = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return `${Math.floor(seconds / 3600)}h ${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}m`;
+}
+
+/** The delivery snapshot (#686): one entry per issue that appears in a valid in-flight record (`schemaVersion: 1`, a
+ * positive safe-integer `issue`) or among the running stage workers, in ascending issue order. `inFlight` is the parsed
+ * in-flight records, `queue` the parsed merge queue (or null), `running` the `{ issue, step, startedAt }` of this
+ * bridge's running stage workers (the latest start wins per issue), and `session` the live bridge's session. Invalid
+ * input yields fewer entries, never a throw. */
+export function deliverySnapshot(input) {
+  const { inFlight, queue, running, session } = input ?? {};
+  const records = new Map();
+  for (const record of Array.isArray(inFlight) ? inFlight : []) {
+    if (record?.schemaVersion === 1 && isPositiveInteger(record.issue)) records.set(record.issue, record);
+  }
+  const workers = new Map();
+  for (const worker of Array.isArray(running) ? running : []) {
+    if (!isPositiveInteger(worker?.issue)) continue;
+    const previous = workers.get(worker.issue);
+    if (previous === undefined || worker.startedAt > previous.startedAt) workers.set(worker.issue, worker);
+  }
+  const entries = queue?.schemaVersion === 1 && Array.isArray(queue.entries) ? queue.entries : [];
+  const issues = [...new Set([...records.keys(), ...workers.keys()])].sort((left, right) => left - right);
+  return issues.map((issue) => {
+    const record = records.get(issue);
+    const worker = workers.get(issue);
+    const index = entries.findIndex((entry) => entry?.issue === issue);
+    const supervised = worker !== undefined || (nonEmpty(session) && record?.session === session);
+    return {
+      issue,
+      stage: nonEmpty(worker?.step) ? worker.step : nonEmpty(record?.stage) ? record.stage : null,
+      queuePosition: index >= 0 ? index + 1 : null,
+      startedAt: Number.isSafeInteger(record?.startedAt) ? record.startedAt : null,
+      stageStartedAt: Number.isSafeInteger(worker?.startedAt) ? worker.startedAt : null,
+      controller: supervised ? 'supervised' : 'unsupervised',
+    };
+  });
+}
+
+/** The status line for a delivery snapshot at `now` (#686): one `nmg-sdlc #N <stage> · <elapsed>` per entry with a
+ * running stage, plus ` · queue <P>` at a merge-queue position, joined with ` | `; undefined when no entry has one. */
+export function deliveryStatusText(snapshot, now) {
+  const parts = (Array.isArray(snapshot) ? snapshot : [])
+    .filter((entry) => Number.isSafeInteger(entry?.stageStartedAt) && nonEmpty(entry.stage))
+    .map((entry) => `nmg-sdlc #${entry.issue} ${entry.stage} · ${formatElapsed(now - entry.stageStartedAt)}`
+      + (Number.isSafeInteger(entry.queuePosition) ? ` · queue ${entry.queuePosition}` : ''));
+  return parts.length > 0 ? parts.join(' | ') : undefined;
+}

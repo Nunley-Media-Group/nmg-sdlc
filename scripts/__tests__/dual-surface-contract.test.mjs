@@ -59,16 +59,26 @@ describe('@SCN009 the Desktop-and-CLI rule is stated in project instructions and
 // #638 AC8 / FR9: the hooks module shows UI only through `$.ui.toast` and `$.ui.log`, which every surface renders. A static
 // scan keeps any other `$.ui` member, which needs a roster-aware fallback, from landing without one. The hooks test kit
 // forbids Node built-ins in its own files, so the scan runs here. #678 adds `$.ui.notify`, the one member allowed beside
-// them, because its outcome notice falls back to `$.ui.toast` after a refused or rejected notification.
+// them, because its outcome notice falls back to `$.ui.toast` after a refused or rejected notification. #686 adds
+// `$.ui.status`, the execute status line, which only a session with an attached surface shows: each call that sets a
+// line reads the surface roster earlier in its own function, the roster-aware fallback for a headless session. A call
+// that clears the line (`$.ui.status(undefined)`) draws nothing, so it needs no roster.
 describe('@SCN008 the hooks module calls no $.ui member other than toast and log (#638 AC8)', () => {
-  it('finds only toast and log among the $.ui members the hooks module calls, and notify only beside its toast fallback', () => {
+  it('finds only toast, log, notify and status among the $.ui members the hooks module calls, notify only beside its toast fallback, and status set only after a surface roster read in the same function', () => {
     const source = read('hooks/register.ts');
     const members = new Set([...source.matchAll(/\$\.ui\.(\w+)/g)].map((match) => match[1]));
     expect(members.size).toBeGreaterThan(0);
-    expect([...members].filter((member) => !['toast', 'log', 'notify'].includes(member))).toEqual([]);
+    expect([...members].filter((member) => !['toast', 'log', 'notify', 'status'].includes(member))).toEqual([]);
     if (members.has('notify')) {
       const notified = source.indexOf('$.ui.notify(');
       expect(source.indexOf('$.ui.toast(', notified)).toBeGreaterThan(notified);
+    }
+    const sets = [...source.matchAll(/\$\.ui\.status\((?!undefined\))/g)].map((match) => match.index);
+    for (const at of sets) {
+      // The body of the top-level function the call sits in: from its declaration to the call.
+      const declared = Math.max(source.lastIndexOf('\nfunction ', at), source.lastIndexOf('\nasync function ', at));
+      expect(declared).toBeGreaterThan(-1);
+      expect(source.slice(declared, at)).toContain('$.session.surfaces()');
     }
   });
 });

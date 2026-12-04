@@ -10,9 +10,12 @@ import {
   agentBody,
   checkInNotice,
   clearBackground,
+  deliverySnapshot,
+  deliveryStatusText,
   emptyAgentRecord,
   executeResultPath,
   executeResultText,
+  formatElapsed,
   HOST_HEARTBEAT_MS,
   hostResponse,
   missingResultText,
@@ -723,5 +726,104 @@ describe('@SCN007 controller wait on a settled worker behind its waiting marker 
     expect(h.host.wait({ agentId: 'agent-1', until: 'started', since: NOW, timeoutMs: RESUME_MS,
       changed: () => { polls += 1; return polls === 4; } })).toMatchObject({ timedOut: false });
     expect(h.sleeps).toHaveLength(3);
+  });
+});
+
+// The status line of a running stage (#686): the elapsed format, the entry text joined per snapshot, and the delivery
+// snapshot the bridge builds from its running stages, in-flight records and merge queue.
+describe('@SCN001 #686 formatElapsed', () => {
+  it('formats whole seconds, then minutes with two-digit seconds, then hours with two-digit minutes (#686)', () => {
+    expect([42_000, 252_000, 3_780_000, 65_000].map(formatElapsed)).toEqual(['42s', '4m 12s', '1h 03m', '1m 05s']);
+    expect([0, 999, 60_000, 3_600_000, 7_200_000].map(formatElapsed)).toEqual(['0s', '0s', '1m 00s', '1h 00m', '2h 00m']);
+  });
+
+  it('reads a negative or non-finite elapsed time as zero seconds (#686)', () => {
+    expect([-5_000, Number.NaN, undefined].map(formatElapsed)).toEqual(['0s', '0s', '0s']);
+  });
+});
+
+describe('@SCN002 #686 deliveryStatusText', () => {
+  it('joins each running stage with its queue position in snapshot order (#686)', () => {
+    const snapshot = [
+      { issue: 686, stage: 'implement', queuePosition: null, startedAt: null, stageStartedAt: 0, controller: 'supervised' },
+      { issue: 688, stage: 'deliver', queuePosition: 2, startedAt: null, stageStartedAt: 20_000, controller: 'supervised' },
+    ];
+    expect(deliveryStatusText(snapshot, 30_000)).toBe('nmg-sdlc #686 implement · 30s | nmg-sdlc #688 deliver · 10s · queue 2');
+  });
+
+  it('leaves out entries with no running stage or no stage name, and reads an empty snapshot as no text (#686)', () => {
+    const idle = [
+      { issue: 690, stage: 'verify', queuePosition: 1, startedAt: null, stageStartedAt: null, controller: 'unsupervised' },
+      { issue: 691, stage: '  ', queuePosition: null, startedAt: null, stageStartedAt: 5, controller: 'unsupervised' },
+      { issue: 692, stage: null, queuePosition: null, startedAt: null, stageStartedAt: 5, controller: 'unsupervised' },
+    ];
+    expect(deliveryStatusText(idle, 1_000)).toBeUndefined();
+    expect(deliveryStatusText(null, 1_000)).toBeUndefined();
+    expect(deliveryStatusText([null, { issue: 686, stage: 'verify', stageStartedAt: 0 }], 1_000)).toBe('nmg-sdlc #686 verify · 1s');
+  });
+});
+
+describe('@SCN006 #686 deliverySnapshot', () => {
+  it('reports each in-flight issue with its queue position, running stage and controller in ascending order (#686)', () => {
+    const snapshot = deliverySnapshot({
+      inFlight: [
+        { schemaVersion: 1, issue: 690, stage: 'implement', session: 'other', startedAt: 600 },
+        { schemaVersion: 1, issue: 686, stage: 'verify', session: 'S', startedAt: 500 },
+      ],
+      queue: { schemaVersion: 1, entries: [{ issue: 690 }, { issue: 686 }] },
+      running: [{ issue: 686, step: 'verify', startedAt: 1_000 }],
+      session: 'S',
+    });
+    expect(snapshot).toEqual([
+      { issue: 686, stage: 'verify', queuePosition: 2, startedAt: 500, stageStartedAt: 1_000, controller: 'supervised' },
+      { issue: 690, stage: 'implement', queuePosition: 1, startedAt: 600, stageStartedAt: null, controller: 'unsupervised' },
+    ]);
+  });
+
+  it('builds an empty snapshot from absent input and skips invalid records and stages (#686)', () => {
+    expect(deliverySnapshot()).toEqual([]);
+    expect(deliverySnapshot(null)).toEqual([]);
+    expect(deliverySnapshot({ inFlight: 'not a list', queue: 5, running: [null, { issue: 0, step: 'verify', startedAt: 1 }] })).toEqual([]);
+    const snapshot = deliverySnapshot({
+      inFlight: [null, { schemaVersion: 2, issue: 687, stage: 'verify' }, { schemaVersion: 1, issue: 'x' }, { schemaVersion: 1, issue: 0 }],
+      queue: { schemaVersion: 2, entries: [{ issue: 687 }] },
+      running: [],
+      session: 'S',
+    });
+    expect(snapshot).toEqual([]);
+  });
+
+  it('reads the stage from the worker, else the record, else null, and reads a non-integer start as null (#686)', () => {
+    const snapshot = deliverySnapshot({
+      inFlight: [
+        { schemaVersion: 1, issue: 701, stage: 'verify', startedAt: 'soon' },
+        { schemaVersion: 1, issue: 702, stage: '' },
+      ],
+      queue: { schemaVersion: 1, entries: [null, { issue: 702 }] },
+      running: [{ issue: 701, step: 'implement', startedAt: 9 }, { issue: 703, step: 'deliver', startedAt: 4 }],
+      session: null,
+    });
+    expect(snapshot).toEqual([
+      { issue: 701, stage: 'implement', queuePosition: null, startedAt: null, stageStartedAt: 9, controller: 'supervised' },
+      { issue: 702, stage: null, queuePosition: 2, startedAt: null, stageStartedAt: null, controller: 'unsupervised' },
+      { issue: 703, stage: 'deliver', queuePosition: null, startedAt: null, stageStartedAt: 4, controller: 'supervised' },
+    ]);
+  });
+
+  it('keeps the latest start for an issue with several running stages, and supervises by the record session (#686)', () => {
+    const snapshot = deliverySnapshot({
+      inFlight: [{ schemaVersion: 1, issue: 710, stage: 'verify', session: 'S', startedAt: 3 }],
+      running: [
+        { issue: 710, step: 'implement', startedAt: 50 },
+        { issue: 710, step: 'verify', startedAt: 20 },
+        { issue: 710, step: 'deliver', startedAt: 90 },
+      ],
+      session: 'S',
+    });
+    expect(snapshot).toEqual([
+      { issue: 710, stage: 'deliver', queuePosition: null, startedAt: 3, stageStartedAt: 90, controller: 'supervised' },
+    ]);
+    expect(deliverySnapshot({ inFlight: [{ schemaVersion: 1, issue: 711, session: 'S' }], session: '' })[0].controller)
+      .toBe('unsupervised');
   });
 });

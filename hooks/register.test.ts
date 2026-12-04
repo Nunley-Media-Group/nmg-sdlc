@@ -3,6 +3,7 @@ import { describe, expect, mock, test, type Engine } from 'claude-code/testing'
 import {
   activityRecord,
   backgroundTaskOf,
+  deliverySnapshot,
   emptyAgentRecord,
   executeResultPath,
   recordBackgroundStart,
@@ -20,6 +21,9 @@ const SESSION_ID = '6f1d3c2a-9b7e-4d8f-8a1b-2c3d4e5f6a7b'
 const STOP_DENIAL = 'nmg-sdlc: this /sdlc-execute stage worker was stopped'
 const AGENT_BODY = '# Spec Implementer\n\nImplement the approved spec.\n'
 const AGENT_FILE = `---\nname: spec-implementer\ndescription: Implement approved spec tasks.\n---\n\n${AGENT_BODY}`
+// The git common directory `git rev-parse --git-common-dir` names, under which the shared delivery state lives (#686).
+const COMMON_DIR = '/project/.git'
+const SHARED_DIR = `${COMMON_DIR}/nmg-sdlc`
 
 // The host's own suggestion, which a `prompt.autocomplete` answer keeps before the issue rows (#685).
 const HOST_SUGGESTION = { text: 'host', label: 'host', description: 'the host suggestion' }
@@ -71,6 +75,8 @@ type World = {
   registrations: Record<string, unknown>[]
   spawns: Record<string, unknown>[]
   spawnDeny?: string
+  // The status line texts `ui.status` was given, in order; undefined clears the line (#686).
+  statuses: (string | undefined)[]
   // The engine's own tool.check verdict for a Bash call: `allow` unless a test asks or denies it (#679).
   check: 'allow' | 'ask' | 'deny'
   // The permission requests the engine raised for an ask, counted (#679).
@@ -121,6 +127,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     base: [HOST_SUGGESTION],
     lists: { 'list-specified': listAnswer([]), 'missing-spec-created': listAnswer([]) },
     listRuns: [],
+    statuses: [],
     clock: mock.clock(on),
   }
   mock.env(on, env)
@@ -190,6 +197,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   })
   on('prompt.read', () => ({ value: { text: world.draft, cursor: world.draft.length } }))
   on('ui.toast', (_, e) => { world.toasts.push(e.text); return { value: undefined } })
+  on('ui.status', (_, e) => { world.statuses.push(e.text); return { value: undefined } })
   on('ui.notify', (_, e) => {
     world.notices.push({ ...e })
     if (world.notify === 'denied') return { deny: 'the notification was denied' } as never
@@ -200,6 +208,10 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   // The host's own answer to a `#` ask, which the hooks module keeps and adds the issue rows to (#685).
   on('prompt.autocomplete', () => ({ suggestions: world.base.map(item => ({ ...item })) }) as never)
   on('process.run', (_, e) => {
+    // The git common directory the status line reads the shared delivery state from (#686); not a workflow render.
+    if (e.argv[0] === 'git' && e.argv.includes('--git-common-dir')) {
+      return { value: { exitCode: 0, stdout: `${COMMON_DIR}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv[1]?.endsWith('/scripts/sdlc-status.mjs')) {
       world.statusRuns.push([...e.argv])
       // A rejected run stands for a status script that cannot start (#683).
@@ -2467,5 +2479,139 @@ describe('issue autocomplete (#685)', () => {
     await sessionStart($, world, false)
     expect(world.listRuns).toEqual([])
     expect(await autocomplete($, '/sdlc-execute #', '#')).toEqual([HOST_SUGGESTION])
+  })
+})
+
+// The merge queue under the shared state directory, whose entries are the given issues in queue order (#686).
+function mergeQueue(world: World, issues: number[]): void {
+  world.files[`${SHARED_DIR}/merge-queue.json`] = JSON.stringify({
+    schemaVersion: 1,
+    entries: issues.map((issue) => ({ issue, branch: `${issue}-slug`, worktree: `/project/.worktrees/${issue}`, session: null, pid: 1, enqueuedAt: 0 })),
+  })
+}
+
+// Seeds a stage worker's agent record in the bridge directory, as the bridge writes it when a stage spawns, and lists
+// that subagent as running, as the host lists a started one (#686). The test kit starts no subagent, so the record and
+// the listing stand for the started worker: its stage and the time it started.
+function seedStage(world: World, session: string, agentId: string, stage: { issue: number; step: string; startedAt: number; status?: string; stopped?: boolean }): void {
+  world.files[`${executeDir(session)}/agent-${agentId}.json`] = JSON.stringify({
+    ...emptyAgentRecord(agentId, 0), status: stage.status ?? 'running', issue: stage.issue, step: stage.step, startedAt: stage.startedAt,
+    ...(stage.stopped === undefined ? {} : { stopped: stage.stopped }),
+  })
+  world.agents[agentId] = 'running'
+}
+
+// A supervised /sdlc-execute run for issue 686 whose bridge is serviced, with its status line not yet set (#686). The
+// clock's now is the bridge's start, the origin of its one-second ticks, so a stage seeded at that time is on a tick.
+async function bridgedRun($: Dollar, world: World, session: string): Promise<number> {
+  await start($, world)
+  const root = await pluginRoot($, world)
+  await startExecute($, world, root, 686)
+  world.files[`${executeDir(session)}/notes.txt`] = ''
+  await supervise($, world, root, session, 686)
+  return world.clock.now()
+}
+
+describe('delivery status line (#686)', () => {
+  // @SCN001 (AC1): a running stage shows its issue, stage and elapsed time, with its merge-queue position while queued.
+  const SHOWN = [
+    { elapsed: '42 seconds', seconds: 42, queued: false, text: 'nmg-sdlc #686 verify · 42s' },
+    { elapsed: '252 seconds', seconds: 252, queued: false, text: 'nmg-sdlc #686 verify · 4m 12s' },
+    { elapsed: '3780 seconds', seconds: 3780, queued: false, text: 'nmg-sdlc #686 verify · 1h 03m' },
+    { elapsed: '65 seconds', seconds: 65, queued: true, text: 'nmg-sdlc #686 verify · 1m 05s · queue 2' },
+  ]
+  SHOWN.forEach(({ elapsed, seconds, queued, text }) => {
+    test(`@SCN001 #686 a verify worker started ${elapsed} ago reads "${text}" on the bridge tick`, async ($, on) => {
+      const world = engine(on)
+      const session = uuid(61)
+      const started = await bridgedRun($, world, session)
+      seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
+      // Issue 690 is queued ahead of 686, so 686 is at position 2.
+      if (queued) mergeQueue(world, [690, 686])
+      await world.clock.advance(seconds * 1_000)
+      expect(world.statuses.at(-1)).toBe(text)
+    })
+  })
+
+  test('@SCN002 #686 running stages for several issues are joined in ascending issue order', async ($, on) => {
+    const world = engine(on)
+    const session = uuid(62)
+    const started = await bridgedRun($, world, session)
+    seedStage(world, session, 'worker-688', { issue: 688, step: 'deliver', startedAt: started })
+    // Records an earlier session left running in the reused directory are not this bridge's running stages: one names a
+    // subagent the host no longer lists, the other one an earlier stop marked stopped.
+    seedStage(world, session, 'earlier-690', { issue: 690, step: 'verify', startedAt: started })
+    delete world.agents['earlier-690']
+    seedStage(world, session, 'earlier-691', { issue: 691, step: 'verify', startedAt: started, stopped: true })
+    await world.clock.advance(20_000)
+    seedStage(world, session, 'worker-686', { issue: 686, step: 'implement', startedAt: started + 20_000 })
+    await world.clock.advance(10_000)
+    expect(world.statuses.at(-1)).toBe('nmg-sdlc #686 implement · 10s | nmg-sdlc #688 deliver · 30s')
+  })
+
+  test('@SCN003 #686 the status line is cleared when result.json appears', async ($, on) => {
+    const world = engine(on)
+    const session = uuid(63)
+    const started = await bridgedRun($, world, session)
+    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
+    await world.clock.advance(2_000)
+    expect(world.statuses).toContain('nmg-sdlc #686 verify · 2s')
+    world.files[`${executeDir(session)}/result.json`] = JSON.stringify({ schemaVersion: 1, session, status: 0, stdout: '', stderr: '' })
+    await world.clock.advance(1_000)
+    expect(world.statuses.at(-1)).toBeUndefined()
+  })
+
+  test('@SCN003 #686 the status line is cleared when the bridge is abandoned after its directory is gone', async ($, on) => {
+    const world = engine(on)
+    const session = uuid(64)
+    const started = await bridgedRun($, world, session)
+    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
+    await world.clock.advance(2_000)
+    expect(world.statuses).toContain('nmg-sdlc #686 verify · 2s')
+    for (const key of Object.keys(world.files)) if (key.startsWith(`${executeDir(session)}/`)) delete world.files[key]
+    await world.clock.advance(61_000)
+    expect(world.statuses.at(-1)).toBeUndefined()
+  })
+
+  test('@SCN004 #686 an unchanged status text is not set again', async ($, on) => {
+    const world = engine(on)
+    const session = uuid(65)
+    const started = await bridgedRun($, world, session)
+    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
+    await world.clock.advance(3_780_000)
+    expect(world.statuses.at(-1)).toBe('nmg-sdlc #686 verify · 1h 03m')
+    const calls = world.statuses.length
+    // Thirty more seconds keep the text at "1h 03m", so the bridge ticks without setting it again.
+    await world.clock.advance(30_000)
+    expect(world.statuses).toHaveLength(calls)
+  })
+
+  test('@SCN005 #686 a tick with no running worker clears the line', async ($, on) => {
+    const world = engine(on)
+    const session = uuid(66)
+    const started = await bridgedRun($, world, session)
+    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
+    await world.clock.advance(2_000)
+    expect(world.statuses).toContain('nmg-sdlc #686 verify · 2s')
+    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started, status: 'idle' })
+    await world.clock.advance(1_000)
+    expect(world.statuses.at(-1)).toBeUndefined()
+  })
+
+  // @SCN006 (FR1): the snapshot pairs each in-flight issue with its queue position, running stage and controller.
+  test('@SCN006 #686 the delivery snapshot reports each in-flight issue', () => {
+    const snapshot = deliverySnapshot({
+      inFlight: [
+        { schemaVersion: 1, issue: 686, stage: 'verify', session: 'S', startedAt: 500 },
+        { schemaVersion: 1, issue: 690, stage: 'implement', session: 'other', startedAt: 600 },
+      ],
+      queue: { schemaVersion: 1, entries: [{ issue: 690 }, { issue: 686 }] },
+      running: [{ issue: 686, step: 'verify', startedAt: 1_000 }],
+      session: 'S',
+    })
+    expect(snapshot).toEqual([
+      { issue: 686, stage: 'verify', queuePosition: 2, startedAt: 500, stageStartedAt: 1_000, controller: 'supervised' },
+      { issue: 690, stage: 'implement', queuePosition: 1, startedAt: 600, stageStartedAt: null, controller: 'unsupervised' },
+    ])
   })
 })

@@ -502,6 +502,10 @@ Before its first `supervise` call, `/sdlc-execute` sets a Claude Code `/goal` th
 
 When a supervised run ends, the supervising session raises one notification titled `nmg-sdlc`: `#42 merged and closed` for one merged issue, `#42, #43 merged and closed` for two or more, `/sdlc-execute finished` when a successful run merged nothing, or `/sdlc-execute stopped: <detail>` when the run stops with a non-zero status. The notification is keyed by the supervised session and stays until you return. When it is refused or fails, the same text shows as a toast. A run whose session has no attached surface, such as a headless `claude -p` run, raises nothing, and the run's output and exit code are unchanged. Each run's result is notified once.
 
+### Status line
+
+While a supervised run has a stage subagent running, the status line under the prompt shows one entry per issue, in ascending issue order and joined with ` | `: `nmg-sdlc #42 verify · 4m 12s`. An entry reads `nmg-sdlc #N <stage>` with the stage the subagent runs, then its elapsed time since that stage started: `42s` under a minute, `4m 12s` under an hour, `1h 03m` from an hour on. While the issue is at a merge-queue position, the entry gains ` · queue <P>`, such as `nmg-sdlc #42 verify · 1m 05s · queue 2`. The line shows only the stages this session's run started; other sessions' runs are not shown, and a session with no attached surface, such as a headless `claude -p` run, shows no line. The line changes only when its text changes, and it clears when no stage is running, when the run's result arrives, or when the bridge that set it ends.
+
 ### Supervision
 
 The `/sdlc-execute` session supervises every stage. `sdlc-execute.mjs supervise` prints `NMG_SDLC_EXECUTE_SESSION: <uuid>` first. The controller runs detached and reports when each stage settles and while a stage runs. It prints `NMG_SDLC_EXECUTE_WORKER` while a stage subagent is running; that line means the supervising session ends its turn, and reports then arrive as prompts to that session. The controller keeps its lease and failure history across those turns.
