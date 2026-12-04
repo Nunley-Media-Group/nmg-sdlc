@@ -79,6 +79,7 @@ describe('routine stage reports and check-ins (#682)', () => {
     { condition: 'waiting.overdueSeconds is 30', mutate: (r) => { r.waiting = { command: 'npm test', ageSeconds: 900, expectedSeconds: 600, overdueSeconds: 30 }; } },
     { condition: 'overBudget is true', mutate: (r) => { r.overBudget = true; } },
     { condition: 'continue is not in decisions', mutate: (r) => { r.decisions = ['prompt', 'redispatch', 'halt']; } },
+    { condition: 'the report is neither a stage report nor a check-in', mutate: (r) => { r.kind = 'other'; } },
   ])('@SCN004 an interval check-in is not routine when $condition (#682 AC2, AC3)', ({ mutate }) => {
     const report = checkIn();
     mutate(report);
