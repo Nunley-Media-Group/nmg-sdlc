@@ -68,6 +68,10 @@ When a turn that ran an `/sdlc-*` command ends and the prompt box is empty, the 
 
 No suggestion is shown when the status run fails, times out, or prints unreadable output, when its next action needs a manual repair, after a turn that ran no `/sdlc-*` command, in a headless session (no attached surface and no `AskUserQuestion` tool), while an `/sdlc-execute` run is supervised, or while the prompt box holds text. A suggestion read for a turn is dropped when a later model request has started. A suggestion that is not made shows nothing: there is no toast, notice or log line.
 
+### Abandoned-run notice at session start
+
+When a session starts in a repository that has `code` runs whose controller is not running (a crashed or closed session left them mid-delivery), the plugin runs the status script with `--json` in the background and shows one toast with a clause for each such issue, in ascending order, such as `NMG SDLC: #684 stopped at verify (controller not running); /sdlc-execute #684 resumes it.` The lowest issue's `/sdlc-execute #N` is suggested in the prompt box: press Tab to take it, and nothing runs until you submit it. Runs that a live controller holds, and spec runs, are not offered. Startup does not wait for the check. A headless session (no attached surface and no `AskUserQuestion` tool) runs no status script, and a status run that fails or prints unreadable output shows nothing.
+
 ### Automated commands and stage subagents
 
 `/sdlc-execute` is registered by the hooks module like the interactive commands, so it runs as plain `/sdlc-execute`. It renders its workflow and submits it as your prompt without entering plan mode, because its controller mutates the repository. It also runs headless under `claude -p`, which delivers the queue to completion (see [Headless runs](#headless-runs)).

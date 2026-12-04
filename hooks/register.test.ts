@@ -33,6 +33,8 @@ type World = {
   notify: 'sent' | 'refused' | 'denied'
   notices: Record<string, unknown>[]
   renders: string[][]
+  // The `sdlc-status.mjs --json` runs (#683, #684), kept apart from the renders so a render test sees only workflow renders.
+  statusRuns: string[][]
   draft: string
   renderFails: boolean
   renderStderr?: string
@@ -96,7 +98,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   { interactive?: boolean; surfaces?: string[]; env?: Record<string, string> } = {}): World {
   const world: World = {
     plans: [], prompts: [], toasts: [], suggestions: [], status: { exitCode: 0, stdout: statusJson('/sdlc-execute #683') },
-    notify: 'sent', notices: [], renders: [], draft: '', renderFails: false, bash: [], bashInputs: [],
+    notify: 'sent', notices: [], renders: [], statusRuns: [], draft: '', renderFails: false, bash: [], bashInputs: [],
     files: {}, writes: [], seen: [], envSet: {},
     sessionModel: 'claude-sonnet-5-5', surfaces: [...surfaces], toolsFail: false, planFails: false, enterPlanMode: 'entered', enterPlanCalls: 0,
     steps: [], origins: [], configWrites: [], modelFails: false, check: 'allow', asks: 0,
@@ -180,13 +182,14 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   on('ui.log', () => ({ value: undefined }))
   on('prompt.suggest', (_, e) => { world.suggestions.push(e.text); return { isShown: true } as never })
   on('process.run', (_, e) => {
-    world.renders.push([...e.argv])
     if (e.argv[1]?.endsWith('/scripts/sdlc-status.mjs')) {
+      world.statusRuns.push([...e.argv])
       // A rejected run stands for a status script that cannot start (#683).
       const answer = world.status
       if ('throws' in answer) return { deny: answer.throws } as never
       return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    world.renders.push([...e.argv])
     if (e.argv[0] === 'gh' && e.argv[1] === 'pr' && e.argv[2] === 'checks') {
       // A refusal stands for a command that cannot start, so the run rejects with its reason.
       const answer = world.checks
@@ -253,9 +256,18 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
 
 type Dollar = Engine
 
-async function start($: Dollar, world: World, interactive = true) {
+// The session start, then its deferred work: the abandoned-run check (#684) is a one-millisecond clock timer, so its
+// status run happens when the clock advances, after the start has returned.
+async function sessionStart($: Dollar, world: World, interactive = true) {
   await $.session.start({ cwd: CWD, surface: interactive ? 'terminal' : null, isInteractive: interactive })
   await world.clock.settle()
+  await world.clock.advance(5)
+}
+
+async function start($: Dollar, world: World, interactive = true) {
+  await sessionStart($, world, interactive)
+  // The session start's own status run (#684) is not the turn a test checks, so the status runs it left are dropped.
+  world.statusRuns.length = 0
 }
 
 async function run($: Dollar, world: World, command: string, args = '') {
@@ -302,9 +314,9 @@ function statusJson(command: string, manualRepairRequired = false): string {
   return `${JSON.stringify({ nextAction: { command, reason: 'test', manualRepairRequired } }, null, 2)}\n`
 }
 
-// The argv of each status run the hooks module made, in order (#683).
+// The argv of each status run the hooks module made, in order (#683, #684).
 function statusRuns(world: World): string[][] {
-  return world.renders.filter(argv => argv[1]?.endsWith('/scripts/sdlc-status.mjs'))
+  return world.statusRuns
 }
 
 // The person's typed `/<command>` for a command the hooks module does not register: the engine parses it, so the
@@ -2216,6 +2228,7 @@ describe('prompt-box suggestion (#683)', () => {
     await startExecute($, world, root)
     await supervise($, world, root, uuid(683))
     world.renders.length = 0
+    world.statusRuns.length = 0
     await sdlcTurnEnd($, world)
     expect(statusRuns(world)).toEqual([])
     expect(world.suggestions).toEqual([])
@@ -2229,6 +2242,97 @@ describe('prompt-box suggestion (#683)', () => {
     await typedCommand($, world, 'sdlc-status')
     await sdlcTurnEnd($, world)
     expect(statusRuns(world)).toEqual([])
+    expect(world.suggestions).toEqual([])
+  })
+})
+
+describe('abandoned-run notice at session start (#684)', () => {
+  // The `sdlc-status.mjs --json` answer that lists the given in-flight entries (#684).
+  function statusWithInFlight(entries: Record<string, unknown>[]) {
+    return { exitCode: 0, stdout: `${JSON.stringify({ parallel: { repository: { inFlight: entries } } }, null, 2)}\n` }
+  }
+
+  // One in-flight entry of a run: a `code` run whose controller is not running unless a test says otherwise (#684).
+  function abandonedRun(issue: number, stage: string, extra: Record<string, unknown> = {}) {
+    return { issue, kind: 'code', stage, leaseHeld: false, branch: `${issue}-run`, worktree: `/worktrees/${issue}`, ...extra }
+  }
+
+  const SINGLE_TOAST = 'NMG SDLC: #684 stopped at verify (controller not running); /sdlc-execute #684 resumes it.'
+
+  // @SCN001 (AC1): one abandoned code run is offered as one toast and one prompt-box suggestion.
+  for (const roster of ROSTERS.filter(({ label }) => label === 'terminal' || label === 'desktop')) {
+    test(`@SCN001 #684 one abandoned run is offered at session start on a ${roster.label} roster`, async ($, on) => {
+      const world = engine(on, { interactive: roster.interactive, surfaces: roster.surfaces })
+      world.status = statusWithInFlight([abandonedRun(684, 'verify')])
+      await start($, world, roster.interactive)
+      expect(world.toasts).toEqual([SINGLE_TOAST])
+      expect(world.suggestions).toEqual(['/sdlc-execute #684'])
+    })
+  }
+
+  // @SCN002 (AC1, FR3): several abandoned runs share one toast in ascending order; a lease-held run and a spec run are left out.
+  test('@SCN002 #684 several abandoned runs share one toast in ascending order', async ($, on) => {
+    const world = engine(on)
+    world.status = statusWithInFlight([
+      abandonedRun(686, 'implement'),
+      abandonedRun(684, 'verify'),
+      abandonedRun(690, 'verify', { leaseHeld: true }),
+      abandonedRun(685, 'verify', { kind: 'spec' }),
+    ])
+    await start($, world)
+    expect(world.toasts).toEqual([
+      'NMG SDLC: #684 stopped at verify (controller not running); /sdlc-execute #684 resumes it. '
+        + '#686 stopped at implement (controller not running); /sdlc-execute #686 resumes it.',
+    ])
+    expect(world.suggestions).toEqual(['/sdlc-execute #684'])
+  })
+
+  // @SCN003 (AC2): with no abandoned code run, nothing is shown.
+  for (const entries of [[], [abandonedRun(690, 'verify', { leaseHeld: true })]]) {
+    test(`@SCN003 #684 nothing abandoned shows nothing (${entries.length} in-flight entries, none abandoned)`, async ($, on) => {
+      const world = engine(on)
+      world.status = statusWithInFlight(entries)
+      await start($, world)
+      expect(world.toasts).toEqual([])
+      expect(world.suggestions).toEqual([])
+    })
+  }
+
+  // @SCN004 (AC3): a status failure or a non-repository cwd shows nothing and startup is not affected.
+  for (const [failure, status] of [
+    ['exits 1 because the cwd is not a git repository', { exitCode: 1, stdout: '' }],
+    ['exits 0 and prints "not json"', { exitCode: 0, stdout: 'not json' }],
+  ] as const) {
+    test(`@SCN004 #684 a status run that ${failure} shows nothing`, async ($, on) => {
+      const world = engine(on)
+      world.status = { ...status }
+      await start($, world)
+      expect(world.toasts).toEqual([])
+      expect(world.suggestions).toEqual([])
+    })
+  }
+
+  // @SCN005 (FR1): session.start resolves before the status script answers; the check runs after it.
+  test('@SCN005 #684 session.start resolves before the status script answers', async ($, on) => {
+    const world = engine(on)
+    world.status = statusWithInFlight([abandonedRun(684, 'verify')])
+    // Only the start itself, without settling the clock: the deferred check has not run when it resolves.
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    expect(statusRuns(world)).toEqual([])
+    expect(world.toasts).toEqual([])
+    await world.clock.advance(5)
+    expect(statusRuns(world)).toHaveLength(1)
+    expect(world.toasts).toEqual([SINGLE_TOAST])
+  })
+
+  // @SCN006 (FR2): a headless session, whose tool list lacks AskUserQuestion, runs no status script and shows nothing.
+  test('@SCN006 #684 a headless session runs no status script and shows nothing', async ($, on) => {
+    const world = engine(on, { interactive: false, surfaces: [] })
+    world.tools = ['Bash', 'Read']
+    world.status = statusWithInFlight([abandonedRun(684, 'verify')])
+    await sessionStart($, world, false)
+    expect(statusRuns(world)).toEqual([])
+    expect(world.toasts).toEqual([])
     expect(world.suggestions).toEqual([])
   })
 })

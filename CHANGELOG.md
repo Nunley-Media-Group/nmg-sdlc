@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.45.0] - 2026-12-04
+
+### Added
+
+- A session that starts in a repository with `code` runs whose controller is not running is offered them once: one toast names each issue with its stage and `/sdlc-execute #N` in ascending order, and the lowest issue's command is suggested in the prompt box. Live and spec runs are left out, headless sessions and failed status runs show nothing, and startup does not wait for the check (#684)
+
 ## [4.44.0] - 2026-12-04
 
 ### Added

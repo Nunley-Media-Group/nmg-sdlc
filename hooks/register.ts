@@ -154,6 +154,8 @@ const PID_ALIVE_SCRIPT = 'try{process.kill(Number(process.argv[1]),0)}catch(e){p
 const PID_CHECK_TIMEOUT_MS = 10_000
 // The `sdlc-status.mjs --json` run behind the prompt-box suggestion (#683).
 const STATUS_TIMEOUT_MS = 60_000
+// The `sdlc-status.mjs --json` run behind the session-start notice of abandoned runs (#684).
+const ABANDONED_STATUS_TIMEOUT_MS = 60_000
 
 // One write-spec run per process: plan approval may clear context, so
 // published[] must outlive the conversation. Each new /sdlc-write-spec
@@ -926,6 +928,56 @@ async function suggestNext($: Engine, seq: number): Promise<void> {
   }
 }
 
+// The session-start notice of abandoned runs (#684), from a `sdlc-status.mjs --json` run: `{ toast, suggestion }`, or null.
+// An exit-0 run whose stdout parses as a JSON object with an array at `parallel.repository.inFlight` qualifies. An entry
+// is kept when its kind is `code`, its leaseHeld is false, its issue is a positive safe integer and its stage a non-empty
+// string; each issue appears once (its first kept entry), in ascending order. The suggestion is the lowest issue's
+// `/sdlc-execute #N`. Never throws. It lives here, not in src/host-events.mjs, as statusSuggestion does: only the hooks
+// module uses it and only hooks/register.test.ts exercises it, so no Jest coverage gate applies to it.
+function abandonedRunsNotice({ exitCode, stdout }: { exitCode: unknown; stdout: unknown }): { toast: string; suggestion: string } | null {
+  try {
+    if (exitCode !== 0 || typeof stdout !== 'string') return null
+    const status: unknown = JSON.parse(stdout)
+    if (status === null || typeof status !== 'object' || Array.isArray(status)) return null
+    const inFlight: unknown = (status as { parallel?: { repository?: { inFlight?: unknown } } }).parallel?.repository?.inFlight
+    if (!Array.isArray(inFlight)) return null
+    const stages = new Map<number, string>()
+    for (const entry of inFlight as unknown[]) {
+      if (entry === null || typeof entry !== 'object') continue
+      const { kind, leaseHeld, issue, stage } = entry as { kind?: unknown; leaseHeld?: unknown; issue?: unknown; stage?: unknown }
+      if (kind !== 'code' || leaseHeld !== false || typeof issue !== 'number' || !Number.isSafeInteger(issue) || issue <= 0) continue
+      if (typeof stage !== 'string' || stage.length === 0 || stages.has(issue)) continue
+      stages.set(issue, stage)
+    }
+    if (stages.size === 0) return null
+    const issues = Array.from(stages.keys()).sort((a, b) => a - b)
+    const clauses = issues.map(issue => `#${issue} stopped at ${stages.get(issue)} (controller not running); /sdlc-execute #${issue} resumes it.`)
+    return { toast: `NMG SDLC: ${clauses.join(' ')}`, suggestion: `/sdlc-execute #${issues[0]}` }
+  } catch {
+    return null
+  }
+}
+
+// The session-start notice of abandoned runs (#684): one toast and one prompt-box suggestion for the `code` runs whose
+// controller is not running. It runs after session.start returns, so startup does not wait for the status run; a
+// headless session runs no status script. Every failure is silent: no toast, no suggestion, no log.
+async function offerAbandonedRuns($: Engine): Promise<void> {
+  try {
+    if (!(await hasUi($))) return
+    const cwd = await $.session.cwd()
+    const { exitCode, stdout } = await $.process.run(
+      ['node', `${$.plugin.root}/scripts/sdlc-status.mjs`, '--project', cwd, '--json'],
+      { timeoutMs: ABANDONED_STATUS_TIMEOUT_MS },
+    )
+    const notice = abandonedRunsNotice({ exitCode, stdout })
+    if (notice === null) return
+    $.ui.toast(notice.toast)
+    await $.prompt.suggest({ text: notice.suggestion })
+  } catch {
+    // A status run that fails, times out, or prints nothing readable offers nothing.
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -937,6 +989,8 @@ export const register: Register = on => {
     for (const [name, , description] of INTERACTIVE_COMMANDS) {
       await $.command.register({ name, description, argumentHint: ARGUMENT_HINTS[name] || undefined })
     }
+    // The abandoned-run check runs after this handler returns, so session.start does not wait for the status script (#684).
+    $.clock.after(1, () => { void offerAbandonedRuns($) })
     return started
   })
 
