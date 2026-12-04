@@ -8,7 +8,8 @@ import { createConnection } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  awaitSession, fileSupervisor, removeSessionDirectory, resultLines, SESSION_LOST, sessionWatchdog,
+  awaitSession, decideSession, fileSupervisor, removeSessionDirectory, resultLines, SESSION_LOST, sessionDirectory,
+  sessionWatchdog,
 } from '../sdlc-execute-supervisor.mjs';
 import { headlessHold, headlessHoldNotice, validateHostRequest } from '../../src/execute-host.mjs';
 import { enterMergeQueue, listMergeQueue } from '../sdlc-shared-state.mjs';
@@ -708,16 +709,19 @@ posix('execute CLI cancellation of its stage subagent and lease', () => {
     const yielded = await value.done;
     expect(yielded.code).toBe(0);
     const session = sessionOf(yielded.stdout);
-    const first = await awaitReport(value, session, 0);
-    expect(first).toMatchObject({ kind: 'checkin', seq: 1, stage: 'implement' });
     const sessionDir = path.join(value.root, '.nmg-sdlc', 'execute', session);
-    const body = readJson(path.join(sessionDir, 'report-1.json'));
+    // The first check-in sees the subagent's activity move since dispatch, so it is routine (#682 AC2): the controller
+    // continues it itself. The supervisor is asked about the next check-in, whose activity has not moved since.
+    const first = await awaitReport(value, session, 0);
+    expect(first).toMatchObject({ kind: 'checkin', seq: 2, stage: 'implement' });
+    expect(readJson(path.join(sessionDir, 'decision-1.json'))).toEqual({ schemaVersion: 1, session, seq: 1, action: 'continue', auto: true });
+    const body = readJson(path.join(sessionDir, 'report-2.json'));
     expect(body).toMatchObject({ kind: 'checkin', reason: 'interval', issue: 42, stage: 'implement', agentId: 'agent-1',
       activity: { status: 'running', toolCalls: [], latestText: '', lastActivitySecondsAgo: expect.any(Number) },
       decisions: ['continue', 'prompt', 'redispatch', 'halt'] });
     expect(body).not.toHaveProperty('pane');
     expect(body).not.toHaveProperty('paneTail');
-    const decided = await cli(value, ['decide', '--session', session, '--seq', '1', 'halt', '--text', 'stop the subagent']);
+    const decided = await cli(value, ['decide', '--session', session, '--seq', '2', 'halt', '--text', 'stop the subagent']);
     const refused = await awaitTerminal(value, session, decided);
     expect(refused).toMatchObject({ code: 1, stderr: expect.stringContaining('worker_stop_failed: nmg-sdlc: stop refused by fixture') });
     expect(fs.existsSync(value.leasePath)).toBe(false);
@@ -834,6 +838,94 @@ describe('fileSupervisor (file transport)', () => {
       clock += 500;
     } });
     expect(supervise(report)).toEqual({ action: 'halt', text: 'supervising session ended' });
+  });
+
+  // A passed, fresh implement stage report that no routine condition holds back (#682).
+  const routineStage = { kind: 'stage', issue: 42, stage: 'implement', worker: 'implement', agentId: 'agent-1',
+    commits: [], changedPaths: [], outsideSpecPaths: [], failureHistory: [], handoffFresh: true,
+    handoff: { status: 'passed', next: 'verify' }, workerState: 'idle', headBefore: 'a'.repeat(40), headAfter: 'b'.repeat(40),
+    gate: 'unavailable', promptRefusal: null, decisions: ['accept', 'prompt', 'redispatch', 'halt'] };
+  // An interval check-in with new activity, no waiting marker and no budget (#682).
+  const routineCheckIn = { kind: 'checkin', issue: 42, stage: 'implement', worker: 'implement', agentId: 'agent-1',
+    commits: [], changedPaths: [], outsideSpecPaths: [], failureHistory: [], reason: 'interval', activityChanged: true,
+    overBudget: false, waiting: null, sinceDispatchSeconds: 300, activity: { status: 'running' },
+    decisions: ['continue', 'prompt', 'redispatch', 'halt'] };
+  // A session directory whose daemon is this process, so `awaitSession` reads it as a live controller (#682).
+  const liveSession = () => {
+    const cwd = tempDir();
+    const dir = sessionDirectory(cwd, session);
+    fs.mkdirSync(dir, { recursive: true });
+    writeAtomic(path.join(dir, 'daemon.json'), { schemaVersion: 1, session, pid: process.pid });
+    return { cwd, dir };
+  };
+
+  it('@SCN001 answers a routine stage report with its auto accept, without polling for a decision (#682 AC1)', async () => {
+    const { cwd, dir } = liveSession();
+    const supervise = fileSupervisor({ dir, session, sleep: () => { throw new Error('a routine report polled'); } });
+    expect(supervise(routineStage)).toEqual({ action: 'accept', line: '#42: auto-accepted implement report seq 1 (routine)' });
+    expect(readJson(path.join(dir, 'decision-1.json'))).toEqual({ schemaVersion: 1, session, seq: 1, action: 'accept', auto: true });
+    expect(readJson(path.join(dir, 'report-1.json'))).toEqual({ schemaVersion: 1, session, seq: 1, ...routineStage });
+    // No wait returns report 1 as pending: its decision exists, and its auto line is what the session sees.
+    expect((await awaitSession({ cwd, session, waitMs: 0 })).stdout)
+      .toMatch(/^#42: auto-accepted implement report seq 1 \(routine\)\nNMG_SDLC_EXECUTE_RUNNING: /);
+    // The session cannot decide an auto-decided report again.
+    expect(await decideSession({ cwd, session, seq: 1, action: 'accept' }))
+      .toMatchObject({ status: 2, stderr: `execute_report_decided: session ${session} seq 1\n` });
+  });
+
+  it('@SCN001 writes the auto decision before the report, so a report never appears without its decision (#682 AC1)', () => {
+    const dir = tempDir();
+    // A report path that cannot be written makes the report write fail: the decision written before it must exist.
+    fs.mkdirSync(path.join(dir, 'report-1.json'));
+    const supervise = fileSupervisor({ dir, session, sleep: () => { throw new Error('a routine report polled'); } });
+    expect(() => supervise(routineStage)).toThrow();
+    expect(readJson(path.join(dir, 'decision-1.json'))).toEqual({ schemaVersion: 1, session, seq: 1, action: 'accept', auto: true });
+  });
+
+  it('@SCN003 answers a routine check-in with its auto continue, without polling (#682 AC2)', () => {
+    const dir = tempDir();
+    const supervise = fileSupervisor({ dir, session, sleep: () => { throw new Error('a routine check-in polled'); } });
+    expect(supervise(routineCheckIn)).toEqual({ action: 'continue', line: '#42: auto-continued implement check-in seq 1 (routine)' });
+    expect(readJson(path.join(dir, 'decision-1.json'))).toEqual({ schemaVersion: 1, session, seq: 1, action: 'continue', auto: true });
+  });
+
+  it('@SCN005 leaves a non-routine failed verify report waiting for decide, with only the report written (#682 AC3)', () => {
+    const dir = tempDir();
+    const failed = { ...routineStage, stage: 'verify', handoff: { status: 'failed' }, gate: 'not_green',
+      decisions: ['accept', 'prompt', 'redispatch', 'halt'] };
+    let entriesWhenPolled = null;
+    const supervise = fileSupervisor({ dir, session, sleep: () => {
+      entriesWhenPolled ??= fs.readdirSync(dir).sort();
+      fs.writeFileSync(path.join(dir, 'decision-1.json'), JSON.stringify({ session, seq: 1, action: 'halt', text: 'stop' }));
+    } });
+    expect(supervise(failed)).toEqual({ action: 'halt', text: 'stop' });
+    expect(entriesWhenPolled).toEqual(['report-1.json']);
+  });
+});
+
+describe('@SCN007 auto-decided reports in the session output (#682)', () => {
+  const session = '00000000-0000-4000-8000-000000000682';
+  const routineStage = { kind: 'stage', issue: 42, stage: 'implement', worker: 'implement', agentId: 'agent-1',
+    commits: [], changedPaths: [], outsideSpecPaths: [], failureHistory: [], handoffFresh: true,
+    handoff: { status: 'passed', next: 'verify' }, workerState: 'idle', headBefore: 'a'.repeat(40), headAfter: 'b'.repeat(40),
+    gate: 'unavailable', promptRefusal: null, decisions: ['accept', 'prompt', 'redispatch', 'halt'] };
+
+  it('@SCN007 shows each auto line once, in sequence order, ahead of the next report that needs decide (#682 AC5)', async () => {
+    const cwd = tempDir();
+    const dir = sessionDirectory(cwd, session);
+    fs.mkdirSync(dir, { recursive: true });
+    writeAtomic(path.join(dir, 'daemon.json'), { schemaVersion: 1, session, pid: process.pid });
+    const supervise = fileSupervisor({ dir, session, sleep: () => { throw new Error('a routine report polled'); } });
+    supervise(routineStage);
+    supervise(routineStage);
+    writeAtomic(path.join(dir, 'report-3.json'), { schemaVersion: 1, session, seq: 3,
+      ...routineStage, handoff: { status: 'failed' }, decisions: ['accept', 'redispatch', 'halt'] });
+
+    const first = await awaitSession({ cwd, session, waitMs: 0 });
+    expect(first.stdout).toMatch(/^#42: auto-accepted implement report seq 1 \(routine\)\n#42: auto-accepted implement report seq 2 \(routine\)\n/);
+    expect(first.stdout).toMatch(/\nNMG_SDLC_EXECUTE_REPORT: session 00000000-0000-4000-8000-000000000682 seq 3 \(stage report for #42 implement\)\n/);
+    // A second wait does not repeat the auto lines.
+    expect((await awaitSession({ cwd, session, waitMs: 0 })).stdout).toMatch(/^NMG_SDLC_EXECUTE_REPORT: session /);
   });
 });
 

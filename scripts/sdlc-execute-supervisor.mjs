@@ -16,6 +16,7 @@ import {
   releaseControllerLease,
 } from './sdlc-controller-lease.mjs';
 import { createFileHost } from './sdlc-execute-host.mjs';
+import { routineDecision, routineLine } from './sdlc-execute-routine.mjs';
 import { CLOSING_REPORT_LINE } from './sdlc-closing-report.mjs';
 import { leaveMergeQueue } from './sdlc-shared-state.mjs';
 import {
@@ -108,13 +109,22 @@ export function sessionWatchdog({ dir, now = Date.now, onLost }) {
 }
 
 /** The controller's supervise callback for a session: writes each report, then blocks until its decision arrives.
- * A supervising session whose heartbeat has gone stale halts the run so its lease is never stranded. */
+ * A routine report (see `routineDecision`) is answered here instead: its auto decision and its auto line are written
+ * before the report, so no report without a decision is ever visible, and nothing waits. A supervising session whose
+ * heartbeat has gone stale halts the run so its lease is never stranded. */
 export function fileSupervisor({ dir, session, now = Date.now, sleep = pause,
   pollMs = DECISION_POLL_MS, hostCheckMs = HOST_CHECK_MS }) {
   let seq = 0;
   return (report) => {
     seq += 1;
+    const routine = routineDecision(report);
+    const line = routine ? routineLine({ ...report, seq }, routine) : null;
+    if (routine) {
+      writeExclusive(join(dir, `decision-${seq}.json`), { schemaVersion: 1, session, seq, action: routine, auto: true });
+      writeAtomic(join(dir, `auto-${seq}.json`), { schemaVersion: 1, session, seq, line });
+    }
     writeAtomic(join(dir, `report-${seq}.json`), { schemaVersion: 1, session, seq, ...report });
+    if (routine) return { action: routine, line };
     let checked = now();
     for (;;) {
       const decision = readJson(join(dir, `decision-${seq}.json`));
@@ -154,6 +164,28 @@ function pendingReport(dir, session, after) {
     if (report?.session === session && report.seq === seq && !readJson(join(dir, `decision-${seq}.json`))) return report;
   }
   return null;
+}
+function autoSequences(dir) {
+  try {
+    return readdirSync(dir).map((name) => Number(/^auto-([1-9]\d*)\.json$/.exec(name)?.[1]))
+      .filter(Number.isSafeInteger).sort((left, right) => left - right);
+  } catch { return []; }
+}
+/** The auto lines of a session not yet shown, in sequence order. Each line is taken once: its file is removed when read. */
+export function takeAutoLines(dir, session) {
+  const lines = [];
+  for (const seq of autoSequences(dir)) {
+    const path = join(dir, `auto-${seq}.json`);
+    const record = readJson(path);
+    if (record?.session !== session || typeof record.line !== 'string') continue;
+    lines.push(record.line);
+    rmSync(path, { force: true });
+  }
+  return lines;
+}
+// The output of a session call: the auto lines not yet shown come first, one per line.
+function withAutoLines(dir, session, output) {
+  return `${takeAutoLines(dir, session).map((line) => `${line}\n`).join('')}${output}`;
 }
 function decideCommand(session, seq, action) {
   const text = ['accept', 'continue'].includes(action) ? '' : ' --text "<guidance or diagnosis>"';
@@ -237,13 +269,17 @@ export async function awaitSession({ cwd = process.cwd(), session, after = 0, wa
       const result = terminalResult(dir, session);
       if (result) return result;
       const report = pendingReport(dir, session, after);
-      if (report) return { status: 0, stdout: reportOutput(report), stderr: '' };
+      if (report) return { status: 0, stdout: withAutoLines(dir, session, reportOutput(report)), stderr: '' };
       const worker = hold ? null : readJson(join(dir, 'worker.json'));
-      if (typeof worker?.agentId === 'string') return { status: 0, stdout: workerOutput(worker), stderr: '' };
+      if (typeof worker?.agentId === 'string') {
+        return { status: 0, stdout: withAutoLines(dir, session, workerOutput(worker)), stderr: '' };
+      }
       if (!processAlive(daemon.pid)) {
         return terminalResult(dir, session) ?? { status: 1, stdout: '', stderr: 'controller_supervisor_lost\n' };
       }
-      if (Date.now() >= deadline) return { status: 0, stdout: runningOutput(session, { after, hold }), stderr: '' };
+      if (Date.now() >= deadline) {
+        return { status: 0, stdout: withAutoLines(dir, session, runningOutput(session, { after, hold })), stderr: '' };
+      }
       await new Promise((resolve) => setTimeout(resolve, SESSION_POLL_MS));
     }
   } finally {
@@ -639,9 +675,9 @@ export async function superviseExecute({ args = '', cwd = process.cwd(), env = p
       // hooks module did not name in advance is bridged only once this call has returned its session line.
       const awaitingHost = !report && !worker && awaitingBridge(dir);
       if (!report && !worker && !awaitingHost && Date.now() < deadline) return;
-      yielded = report ? reportOutput(report)
+      yielded = withAutoLines(dir, session, report ? reportOutput(report)
         : worker ? workerOutput(worker)
-          : runningOutput(session);
+          : runningOutput(session));
       void writeMessage(channel, { type: 'detach' }).then((sent) => {
         if (!sent) fail('controller_supervisor_transport_lost');
       });

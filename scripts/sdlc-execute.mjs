@@ -714,17 +714,36 @@ function issueSections(content) {
   }
   return sections;
 }
+/** The gate artifact's results that did not pass, as `{ id, effectiveStatus }`. An other-tier skip (not applicable,
+ * skipped, and of a tier other than the gate's) belongs to another kind of run, so it is left out; an artifact with no
+ * tier has none. Unreadable or malformed evidence gives null. */
+export function nonPassingResults(cwd, issue) {
+  try {
+    const snapshot = readRegularEvidence(cwd, join(cwd, '.nmg-sdlc/verification', `${issue}.json`), MAX_GATE_ARTIFACT_BYTES);
+    const artifact = snapshot ? JSON.parse(snapshot.bytes.toString('utf8')) : null;
+    if (!Array.isArray(artifact?.results)
+      || artifact.results.some((result) => !result || typeof result !== 'object' || typeof result.effectiveStatus !== 'string')) {
+      return null;
+    }
+    const gateTier = artifact.tier === 'full' ? 'full' : 'change';
+    const otherTierSkip = (result) => artifact.tier != null && result.applicable === false
+      && result.effectiveStatus === 'skipped' && result.tier != null && result.tier !== gateTier;
+    return artifact.results.filter((result) => result.effectiveStatus !== 'passed' && !otherTierSkip(result))
+      .map((result) => ({ id: result.id, effectiveStatus: result.effectiveStatus }));
+  } catch { return null; }
+}
 function verificationSummary(cwd, issue, evidence) {
+  const nonPassing = nonPassingResults(cwd, issue);
   const path = evidence?.verification?.path;
-  if (!path) return { report: null };
+  if (!path) return { report: null, nonPassing };
   try {
     const report = readRegularEvidence(cwd, join(cwd, path), MAX_VERIFICATION_REPORT_BYTES);
-    if (!report) return { report: path, readiness: null, issues: [] };
+    if (!report) return { report: path, readiness: null, issues: [], nonPassing };
     const content = report.bytes.toString('utf8');
     const { status, reasonCode, gaps } = inspectVerificationReadiness({ content, options: {
       expectedIssueNumber: issue, expectedSpecPath: evidence.spec?.path, expectedScope: evidence.spec?.scope } });
-    return { report: path, readiness: { status, reasonCode, gaps }, issues: issueSections(content) };
-  } catch { return { report: path, readiness: null, issues: [] }; }
+    return { report: path, readiness: { status, reasonCode, gaps }, issues: issueSections(content), nonPassing };
+  } catch { return { report: path, readiness: null, issues: [], nonPassing }; }
 }
 /** The waiting marker: the awaited command (its first line), its age, and the expected duration its
  * `expected-minutes: N` line declares, or null when it declares none. */
@@ -1016,6 +1035,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         && (typeof decision.text !== 'string' || !decision.text.trim()))) {
       throw new Error(`supervisor_decision_invalid: ${decision?.action ?? 'none'}`);
     }
+    // A decision the controller answered itself (routine) names the line it shows in this output.
+    if (typeof decision.line === 'string') output.push(decision.line);
     return decision;
   };
   /** Waits for one dispatched stage subagent under supervision: check-in reports while it runs, then a stage
@@ -1064,7 +1085,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       const longRunning = at >= monitor.longRunningAt;
       // A stage run past its budget is reported once, at the first check past its threshold, whatever the interval, a
       // wait or the last check-in; a long_running report due at the same check carries the budget instead.
-      const overBudget = Boolean(budget) && !monitor.budgetReported && at - dispatchedAt >= budget.thresholdMs;
+      const pastBudget = Boolean(budget) && at - dispatchedAt >= budget.thresholdMs;
+      const overBudget = pastBudget && !monitor.budgetReported;
+      // The activity time moved since the previous check-in report (lastCheckIn is only set by a report).
+      const activityChanged = monitor.changedAt > monitor.lastCheckIn;
       const reason = longRunning ? 'long_running' : overBudget ? 'over_budget' : waitOverdue ? 'wait_overdue' : at - monitor.lastCheckIn >= due ? 'interval'
         : activityStalled ? 'activity_unchanged' : markerStale ? 'waiting_marker_stale' : null;
       if (!reason) return;
@@ -1083,6 +1107,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       for (;;) {
         const decision = decide({ kind: 'checkin', reason, ...base(),
           sinceDispatchSeconds: Math.round((at - dispatchedAt) / 1000),
+          activityChanged, overBudget: pastBudget,
           activity: activityRecord(record ?? {}, at),
           waiting: marker ? { command: marker.command, ageSeconds: marker.ageSeconds, expectedSeconds: marker.expectedSeconds,
             overdueSeconds: withinWait ? 0 : Math.max(0, Math.round((at - marker.modified - expectedMs) / 1000)),
