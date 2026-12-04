@@ -67,6 +67,7 @@ describe('Opus supervisor decisions (#491)', () => {
     expect(implement.commits.map((commit) => commit.subject)).toEqual(['fix: finish #42']);
     expect(implement.changedPaths).toEqual(expect.arrayContaining(['helper.py', 'stray.txt']));
     expect(implement.outsideSpecPaths).toEqual(['stray.txt']);
+    expect(implement.gate).toBe('not_run');
     expect(verify.gate).toBe('pass');
     expect(verify.verification).toMatchObject({ report: 'specs/42-example/verification-report.md',
       readiness: { status: 'pass', reasonCode: 'ordinary_pass', gaps: [] }, issues: [] });
@@ -85,7 +86,7 @@ describe('Opus supervisor decisions (#491)', () => {
     expect(reports[0].verification.readiness).toMatchObject({ status: 'blocked', reasonCode: 'implementation_non_pass' });
     expect(reports[0].verification.readiness.gaps).toContain('issue-scope marker is malformed');
     expect(reports[0].verification.issues).toEqual(['## Critical Issues\n\n- smoke host unreachable', '## Remaining Issues\n\n- none in code']);
-    expect(reports[0].gate).toBe('not_green');
+    expect(reports[0].gate).toBe('not_run');
   });
 
   it('prompts the live worker through one host append and reports its fresh handoff before continuing', () => {
@@ -175,7 +176,7 @@ describe('Opus supervisor decisions (#491)', () => {
     expect(f.execute('#42', { supervise })).toMatchObject({ status: 0 });
     // The re-run passed its handoff without a green gate and was accepted: implement, never deliver.
     expect(steps(f)).toEqual(['verify', 'verify', 'implement', 'verify', 'deliver']);
-    expect(reports.slice(0, 2).map((report) => report.gate)).toEqual(['not_green', 'not_green']);
+    expect(reports.slice(0, 2).map((report) => report.gate)).toEqual(['not_run', 'not_run']);
   });
 
   it('halts with the diagnosis after stopping the stage subagent, leaving branch, worktree and remote unchanged', () => {

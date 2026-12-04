@@ -554,8 +554,15 @@ function workerState(host, agentId) {
 function waitingMarker(path) {
   try { const stat = lstatSync(path); return stat.isFile() && stat.size > 0; } catch { return false; }
 }
+/** Which write of the waiting marker is on disk (its inode, modification time and size), or null when it has none. */
+function waitingMarkerStamp(path) {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && stat.size > 0 ? `${stat.ino}:${stat.mtimeMs}:${stat.size}` : null;
+  } catch { return null; }
+}
 function reminderPrompt(handoffPath) {
-  return `nmg-sdlc controller: your turn ended without a handoff at ${handoffPath}. If a background command for this step is still running and you have confirmed it is making progress, write ${handoffPath}.waiting naming it on the first line, with a line \`expected-minutes: N\` for how much longer it should take, and end your turn; you are resumed when it finishes. Otherwise finish the step now and write and validate the handoff.`;
+  return `nmg-sdlc controller: your turn ended without a handoff at ${handoffPath}. If a background command for this step is still running and you have confirmed it is making progress, write ${handoffPath}.waiting naming it on the first line, with a line \`expected-minutes: N\` for how much longer it should take, and end your turn; you are resumed when it finishes. The controller removes that file when your next turn starts, so write it again before ending any later turn that still waits. Otherwise finish the step now and write and validate the handoff.`;
 }
 /** The activity time a later start is measured from: the record's last activity, or 0 before any. */
 function activityMark(record) {
@@ -611,15 +618,22 @@ function awaitTurnEnd({ host, agentId, cwd, issue, step, prior, waitFor, handoff
       continue;
     }
     // A settled worker already counts as working, so the wait is for its next turn: it blocks between host polls
-    // until the worker starts one, its marker or handoff changes, or the resume bound passes.
-    while (SETTLED.includes(observed.state) && waitingMarker(waiting)) {
+    // until the worker starts one, its marker or handoff changes, or the resume bound passes. `awaited` is the
+    // marker the settled worker waits behind: it is read while the worker is settled, so a marker the worker
+    // writes in its next turn has another stamp.
+    let awaited = waitingMarkerStamp(waiting);
+    while (SETTLED.includes(observed.state) && awaited !== null) {
       waitFor({ until: 'started', since: mark, timeoutMs: RESUME_POLL_MS, changed });
       mark = activityMark(host.activity(agentId));
       observed = settle();
       if (observed.handoff) return observed;
+      if (SETTLED.includes(observed.state)) awaited = waitingMarkerStamp(waiting);
     }
     if (!SETTLED.includes(observed.state) && !ACTIVE_AGENT_STATUSES.includes(observed.state)) return observed;
-    rmSync(waiting, { force: true });
+    // The worker has resumed, so the wait it declared is over and its marker is removed: a later turn that ends
+    // with no marker is then not mistaken for one that still waits. A marker the resumed turn has already written
+    // again declares that turn's wait and is kept.
+    if (waitingMarkerStamp(waiting) === awaited) rmSync(waiting, { force: true });
     reminded = false;
   }
 }
@@ -1041,8 +1055,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
   };
   /** Waits for one dispatched stage subagent under supervision: check-in reports while it runs, then a stage
    * report at its settlement. Returns `{ handoff, state }` to accept, plus `decision` to re-dispatch or halt. */
-  const superviseWorker = ({ issue, step, host, agentId, name, prior, before, history, workdir, overlaps = [], gatePreview = null, budget = null }) => {
+  const superviseWorker = ({ issue, step, phase = null, host, agentId, name, prior, before, history, workdir, overlaps = [], gatePreview = null, budget = null }) => {
     const cwd = workdir;
+    const runsGate = step === 'verify' && phase !== 'review';
     const handoffPath = `${HANDOFF_DIR}/${issue}-${step}.json`;
     const waitingPath = join(cwd, `${handoffPath}.waiting`);
     let specPath = null;
@@ -1159,10 +1174,12 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       for (;;) {
         const headAfter = headOf(cwd, run);
         let evidence = null;
+        // The pre-merge gate's standing at this head. Only the verify gate phase runs that gate, so a stage that
+        // does not run it reports `not_run`, never `not_green`, when no green gate is recorded for the head.
         let gate = 'unavailable';
         try {
           evidence = statusEvidence(cwd, run, sleep);
-          gate = registeredGateStatus(cwd, run, issue, headAfter, evidence) ?? 'not_green';
+          gate = registeredGateStatus(cwd, run, issue, headAfter, evidence) ?? (runsGate ? 'not_green' : 'not_run');
         } catch { /* reported as unavailable */ }
         const escalated = step === 'verify' && handoff?.status === 'failed' && handoff.reasonCode === SELECTION_ESCALATION;
         const decision = decide({ kind: 'stage', ...base(), handoff, handoffFresh: Boolean(observed.handoff),
@@ -1550,7 +1567,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         forced = null;
         guidance = null;
         const { handoff, state, decision } = supervise
-          ? superviseWorker({ issue, step, host, agentId, name, prior, before: current.head, history, workdir: at, overlaps: overlaps ?? [],
+          ? superviseWorker({ issue, step, phase, host, agentId, name, prior, before: current.head, history, workdir: at, overlaps: overlaps ?? [],
             gatePreview: gateStageReport, budget })
           : awaitWorkerHandoff({ host, agentId, cwd: at, issue, step, prior, run });
         host.finish();
@@ -1786,6 +1803,12 @@ async function sessionCommand(sub, rest) {
     '       sdlc-execute.mjs wait --session S [--after N] [--hold]', ''].join('\n') };
 }
 
+/** The supervise command for `issues` (none on a bare issue branch) under `session`, as one shell command line. */
+export function superviseCommand({ session, issues = [], checkInSeconds } = {}) {
+  return [`node ${JSON.stringify(join(packageRoot, 'scripts', 'sdlc-execute.mjs'))} supervise --session ${session}`,
+    ...issues.map((issue) => `"#${issue}"`),
+    ...(checkInSeconds ? [`--check-in-seconds ${checkInSeconds}`] : [])].join(' ');
+}
 // The single issue the current branch names when parseIssueBranch recognizes it; otherwise null.
 function branchGoalIssues() {
   const result = defaultRun('git', ['branch', '--show-current'], { cwd: process.cwd() });
@@ -1826,10 +1849,15 @@ async function runCli(argv = process.argv.slice(2)) {
       }
     } else if (sub === 'goal') {
       // Names the run's issues for its /goal; reads no GitHub state and changes nothing.
-      const explicit = parseArgs(rest.join(' ')).issues;
-      const issues = explicit.length ? explicit : branchGoalIssues();
-      if (issues) console.log(JSON.stringify({ ok: true, issues, condition: executeGoalCondition(issues) }));
-      else {
+      const parsed = parseArgs(rest.join(' '));
+      const issues = parsed.issues.length ? parsed.issues : branchGoalIssues();
+      if (issues) {
+        // The run's supervise command, with its session id already chosen: run as printed, the hooks module has
+        // nothing to add to it, so the call the session's permission review saw is the call that runs.
+        const session = randomUUID();
+        console.log(JSON.stringify({ ok: true, issues, condition: executeGoalCondition(issues), session,
+          supervise: superviseCommand({ session, issues: parsed.issues, checkInSeconds: parsed.checkInSeconds }) }));
+      } else {
         console.log(JSON.stringify({ ok: false, reasonCode: 'goal_issues_unresolved' }));
         process.exitCode = 1;
       }

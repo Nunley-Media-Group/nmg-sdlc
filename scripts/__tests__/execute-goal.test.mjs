@@ -152,15 +152,37 @@ describe('sdlc-execute.mjs goal (T002, AC1, AC2, FR5)', () => {
     const result = goal(repoOnBranch('feature-x'), ['#41', '#42'], bin);
 
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ ok: true, issues: [41, 42], condition: executeGoalCondition([41, 42]) });
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, issues: [41, 42], condition: executeGoalCondition([41, 42]) });
     expect(fs.existsSync(path.join(bin, 'called-gh'))).toBe(false);
+  });
+
+  // The session runs this command as printed, so the hooks module has no session id to add to the call.
+  it('prints the supervise command for the same issues with a session id already in it', () => {
+    const answer = JSON.parse(goal(repoOnBranch('feature-x'), ['#41', '#42'], sentinelBin()).stdout);
+
+    expect(answer.session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(answer.supervise).toBe(`node ${JSON.stringify(controller)} supervise --session ${answer.session} "#41" "#42"`);
+    expect(isExecuteSuperviseCommand(answer.supervise)).toBe(true);
+    const again = JSON.parse(goal(repoOnBranch('feature-x'), ['#41', '#42'], sentinelBin()).stdout);
+    expect(again.session).not.toBe(answer.session);
+    // The answer with the added fields still names the goal's issues to the hooks module.
+    expect(executeGoalRequest({ command: `node ${JSON.stringify(controller)} goal "#41" "#42"`, stdout: JSON.stringify(answer) }))
+      .toEqual([41, 42]);
+  });
+
+  it('prints a supervise command with no issue tokens on a bare issue branch, and with the check-in flag when given', () => {
+    const bare = JSON.parse(goal(repoOnBranch('42-add-goal'), [], sentinelBin()).stdout);
+    const timed = JSON.parse(goal(repoOnBranch('feature-x'), ['--check-in-seconds', '30', '#7'], sentinelBin()).stdout);
+
+    expect(bare.supervise).toBe(`node ${JSON.stringify(controller)} supervise --session ${bare.session}`);
+    expect(timed.supervise).toBe(`node ${JSON.stringify(controller)} supervise --session ${timed.session} "#7" --check-in-seconds 30`);
   });
 
   it('names the issue on a recognized N-* branch when no tokens are given', () => {
     const result = goal(repoOnBranch('42-add-goal'), [], sentinelBin());
 
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ ok: true, issues: [42], condition: executeGoalCondition([42]) });
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, issues: [42], condition: executeGoalCondition([42]) });
   });
 
   it('reports goal_issues_unresolved and exits 1 with no tokens on a non-issue branch', () => {
@@ -170,7 +192,7 @@ describe('sdlc-execute.mjs goal (T002, AC1, AC2, FR5)', () => {
     expect(JSON.parse(result.stdout)).toEqual({ ok: false, reasonCode: 'goal_issues_unresolved' });
   });
 
-  it('accepts the check-in flag and ignores it', () => {
+  it('accepts the check-in flag without counting it as an issue', () => {
     const result = goal(repoOnBranch('feature-x'), ['--check-in-seconds', '30', '#7'], sentinelBin());
 
     expect(result.status).toBe(0);
