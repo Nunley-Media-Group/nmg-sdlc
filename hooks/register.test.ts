@@ -21,6 +21,14 @@ const STOP_DENIAL = 'nmg-sdlc: this /sdlc-execute stage worker was stopped'
 const AGENT_BODY = '# Spec Implementer\n\nImplement the approved spec.\n'
 const AGENT_FILE = `---\nname: spec-implementer\ndescription: Implement approved spec tasks.\n---\n\n${AGENT_BODY}`
 
+// The host's own suggestion, which a `prompt.autocomplete` answer keeps before the issue rows (#685).
+const HOST_SUGGESTION = { text: 'host', label: 'host', description: 'the host suggestion' }
+
+type AutocompleteRow = { text: string; label: string; description: string }
+type IssueListHelper = 'list-specified' | 'missing-spec-created'
+// A list helper's answer: its exit code and stdout, or 'pending' for a run that has not answered (#685).
+type IssueAnswer = { exitCode: number; stdout: string } | 'pending'
+
 type World = {
   plans: string[]
   prompts: { text: string; asUser?: true }[]
@@ -80,6 +88,11 @@ type World = {
   checks?: { exitCode: number; stdout: string; stderr: string } | { throws: string }
   agents: Record<string, string>
   messages: Record<string, { role: 'user' | 'assistant'; text: string; toolUses: never[] }[]>
+  // The host's own suggestions, which a `prompt.autocomplete` answer keeps before the issue rows (#685).
+  base: AutocompleteRow[]
+  // How the `list-specified` and `missing-spec-created` helpers answer (#685), and the runs the hooks module made, in order.
+  lists: Record<IssueListHelper, IssueAnswer>
+  listRuns: IssueListHelper[]
   clock: ReturnType<typeof mock.clock>
 }
 
@@ -105,6 +118,9 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     registered: [], registrations: [], spawns: [], spawnDeny: 'no subagent starts under the test kit',
     appended: [], appendDeny: false, sends: [], sendDelivered: true,
     stops: [], stopStatus: 'killed', listFails: false, agents: {}, messages: {},
+    base: [HOST_SUGGESTION],
+    lists: { 'list-specified': listAnswer([]), 'missing-spec-created': listAnswer([]) },
+    listRuns: [],
     clock: mock.clock(on),
   }
   mock.env(on, env)
@@ -181,12 +197,22 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   })
   on('ui.log', () => ({ value: undefined }))
   on('prompt.suggest', (_, e) => { world.suggestions.push(e.text); return { isShown: true } as never })
+  // The host's own answer to a `#` ask, which the hooks module keeps and adds the issue rows to (#685).
+  on('prompt.autocomplete', () => ({ suggestions: world.base.map(item => ({ ...item })) }) as never)
   on('process.run', (_, e) => {
     if (e.argv[1]?.endsWith('/scripts/sdlc-status.mjs')) {
       world.statusRuns.push([...e.argv])
       // A rejected run stands for a status script that cannot start (#683).
       const answer = world.status
       if ('throws' in answer) return { deny: answer.throws } as never
+      return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    const helper = issueListHelper([...e.argv])
+    if (helper !== null) {
+      world.listRuns.push(helper)
+      const answer = world.lists[helper]
+      // A run that has not answered yet never resolves, as a helper that is still running does (#685).
+      if (answer === 'pending') return new Promise(() => {}) as never
       return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
     }
     world.renders.push([...e.argv])
@@ -2334,5 +2360,112 @@ describe('abandoned-run notice at session start (#684)', () => {
     expect(statusRuns(world)).toEqual([])
     expect(world.toasts).toEqual([])
     expect(world.suggestions).toEqual([])
+  })
+})
+
+// The answer of a list helper that prints the given issue rows (#685).
+function listAnswer(issues: [number, string][]): IssueAnswer {
+  return { exitCode: 0, stdout: `${JSON.stringify({ ok: true, issues: issues.map(([number, title]) => ({ number, title })) })}\n` }
+}
+
+// The list helper an argv runs, if any (#685).
+function issueListHelper(argv: string[]): IssueListHelper | null {
+  if (argv[1]?.endsWith('/scripts/sdlc-execute.mjs') && argv[2] === 'list-specified') return 'list-specified'
+  if (argv[1]?.endsWith('/scripts/publish-approved-spec.mjs') && argv[2] === 'missing-spec-created') return 'missing-spec-created'
+  return null
+}
+
+// The suggestions of one `#` ask: `prompt.autocomplete` for `token` in `text`, with the cursor at the token (#685).
+async function autocomplete($: Dollar, text: string, token: string): Promise<AutocompleteRow[]> {
+  const answer = await $.prompt.autocomplete({ text, token, start: text.lastIndexOf(token) } as never)
+  return (answer as unknown as { suggestions: AutocompleteRow[] }).suggestions
+}
+
+function issueRow(number: number, title: string): AutocompleteRow {
+  return { text: `#${number}`, label: `#${number}`, description: title }
+}
+
+describe('issue autocomplete (#685)', () => {
+  // @SCN001 (AC1, FR1): /sdlc-execute offers the eligible issues whose number starts with the typed digits.
+  test('@SCN001 #685 /sdlc-execute offers eligible issues matching the typed digits', async ($, on) => {
+    const world = engine(on)
+    world.lists['list-specified'] = listAnswer([[683, 'Suggest the next command'], [690, 'Right-click actions']])
+    await start($, world)
+    expect(await autocomplete($, '/sdlc-execute #68', '#68')).toEqual([HOST_SUGGESTION, issueRow(683, 'Suggest the next command')])
+  })
+
+  // @SCN002 (AC2): /sdlc-write-spec offers the open issues missing spec-created, on a terminal and a desktop roster.
+  for (const roster of ROSTERS.filter(({ label }) => label === 'terminal' || label === 'desktop')) {
+    test(`@SCN002 #685 /sdlc-write-spec offers issues missing spec-created on a ${roster.label} roster`, async ($, on) => {
+      const world = engine(on, { interactive: roster.interactive, surfaces: roster.surfaces })
+      world.lists['missing-spec-created'] = listAnswer([[686, 'Status line'], [687, 'Delivery board']])
+      await start($, world, roster.interactive)
+      expect(await autocomplete($, '/sdlc-write-spec #', '#')).toEqual([
+        HOST_SUGGESTION, issueRow(686, 'Status line'), issueRow(687, 'Delivery board'),
+      ])
+    })
+  }
+
+  // @SCN003 (AC3): a list-specified helper that fails, or has not answered, adds no rows; the host's answer stands.
+  const UNAVAILABLE: [string, IssueAnswer][] = [
+    ['exits 1', { exitCode: 1, stdout: '' }],
+    ['exits 0 and prints "not json"', { exitCode: 0, stdout: 'not json' }],
+    ['has not answered yet', 'pending'],
+  ]
+  for (const [state, answer] of UNAVAILABLE) {
+    test(`@SCN003 #685 a list-specified helper that ${state} adds no rows`, async ($, on) => {
+      const world = engine(on)
+      world.lists['list-specified'] = answer
+      await start($, world)
+      expect(await autocomplete($, '/sdlc-execute #', '#')).toEqual([HOST_SUGGESTION])
+    })
+  }
+
+  // @SCN004 (FR2): a `#` token in another prompt, or a token without `#`, passes through with nothing added.
+  const PASSING: [string, string][] = [['fix #68', '#68'], ['/sdlc-status #68', '#68'], ['/sdlc-execute 68', '68']]
+  for (const [text, token] of PASSING) {
+    test(`@SCN004 #685 "${text}" passes through unchanged`, async ($, on) => {
+      const world = engine(on)
+      world.lists['list-specified'] = listAnswer([[683, 'Suggest the next command']])
+      world.lists['missing-spec-created'] = listAnswer([[686, 'Status line']])
+      await start($, world)
+      expect(await autocomplete($, text, token)).toEqual([HOST_SUGGESTION])
+    })
+  }
+
+  // @SCN005 (FR1): session.start resolves before either helper answers, and each helper runs once after it returns.
+  test('@SCN005 #685 the lists load in the background at session start', async ($, on) => {
+    const world = engine(on)
+    world.lists = { 'list-specified': 'pending', 'missing-spec-created': 'pending' }
+    // Both helpers stay pending, so this start resolves only because it does not wait for them.
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    expect(world.listRuns).toEqual([])
+    await world.clock.advance(5)
+    expect(world.listRuns).toEqual(['list-specified', 'missing-spec-created'])
+  })
+
+  // @SCN006 (FR1): an ask that finds a list at least 5 minutes old starts one background reload and answers from the cache.
+  test('@SCN006 #685 a stale list reloads once in the background', async ($, on) => {
+    const world = engine(on)
+    world.lists['list-specified'] = listAnswer([[683, 'Suggest the next command'], [690, 'Right-click actions']])
+    await start($, world)
+    await world.clock.advance(300_000)
+    // The reload stays pending, so both asks must answer from the list the session start loaded.
+    world.lists['list-specified'] = 'pending'
+    const runsBefore = world.listRuns.filter(helper => helper === 'list-specified').length
+    const cached = [HOST_SUGGESTION, issueRow(683, 'Suggest the next command'), issueRow(690, 'Right-click actions')]
+    expect(await autocomplete($, '/sdlc-execute #', '#')).toEqual(cached)
+    expect(await autocomplete($, '/sdlc-execute #', '#')).toEqual(cached)
+    await world.clock.settle()
+    expect(world.listRuns.filter(helper => helper === 'list-specified')).toHaveLength(runsBefore + 1)
+  })
+
+  // @SCN007 (FR3): a headless session, whose tool list lacks AskUserQuestion, loads no list.
+  test('@SCN007 #685 a headless session loads no list', async ($, on) => {
+    const world = engine(on, { interactive: false, surfaces: [] })
+    world.tools = ['Bash', 'Read']
+    await sessionStart($, world, false)
+    expect(world.listRuns).toEqual([])
+    expect(await autocomplete($, '/sdlc-execute #', '#')).toEqual([HOST_SUGGESTION])
   })
 })

@@ -978,10 +978,138 @@ async function offerAbandonedRuns($: Engine): Promise<void> {
   }
 }
 
+// The `#` autocomplete of an issue number after /sdlc-execute or /sdlc-write-spec (#685). The pure helpers live here, not in
+// src/host-events.mjs, as statusSuggestion and abandonedRunsNotice do: only the hooks module uses them, and only
+// hooks/register.test.ts exercises them, so no Jest coverage gate applies to them.
+type IssueRow = { number: number; title: string }
+type IssueList = 'execute' | 'writeSpec'
+type IssueSuggestion = { text: string; label: string; description: string }
+const ISSUE_TOKEN_RE = /^#\d*$/
+const ISSUE_COMMAND_RE = /^\/(sdlc-execute|sdlc-write-spec)\s/
+
+// The issue rows `[{ number, title }]` of a list helper's answer (`list-specified` or `missing-spec-created`), or null.
+// The answer must exit 0 and print one JSON object with `ok: true` and an `issues` array whose every row has a positive
+// safe-integer `number` and a string `title`. Never throws.
+function issueListFromHelper({ exitCode, stdout }: { exitCode: unknown; stdout: unknown }): IssueRow[] | null {
+  if (exitCode !== 0 || typeof stdout !== 'string') return null
+  let answer: unknown
+  try {
+    answer = JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) return null
+  const { ok, issues } = answer as { ok?: unknown; issues?: unknown }
+  if (ok !== true || !Array.isArray(issues)) return null
+  const rows: IssueRow[] = []
+  for (const row of issues as unknown[]) {
+    if (row === null || typeof row !== 'object') return null
+    const { number, title } = row as { number?: unknown; title?: unknown }
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0 || typeof title !== 'string') return null
+    rows.push({ number, title })
+  }
+  return rows
+}
+
+// The cached list a `#` prompt token completes: 'execute' after /sdlc-execute, 'writeSpec' after /sdlc-write-spec, or
+// null. The token must be `#` and digits, and the text before it, with leading whitespace removed, must be one of those
+// commands followed by whitespace and any earlier argument tokens.
+function issueAutocompleteList({ text, token, start }: { text?: unknown; token?: unknown; start?: unknown }): IssueList | null {
+  if (typeof text !== 'string' || typeof token !== 'string' || !ISSUE_TOKEN_RE.test(token)) return null
+  if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 || start > text.length) return null
+  const command = ISSUE_COMMAND_RE.exec(text.slice(0, start).trimStart())
+  if (command === null) return null
+  return command[1] === 'sdlc-execute' ? 'execute' : 'writeSpec'
+}
+
+// The `#N` rows for a `#` token from the cached lists: the rows of the list issueAutocompleteList names whose number starts
+// with the typed digits, in ascending number order, each as `{ text, label, description }` with the issue's title. Null
+// when the token completes no list or that list is not loaded yet.
+function issueAutocomplete(
+  e: { text?: unknown; token?: unknown; start?: unknown },
+  lists: Record<IssueList, IssueRow[] | null>,
+): IssueSuggestion[] | null {
+  const which = issueAutocompleteList(e)
+  const issues = which === null ? null : lists[which]
+  if (issues === null) return null
+  const digits = String(e.token).slice(1)
+  return issues
+    .filter(issue => String(issue.number).startsWith(digits))
+    .sort((left, right) => left.number - right.number)
+    .map(issue => ({ text: `#${issue.number}`, label: `#${issue.number}`, description: issue.title }))
+}
+
+// The issue lists the `#` autocomplete answers from (#685). Each loads in the background from its helper: at session
+// start, and again when an ask finds it at least ISSUE_LIST_TTL_MS old. An age counts from when its load began. A failed
+// or timed-out load keeps the last good list and stays silent. `issueSession` counts session starts, so a load that
+// answers after a later session start neither fills that session's list nor clears its loading flag.
+const ISSUE_LISTS: readonly IssueList[] = ['execute', 'writeSpec']
+const ISSUE_LIST_TTL_MS = 300_000
+const ISSUE_LIST_TIMEOUT_MS = 120_000
+let issueSession = 0
+const issueLists: Record<IssueList, IssueRow[] | null> = { execute: null, writeSpec: null }
+const issueLoadedAt: Record<IssueList, number> = { execute: 0, writeSpec: 0 }
+const issueLoading: Record<IssueList, boolean> = { execute: false, writeSpec: false }
+
+// A session start forgets the lists of the previous session (#685).
+function resetIssueLists(): void {
+  issueSession += 1
+  for (const which of ISSUE_LISTS) {
+    issueLists[which] = null
+    issueLoadedAt[which] = 0
+    issueLoading[which] = false
+  }
+}
+
+// Loads one list from its helper in the background (#685). It returns at once while that list is already loading. The
+// answer replaces the list only when it is valid, so a failed load leaves the last good list in place.
+async function loadIssueList($: Engine, which: IssueList): Promise<void> {
+  if (issueLoading[which]) return
+  issueLoading[which] = true
+  const session = issueSession
+  try {
+    const argv = which === 'execute'
+      ? ['node', `${$.plugin.root}/scripts/sdlc-execute.mjs`, 'list-specified']
+      : ['node', `${$.plugin.root}/scripts/publish-approved-spec.mjs`, 'missing-spec-created']
+    const started = await $.clock.now()
+    if (session === issueSession) issueLoadedAt[which] = started
+    const { exitCode, stdout } = await $.process.run(argv, { timeoutMs: ISSUE_LIST_TIMEOUT_MS })
+    const list = issueListFromHelper({ exitCode, stdout })
+    if (session === issueSession && list !== null) issueLists[which] = list
+  } catch {
+    // A helper that cannot start, times out, or throws keeps the list as it was.
+  } finally {
+    if (session === issueSession) issueLoading[which] = false
+  }
+}
+
+// Starts one background reload of `which` when it is at least ISSUE_LIST_TTL_MS old and the session has a UI (#685).
+// It never waits for the helper, and a clock or surface read that fails starts nothing.
+async function reloadStaleIssueList($: Engine, which: IssueList): Promise<void> {
+  try {
+    if (issueLoading[which] || (await $.clock.now()) - issueLoadedAt[which] < ISSUE_LIST_TTL_MS) return
+    if (await hasUi($)) void loadIssueList($, which)
+  } catch {
+    // The cached list still answers.
+  }
+}
+
+// The two lists load once session.start has returned, in a session with a UI; a headless session loads neither (#685, FR3).
+async function startIssueLists($: Engine): Promise<void> {
+  try {
+    if (!(await hasUi($))) return
+    void loadIssueList($, 'execute')
+    void loadIssueList($, 'writeSpec')
+  } catch {
+    // A session whose surfaces cannot be read loads no list.
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     interactive = e.isInteractive
+    resetIssueLists()
     // Plugin scripts and their children resolve the installed plugin from it.
     await $.env.set('NMG_SDLC_PLUGIN_ROOT', $.plugin.root)
     // The controller records its terminal result under this Claude session id.
@@ -991,6 +1119,8 @@ export const register: Register = on => {
     }
     // The abandoned-run check runs after this handler returns, so session.start does not wait for the status script (#684).
     $.clock.after(1, () => { void offerAbandonedRuns($) })
+    // The issue lists load after this handler returns too, so startup does not wait for their helpers (#685).
+    $.clock.after(1, () => { void startIssueLists($) })
     return started
   })
 
@@ -1014,6 +1144,16 @@ export const register: Register = on => {
     if (match === null) return next(e)
     const result = await runInteractive($, match.command, match.args)
     return { drop: result.text ?? `NMG SDLC: running /${match.command}.` }
+  })
+
+  // A `#` token after /sdlc-execute or /sdlc-write-spec adds the issues that command can take, from the cached lists (#685).
+  // The rows follow the host's own suggestions. A stale list starts one background reload, which the answer does not wait for.
+  on('prompt.autocomplete', { token: /^#/ }, async ($, e, next) => {
+    const which = issueAutocompleteList(e)
+    if (which !== null) await reloadStaleIssueList($, which)
+    const rows = issueAutocomplete(e, issueLists)
+    if (rows === null) return next(e)
+    return { suggestions: [...(await next(e)).suggestions, ...rows] }
   })
 
   on('turn.step', async function* ($, e, next) {
