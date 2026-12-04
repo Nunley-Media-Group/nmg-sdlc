@@ -21,9 +21,6 @@ export function executeGoalCondition(issues: unknown): string | null;
 export function executeGoalRequest(call?: { command?: unknown; stdout?: unknown }): number[] | null;
 export function isExecuteSuperviseCommand(command: unknown): boolean;
 export function executeGoalStoppedLine(reason: unknown): string;
-export function abandonedRunsNotice(
-  call?: { exitCode?: unknown; stdout?: unknown },
-): { toast: string; suggestion: string } | null;
 export function writeSpecMergeIssue(command: unknown): number | null;
 export function writeSpecMergeResult(text: unknown): { issue: number; slug: string; pr: number } | null;
 export function soleJsonObject(text: unknown): Record<string, unknown> | null;

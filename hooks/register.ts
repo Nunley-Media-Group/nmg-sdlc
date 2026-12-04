@@ -3,7 +3,6 @@ import {
   DIRECT_COMMANDS,
   INTERACTIVE_COMMANDS,
   SDLC_MODELS,
-  abandonedRunsNotice,
   executeGoalCondition,
   executeGoalRequest,
   executeGoalStoppedLine,
@@ -926,6 +925,36 @@ async function suggestNext($: Engine, seq: number): Promise<void> {
     await $.prompt.suggest({ text: command })
   } catch {
     // A status run that fails, times out, or prints nothing readable suggests nothing and shows nothing.
+  }
+}
+
+// The session-start notice of abandoned runs (#684), from a `sdlc-status.mjs --json` run: `{ toast, suggestion }`, or null.
+// An exit-0 run whose stdout parses as a JSON object with an array at `parallel.repository.inFlight` qualifies. An entry
+// is kept when its kind is `code`, its leaseHeld is false, its issue is a positive safe integer and its stage a non-empty
+// string; each issue appears once (its first kept entry), in ascending order. The suggestion is the lowest issue's
+// `/sdlc-execute #N`. Never throws. It lives here, not in src/host-events.mjs, as statusSuggestion does: only the hooks
+// module uses it and only hooks/register.test.ts exercises it, so no Jest coverage gate applies to it.
+function abandonedRunsNotice({ exitCode, stdout }: { exitCode: unknown; stdout: unknown }): { toast: string; suggestion: string } | null {
+  try {
+    if (exitCode !== 0 || typeof stdout !== 'string') return null
+    const status: unknown = JSON.parse(stdout)
+    if (status === null || typeof status !== 'object' || Array.isArray(status)) return null
+    const inFlight: unknown = (status as { parallel?: { repository?: { inFlight?: unknown } } }).parallel?.repository?.inFlight
+    if (!Array.isArray(inFlight)) return null
+    const stages = new Map<number, string>()
+    for (const entry of inFlight as unknown[]) {
+      if (entry === null || typeof entry !== 'object') continue
+      const { kind, leaseHeld, issue, stage } = entry as { kind?: unknown; leaseHeld?: unknown; issue?: unknown; stage?: unknown }
+      if (kind !== 'code' || leaseHeld !== false || typeof issue !== 'number' || !Number.isSafeInteger(issue) || issue <= 0) continue
+      if (typeof stage !== 'string' || stage.length === 0 || stages.has(issue)) continue
+      stages.set(issue, stage)
+    }
+    if (stages.size === 0) return null
+    const issues = Array.from(stages.keys()).sort((a, b) => a - b)
+    const clauses = issues.map(issue => `#${issue} stopped at ${stages.get(issue)} (controller not running); /sdlc-execute #${issue} resumes it.`)
+    return { toast: `NMG SDLC: ${clauses.join(' ')}`, suggestion: `/sdlc-execute #${issues[0]}` }
+  } catch {
+    return null
   }
 }
 
