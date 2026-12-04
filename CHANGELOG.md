@@ -12,6 +12,16 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.48.1] - 2026-12-04
+
+### Fixed
+
+- The hooks module writes the `/sdlc-execute` session heartbeat on its own timer period, outside the bridge pass. Before, the heartbeat was written only at the start of a pass, and a pass that waited on one engine call (a stage spawn, a message, a subagent list or transcript read) wrote none, so the controller ended the run as `supervising_session_lost` after 60 s. A heartbeat write that fails is tried again one second later instead of 15 s later. The engine calls a pass waits on are bounded (30 s, and 120 s for registering and starting a stage subagent): a call that has not answered by then is answered as refused, and a spawn that answers after its refusal is stopped (#564)
+- The merge guard reads the checks of a `gh pr merge` where the merge will run: in the directory an earlier `cd` in the same command names, and in the stage worker's worktree for a worker's call. Before, the lookup always ran in the session's directory, so `cd <another repository> && gh pr merge <n>` was denied with `could not read checks` for a pull request number the session's repository does not have. `-R`/`--repo` and a pull request URL were already honoured (#657)
+- `sdlc-execute.mjs goal` prints the run's `supervise` command with a session id already in it, and the execute workflow runs that command as printed. The hooks module then adds nothing to the call, so auto mode no longer refuses the first `supervise` of every run because a hook changed its input. A `supervise` without `--session` still gets one added, as before (#529)
+- A waiting marker (`.nmg-sdlc/handoffs/<N>-<step>.json.waiting`) that a resumed stage worker has already written again is kept. The controller removes a worker's marker when its next turn starts, and it could remove one that turn had just written, after which the worker was told its turn ended with no marker. The worker instructions now say that the marker covers one wait and is removed when the next turn starts (#550)
+- A stage report's `gate` is `not_run`, not `not_green`, when the stage is one that does not run the pre-merge gate (start, implement, the verify review phase, deliver) and no green gate is recorded for the head. A passed implement handoff was reported with `gate: "not_green"`, which read as a failure. `not_green` now means the verify gate phase ran and is not green (#491)
+
 ## [4.48.0] - 2026-12-04
 
 ### Added

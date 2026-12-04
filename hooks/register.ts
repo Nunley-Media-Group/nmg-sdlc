@@ -13,6 +13,7 @@ import {
   materializePluginRootPath,
   materializePluginRootToolInput,
   mergeChecksArgv,
+  mergeChecksCwd,
   mergeChecksVerdict,
   mergeGuardInvocations,
   parseInteractiveSlash,
@@ -77,6 +78,9 @@ type Request = {
   text?: string
 }
 
+// One bounded wait on an engine call: the timer period at which it ends, and the rejection that ends it.
+type Bound = { at: number; expire: () => void }
+
 // A stage subagent this session started, the settings its turns run on, and the worktree its spawn request named.
 type WorkerSpec = { dir: string; issue: number; step: string; model: string; effort: string | null; cwd: string }
 
@@ -91,8 +95,17 @@ type Bridge = {
   finished: boolean
   // When the bridge started: a directory that supervise has not created yet is waited for up to HOST_HEARTBEAT_MS.
   startedAt: number
-  // When the last heartbeat was written; null until the directory exists and the first one is written.
+  // When the last heartbeat was written; null until the directory exists and the first one is written. It moves only
+  // after a write that succeeded, so a failed write is tried again on the next timer period.
   heartbeatAt: number | null
+  // A heartbeat write is in flight: the timer and the bridge pass never write two at once.
+  beating: boolean
+  // The session directory has been listed, so a heartbeat may be written there. Writing earlier would create the
+  // directory before supervise does, and supervise refuses a session whose directory exists.
+  dirSeen: boolean
+  // The timer periods counted so far, and the bounded engine calls still waited on (see `bounded`).
+  periods: number
+  bounds: Set<Bound>
   // The bridge this one replaced before its session directory existed: it keeps servicing its own session until
   // this one's directory appears, and is the live bridge again if it never does.
   previous: Bridge | null
@@ -138,6 +151,11 @@ const BRIDGE_TICK_MS = 1_000
 const HEARTBEAT_MS = 15_000
 const LATEST_TEXT_MS = 15_000
 const NOTICE_IDLE_MS = 5_000
+// The longest the bridge waits on one engine call that the heartbeat or the controller's requests sit behind. A call
+// that has not answered by then is treated as failed, so one call that never answers cannot stop the bridge.
+const ENGINE_CALL_TIMEOUT_MS = 30_000
+// Registering and starting a stage subagent may take longer than the other calls.
+const SPAWN_TIMEOUT_MS = 120_000
 const LATEST_TEXT_CHARS = 2_000
 // Tools a stage subagent may never call: it has no user to answer and no plan mode to enter or leave.
 const SUBAGENT_DISALLOWED = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']
@@ -218,17 +236,53 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+// `work`, or a rejection once `ms` of the bridge's timer periods have passed without its answer. The call itself is
+// not cancelled: only the wait ends, so the caller can go on. The bound is counted in the periods the bridge timer
+// already fires, so it costs no engine call of its own; a bridge whose timer has stopped waits without a bound.
+async function bounded<T>(state: Bridge, work: Promise<T>, ms: number, what: string): Promise<T> {
+  let wait: Bound | undefined
+  const expired = new Promise<never>((_, reject) => {
+    wait = {
+      at: state.periods + Math.ceil(ms / BRIDGE_TICK_MS),
+      expire: () => reject(new Error(`${what} did not answer within ${ms / 1000} seconds`)),
+    }
+    state.bounds.add(wait)
+  })
+  // A late rejection of `work` after the timeout has no other handler.
+  work.catch(() => undefined)
+  try {
+    return await Promise.race([work, expired])
+  } finally {
+    if (wait !== undefined) state.bounds.delete(wait)
+  }
+}
+
+// Counts one bridge timer period and ends every bounded wait whose period has come.
+function countPeriod(state: Bridge): void {
+  state.periods += 1
+  for (const wait of state.bounds) {
+    if (wait.at > state.periods) continue
+    state.bounds.delete(wait)
+    wait.expire()
+  }
+}
+
 function refusal(deny: string): Fields {
   return { ok: false, deny }
 }
 
 // The first denial for a `gh pr merge` in a Bash command, or null when every merge in it may run (#657). Each
-// merge's checks are read first; a lookup that throws is an unreadable check state.
-async function mergeDenial($: Engine, command: string): Promise<string | null> {
+// merge's checks are read first; a lookup that throws is an unreadable check state. The lookup runs where the merge
+// will: in the directory an earlier `cd` of the command names, else in the calling stage worker's worktree (`base`),
+// else in the session's directory. gh then resolves a number or the current branch against that directory's repository.
+async function mergeDenial($: Engine, command: string, base?: string): Promise<string | null> {
   for (const invocation of mergeGuardInvocations(command)) {
     let result: { exitCode: number; stdout: string; stderr: string }
     try {
-      result = await $.process.run(mergeChecksArgv(invocation), { timeoutMs: MERGE_CHECKS_TIMEOUT_MS })
+      const cwd = mergeChecksCwd(invocation, base ?? (invocation.cwd === null ? undefined : await $.session.cwd()))
+      result = await $.process.run(mergeChecksArgv(invocation), {
+        timeoutMs: MERGE_CHECKS_TIMEOUT_MS, ...(cwd === null ? {} : { cwd }),
+      })
     } catch (error) {
       result = { exitCode: -1, stdout: '', stderr: errorText(error) }
     }
@@ -558,15 +612,47 @@ async function startBridge($: Engine, session: string, pending = false): Promise
   const claudeSessionId = await $.session.id()
   const state: Bridge = {
     session, cwd, dir: executeDir(cwd, session), claudeSessionId,
-    busy: false, finished: false, startedAt: await $.clock.now(), heartbeatAt: null, previous, latestAt: 0,
+    busy: false, finished: false, startedAt: await $.clock.now(), heartbeatAt: null, beating: false, dirSeen: false, periods: 0, bounds: new Set(),
+    previous, latestAt: 0,
     handled: new Set(), announced: new Set(), cancel: () => undefined, commonDir: undefined, statusText: undefined,
   }
   bridge = state
+  // A period starts a pass, which writes the heartbeat first. While a pass is still running, the period writes the
+  // heartbeat itself: a pass that waits on a slow engine call must not make the controller see the session as lost.
   const timer = $.clock.every(BRIDGE_TICK_MS, () => {
-    if (!state.busy && !state.finished) void tick($, state)
+    countPeriod(state)
+    if (state.finished) return
+    if (state.busy) void heartbeat($, state)
+    else void tick($, state)
   })
   state.cancel = () => timer.cancel()
   await tick($, state)
+}
+
+// Writes the session heartbeat when none was written within HEARTBEAT_MS. It runs from the bridge timer on its own,
+// outside the pass's busy gate, and at the start of each pass. Nothing is written before the session directory has
+// been seen. `heartbeatAt` moves only after the write succeeded, so a failed or unanswered write is tried again on
+// the next period. It never throws.
+async function heartbeat($: Engine, state: Bridge): Promise<void> {
+  if (state.finished || state.beating) return
+  state.beating = true
+  try {
+    if (!state.dirSeen) {
+      await bounded(state, $.fs.list(state.dir), ENGINE_CALL_TIMEOUT_MS, 'the session directory listing')
+      state.dirSeen = true
+    }
+    const now = await $.clock.now()
+    if (state.finished || (state.heartbeatAt !== null && now - state.heartbeatAt < HEARTBEAT_MS)) return
+    await bounded(
+      state, writeJsonFile($, `${state.dir}/host.json`, { schemaVersion: 1, claudeSessionId: state.claudeSessionId, at: now }),
+      ENGINE_CALL_TIMEOUT_MS, 'the heartbeat write',
+    )
+    state.heartbeatAt = now
+  } catch {
+    // The next period tries again.
+  } finally {
+    state.beating = false
+  }
 }
 
 // One bridge pass: heartbeat, the controller's requests in order, the announcement of a waiting report, and
@@ -588,13 +674,11 @@ async function tick($: Engine, state: Bridge): Promise<void> {
       stopBridge($, state.previous)
       state.previous = null
     }
-    const now = await $.clock.now()
+    state.dirSeen = true
     // The first heartbeat is written as soon as the directory exists: the controller treats a session with no
     // fresh heartbeat as gone.
-    if (state.heartbeatAt === null || now - state.heartbeatAt >= HEARTBEAT_MS) {
-      state.heartbeatAt = now
-      await writeJsonFile($, `${state.dir}/host.json`, { schemaVersion: 1, claudeSessionId: state.claudeSessionId, at: now })
-    }
+    await heartbeat($, state)
+    const now = await $.clock.now()
     await serviceRequests($, state, names)
     if (names.includes(RESULT_FILE)) {
       stopBridge($, state)
@@ -633,12 +717,13 @@ async function executeOutcome($: Engine, state: Bridge): Promise<Outcome | null>
 async function notifyOutcome($: Engine, state: Bridge): Promise<void> {
   if (notifiedSessions.has(state.session)) return
   notifiedSessions.add(state.session)
-  if ((await $.session.surfaces()).length === 0) return
+  if ((await bounded(state, $.session.surfaces(), ENGINE_CALL_TIMEOUT_MS, 'the surface roster')).length === 0) return
   const outcome = await executeOutcome($, state)
   const text = outcome === null ? null : executeOutcomeNotice(outcome)
   if (text === null) return
   try {
-    const sent = await $.ui.notify(text, { title: 'nmg-sdlc', key: state.session, untilBack: true })
+    const sent = await bounded(
+      state, $.ui.notify(text, { title: 'nmg-sdlc', key: state.session, untilBack: true }), ENGINE_CALL_TIMEOUT_MS, 'the notification')
     if (sent?.isSent !== false) return
   } catch {
     // A rejected notification falls through to the toast below.
@@ -680,9 +765,9 @@ async function answerRequest($: Engine, state: Bridge, n: number): Promise<void>
 async function serviceRequest($: Engine, state: Bridge, request: Request): Promise<Fields> {
   if (request.kind === 'spawn') return spawnWorker($, state, request)
   const agentId = request.agentId ?? ''
-  if (request.kind === 'append') return appendToWorker($, agentId, request.text ?? '')
-  if (request.kind === 'send') return sendToWorker($, agentId, request.text ?? '')
-  return stopWorker($, state.dir, agentId)
+  if (request.kind === 'append') return appendToWorker($, state, agentId, request.text ?? '')
+  if (request.kind === 'send') return sendToWorker($, state, agentId, request.text ?? '')
+  return stopWorker($, state, agentId)
 }
 
 // Registers `execute-<entry>` with the request's model, effort and permission mode, and the stage agent's body as its
@@ -697,7 +782,7 @@ async function spawnWorker($: Engine, state: Bridge, request: Request): Promise<
   const prompt = await readFile($, `${state.dir}/${request.promptFile ?? ''}`)
   if (prompt === null) return refusal(`nmg-sdlc: stage prompt ${request.promptFile ?? ''} is unreadable`)
   try {
-    await $.agent.register({
+    await bounded(state, $.agent.register({
       name,
       description: `nmg-sdlc ${step} stage for #${issue}`,
       prompt: agentBody(definition),
@@ -705,21 +790,29 @@ async function spawnWorker($: Engine, state: Bridge, request: Request): Promise<
       ...(request.effort ? { effort: request.effort } : {}),
       permissionMode: request.permissionMode ?? 'auto',
       disallowedTools: SUBAGENT_DISALLOWED,
-    })
+    }), SPAWN_TIMEOUT_MS, 'the stage agent registration')
   } catch (error) {
     return refusal(`nmg-sdlc: stage agent registration rejected: ${errorText(error)}`)
   }
   let started: Awaited<ReturnType<Engine['agent']['spawn']>>
   const startedAt = await $.clock.now()
+  const spawning = $.agent.spawn({
+    prompt,
+    subagentType: `nmg-sdlc:${name}`,
+    description: `${step} #${issue}`,
+    name: request.name,
+    cwd: request.cwd,
+  })
   try {
-    started = await $.agent.spawn({
-      prompt,
-      subagentType: `nmg-sdlc:${name}`,
-      description: `${step} #${issue}`,
-      name: request.name,
-      cwd: request.cwd,
-    })
+    started = await bounded(state, spawning, SPAWN_TIMEOUT_MS, 'the stage spawn')
   } catch (error) {
+    // A spawn that answers after its refusal was sent started a subagent the controller does not know: it is stopped.
+    void spawning.then((late) => {
+      const lateId = 'agentId' in late ? late.agentId : undefined
+      if (typeof lateId !== 'string') return undefined
+      stopped.add(lateId)
+      return $.tool.call({ tool: 'TaskStop', task_id: lateId } as never)
+    }).catch(() => undefined)
     return refusal(`nmg-sdlc: stage spawn refused: ${errorText(error)}`)
   }
   const agentId = 'agentId' in started ? started.agentId : undefined
@@ -748,22 +841,24 @@ async function readFile($: Engine, path: string): Promise<string | null> {
 
 // The guidance enters the running subagent's conversation before its next model request; when the loop has
 // ended, the same text resumes it as a message.
-async function appendToWorker($: Engine, agentId: string, text: string): Promise<Fields> {
+async function appendToWorker($: Engine, state: Bridge, agentId: string, text: string): Promise<Fields> {
   if (stopped.has(agentId)) return refusal(stoppedWorkerDenial())
   try {
-    const row = await $.session.append({ agentId, message: { type: 'user', content: [{ type: 'text', text }] } })
+    const row = await bounded(
+      state, $.session.append({ agentId, message: { type: 'user', content: [{ type: 'text', text }] } }),
+      ENGINE_CALL_TIMEOUT_MS, 'the append')
     // A refused append answers without a stored row's uuid; only a stored row counts as delivered.
     if (row && typeof row.uuid === 'string') return { ok: true }
   } catch {
     // A loop that has ended refuses the append; the message below resumes it.
   }
-  return sendToWorker($, agentId, text)
+  return sendToWorker($, state, agentId, text)
 }
 
-async function sendToWorker($: Engine, agentId: string, text: string): Promise<Fields> {
+async function sendToWorker($: Engine, state: Bridge, agentId: string, text: string): Promise<Fields> {
   if (stopped.has(agentId)) return refusal(stoppedWorkerDenial())
   try {
-    const sent = await $.session.send({ to: { agentId }, text })
+    const sent = await bounded(state, $.session.send({ to: { agentId }, text }), ENGINE_CALL_TIMEOUT_MS, 'the message')
     return sent.isDelivered ? { ok: true } : refusal(sent.reason ?? 'nmg-sdlc: message not delivered')
   } catch (error) {
     return refusal(`nmg-sdlc: message not delivered: ${errorText(error)}`)
@@ -775,14 +870,15 @@ async function sendToWorker($: Engine, agentId: string, text: string): Promise<F
 // A failed list read confirms nothing: the subagent's status is unknown. The agent record is marked stopped: a worker
 // this module spawned under its own session, or one it never saw spawn (an earlier session's, after a resume) whose
 // record the requesting session already keeps; no record is created for an unknown id.
-async function stopWorker($: Engine, requestDir: string, agentId: string): Promise<Fields> {
+async function stopWorker($: Engine, state: Bridge, agentId: string): Promise<Fields> {
+  const requestDir = state.dir
   stopped.add(agentId)
   try {
-    await $.tool.call({ tool: 'TaskStop', task_id: agentId } as never)
+    await bounded(state, $.tool.call({ tool: 'TaskStop', task_id: agentId } as never), ENGINE_CALL_TIMEOUT_MS, 'the stop')
   } catch {
     // The status check below decides whether the stop held.
   }
-  const listed = await $.agent.list().catch(() => null)
+  const listed = await bounded(state, $.agent.list(), ENGINE_CALL_TIMEOUT_MS, 'the agent list').catch(() => null)
   const status = listed?.find((agent) => agent.id === agentId)?.status
   const dir = workers.get(agentId)?.dir
     ?? ((await readJsonFile<AgentRecord>($, agentPath(requestDir, agentId))) === null ? undefined : requestDir)
@@ -813,7 +909,9 @@ async function announceReport($: Engine, state: Bridge, names: string[]): Promis
   if (seq === undefined || state.announced.has(seq)) return
   if (mainBusy || (await $.clock.now()) - mainIdleSince < NOTICE_IDLE_MS) return
   state.announced.add(seq)
-  await $.prompt.submit({ text: checkInNotice({ session: state.session, seq, pluginRoot: $.plugin.root }) })
+  await bounded(
+    state, $.prompt.submit({ text: checkInNotice({ session: state.session, seq, pluginRoot: $.plugin.root }) }),
+    ENGINE_CALL_TIMEOUT_MS, 'the check-in notice')
 }
 
 // Refreshes each running worker's latest transcript text at most every LATEST_TEXT_MS.
@@ -822,7 +920,7 @@ async function refreshLatestText($: Engine, state: Bridge, now: number): Promise
   state.latestAt = now
   for (const [agentId, worker] of workers) {
     if (stopped.has(agentId) || worker.dir !== state.dir) continue
-    const messages = await $.session.messages({ agentId }).catch(() => null)
+    const messages = await bounded(state, $.session.messages({ agentId }), ENGINE_CALL_TIMEOUT_MS, 'the worker transcript').catch(() => null)
     if (!Array.isArray(messages)) continue
     const latest = [...messages].reverse().find((message) => message.role === 'assistant' && message.text.length > 0)
     if (latest === undefined) continue
@@ -851,7 +949,7 @@ async function runningWorkers($: Engine, state: Bridge, names: string[]): Promis
     candidates.push({ agentId, issue: issue as number, step, startedAt: startedAt as number })
   }
   if (candidates.length === 0) return []
-  const listed = await $.agent.list().catch(() => [])
+  const listed = await bounded(state, $.agent.list(), ENGINE_CALL_TIMEOUT_MS, 'the agent list').catch(() => [])
   const active = new Set(listed
     .filter((agent) => (ACTIVE_AGENT_STATUSES as readonly string[]).includes(agent.status))
     .map((agent) => agent.id))
@@ -864,7 +962,7 @@ async function gitCommonDir($: Engine, state: Bridge): Promise<string | null> {
   if (state.commonDir !== undefined) return state.commonDir
   let commonDir: string | null = null
   try {
-    const { exitCode, stdout } = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: state.cwd })
+    const { exitCode, stdout } = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: state.cwd, timeoutMs: ENGINE_CALL_TIMEOUT_MS })
     if (exitCode === 0 && stdout.trim().length > 0) commonDir = stdout.trim()
   } catch {
     // Unresolved: the status line falls back to the running workers.
@@ -904,7 +1002,7 @@ async function refreshDeliveryStatus($: Engine, state: Bridge, names: string[], 
     if (state.finished || text === state.statusText) return
     // Only a session with an attached surface shows the line, as the run notification does (#678): the roster read is
     // the fallback for a headless session, which draws no line and so has none to clear later.
-    if (text !== undefined && (await $.session.surfaces()).length === 0) return
+    if (text !== undefined && (await bounded(state, $.session.surfaces(), ENGINE_CALL_TIMEOUT_MS, 'the surface roster')).length === 0) return
     // The bridge may have ended, and cleared its line, while the roster was read: it is not drawn again.
     if (state.finished) return
     $.ui.status(text)
@@ -1348,7 +1446,8 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     let command = materializePluginRootCommand(e.command, $.plugin.root)
     // A `gh pr merge` runs only when every check on its pull request is green (#657).
-    const merge = await mergeDenial($, command)
+    const caller = (e as { agentId?: string }).agentId
+    const merge = await mergeDenial($, command, (caller === undefined ? undefined : workers.get(caller)?.cwd) || undefined)
     if (merge !== null) return { deny: merge }
     const supervising = isExecuteSuperviseCommand(command)
     if (execute.active && !execute.goalSet && supervising) {

@@ -529,6 +529,63 @@ describe('worker supervision while its background work runs (#470)', () => {
     expect(f.state.stops).toEqual(f.state.starts.map((entry) => entry.agentId));
   });
 
+  it('keeps a marker the resumed worker wrote again, and removes the one it had waited behind', () => {
+    const f = fixture();
+    let resumes = 0;
+    f.setWorker((context) => {
+      if (context.step === 'verify') {
+        fs.mkdirSync(path.dirname(marker(f)), { recursive: true });
+        fs.writeFileSync(marker(f), 'the first gate\n');
+        context.record.onWait = ({ timeoutMs }, record) => {
+          if (timeoutMs !== 60000 || record.status !== 'idle' || resumes === 2) return;
+          resumes += 1;
+          record.status = 'running';
+          if (resumes === 1) {
+            // The resumed turn starts another command and declares that wait before the controller looks again.
+            fs.writeFileSync(marker(f), 'a second, longer gate\nexpected-minutes: 20\n');
+            record.onFinish = () => expect(fs.existsSync(marker(f))).toBe(true);
+            return;
+          }
+          // The second resume declares no further wait: the marker it had waited behind is gone by its turn end.
+          record.onFinish = () => {
+            expect(fs.existsSync(marker(f))).toBe(false);
+            f.passGate();
+            f.writeHandoff('verify', { status: 'passed', next: 'deliver' });
+          };
+        };
+        return { handoff: false };
+      }
+      if (context.step === 'deliver') return deliver(context);
+      throw new Error(context.step);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(resumes).toBe(2);
+    // The worker was never told its turn ended with neither a handoff nor a marker.
+    expect(f.state.reminders).toEqual([]);
+    expect(f.state.starts.map((entry) => entry.step)).toEqual(['verify', 'deliver']);
+  });
+
+  it('reports the gate as not_run for a stage that does not run it, and not_green for a gate phase that is not green', () => {
+    const f = fixture({ dirty: true });
+    f.setWorker(({ step, prompt, publish, passReview }) => {
+      if (step === 'implement') { publish('fix: finish #42'); return { status: 'passed', next: 'verify' }; }
+      if (prompt.includes('Verify phase: gate.')) {
+        return { status: 'failed', next: 'implement', reasonCode: 'verification_not_green', summary: 'tests failed', artifacts: [] };
+      }
+      passReview();
+      return { status: 'passed', next: 'verify', phase: 'review' };
+    });
+    const reports = [];
+    const supervise = (report) => {
+      reports.push(report);
+      if (report.kind !== 'stage') return { action: 'continue' };
+      return report.handoff?.status === 'failed' ? { action: 'halt', text: 'the gate is red' } : { action: 'accept' };
+    };
+    expect(f.execute('#42', { supervise })).toMatchObject({ status: 1 });
+    expect(reports.filter((report) => report.kind === 'stage').map((report) => [report.stage, report.handoff.phase ?? null, report.gate]))
+      .toEqual([['implement', null, 'not_run'], ['verify', 'review', 'not_run'], ['verify', null, 'not_green']]);
+  });
+
   it('removes a stale waiting marker and reminds a settled worker once before it counts as stopped', () => {
     const f = fixture();
     fs.mkdirSync(path.dirname(marker(f)), { recursive: true });

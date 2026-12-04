@@ -31,9 +31,10 @@ export function writeSpecFinishedSelection(answers: Record<string, unknown> | nu
 export function materializePluginRootCommand(command: string, root: string): string;
 export function materializePluginRootPath<T extends string | undefined>(path: T, root: string): T;
 export function materializePluginRootToolInput<T>(input: T, root: string): T;
-export type MergeInvocation = { target: string | null; repo: string | null };
+export type MergeInvocation = { target: string | null; repo: string | null; cwd: string | null };
 export function mergeGuardInvocations(command: unknown): MergeInvocation[];
 export function mergeChecksArgv(invocation: MergeInvocation): string[];
+export function mergeChecksCwd(invocation: MergeInvocation, base?: string | null): string | null;
 export function mergeChecksVerdict(
   invocation: MergeInvocation,
   result: { exitCode: number; stdout: string; stderr: string },

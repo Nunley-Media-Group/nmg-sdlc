@@ -75,6 +75,12 @@ type World = {
   registrations: Record<string, unknown>[]
   spawns: Record<string, unknown>[]
   spawnDeny?: string
+  // A spawn that never answers, as an engine call that hangs does.
+  spawnHangs?: true
+  // Whether a write of the session heartbeat `host.json` is refused.
+  heartbeatWriteFails?: true
+  // The working directory each `gh pr checks` lookup of the merge guard ran in; undefined is the session's own (#657).
+  checkDirs: (string | undefined)[]
   // The status line texts `ui.status` was given, in order; undefined clears the line (#686).
   statuses: (string | undefined)[]
   // The engine's own tool.check verdict for a Bash call: `allow` unless a test asks or denies it (#679).
@@ -127,6 +133,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     base: [HOST_SUGGESTION],
     lists: { 'list-specified': listAnswer([]), 'missing-spec-created': listAnswer([]) },
     listRuns: [],
+    checkDirs: [],
     statuses: [],
     clock: mock.clock(on),
   }
@@ -166,6 +173,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   // A hook that answers without `next` starts no subagent, so a spawn is passed on to the kit's own start.
   on('agent.spawn', async (_, e, next) => {
     world.spawns.push({ ...e })
+    if (world.spawnHangs) return new Promise(() => {}) as never
     if (world.spawnDeny !== undefined) return { deny: world.spawnDeny } as never
     const started = await next(e)
     if (typeof started.agentId === 'string') world.agents[started.agentId] = 'running'
@@ -179,6 +187,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     return text === undefined ? { deny: `no such file: ${e.path}` } as never : { value: text }
   })
   on('fs.write', (_, e) => {
+    if (world.heartbeatWriteFails && e.path.endsWith('/host.json')) return { deny: 'the disk refused the write' } as never
     world.writes.push(fsKey(e.path))
     world.files[fsKey(e.path)] = e.text
     return { value: undefined }
@@ -230,6 +239,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     world.renders.push([...e.argv])
     if (e.argv[0] === 'gh' && e.argv[1] === 'pr' && e.argv[2] === 'checks') {
       // A refusal stands for a command that cannot start, so the run rejects with its reason.
+      world.checkDirs.push(e.init?.cwd)
       const answer = world.checks
       if (answer === undefined) return { deny: 'gh pr checks is not stubbed' } as never
       if ('throws' in answer) return { deny: answer.throws } as never
@@ -1048,6 +1058,104 @@ describe('stage subagents', () => {
     const session = uuid(7)
     world.files[`${executeDir(session)}/notes.txt`] = ''
     await supervise($, world, root, session)
+    expect(JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? 'null'))
+      .toEqual({ schemaVersion: 1, claudeSessionId: SESSION_ID, at: expect.any(Number) })
+  })
+
+  // The heartbeat is the controller's only sign that the supervising session is alive: after 60 s without one the
+  // run ends as `supervising_session_lost`. A bridge pass that waits on an engine call must not hold it back.
+  test('the heartbeat keeps being written while a bridge pass waits on an engine call that does not answer', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root)
+    const session = uuid(60)
+    const beatAt = () => JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? '{}').at as number | undefined
+    world.files[`${executeDir(session)}/notes.txt`] = ''
+    await supervise($, world, root, session)
+    const first = beatAt()
+    expect(first).toEqual(expect.any(Number))
+
+    // The pass that answers this request waits on a spawn that never answers.
+    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
+    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
+    world.spawnHangs = true
+    writeRequest(world, session, 1, spawnRequest())
+    await world.clock.advance(1_000)
+    expect(world.spawns).toHaveLength(1)
+    expect(response(world, session, 1)).toBeUndefined()
+
+    for (let second = 0; second < 16; second += 1) await world.clock.advance(1_000)
+    const second = beatAt()
+    expect(second).toBeGreaterThan(first ?? 0)
+    for (let elapsed = 0; elapsed < 16; elapsed += 1) await world.clock.advance(1_000)
+    expect(beatAt()).toBeGreaterThan(second ?? 0)
+  })
+
+  test('a spawn that does not answer is refused after its bound, and the bridge answers the next request', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root)
+    const session = uuid(61)
+    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
+    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
+    world.files[`${executeDir(session)}/notes.txt`] = ''
+    await supervise($, world, root, session)
+    world.spawnHangs = true
+    writeRequest(world, session, 1, spawnRequest())
+    await world.clock.advance(1_000)
+    expect(response(world, session, 1)).toBeUndefined()
+
+    await world.clock.advance(121_000)
+    await world.clock.advance(1_000)
+    expect(response(world, session, 1)).toEqual({
+      schemaVersion: 1, session, n: 1, ok: false,
+      deny: 'nmg-sdlc: stage spawn refused: the stage spawn did not answer within 120 seconds',
+    })
+    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-1' })
+    await world.clock.advance(1_000)
+    expect(response(world, session, 2)).toEqual({ schemaVersion: 1, session, n: 2, ok: true })
+  })
+
+  test('a heartbeat write that fails is tried again on the next tick, not after the heartbeat interval', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root)
+    const session = uuid(62)
+    world.files[`${executeDir(session)}/notes.txt`] = ''
+    world.heartbeatWriteFails = true
+    await supervise($, world, root, session)
+    await world.clock.advance(1_000)
+    expect(world.files[`${executeDir(session)}/host.json`]).toBeUndefined()
+
+    world.heartbeatWriteFails = undefined
+    await world.clock.advance(1_000)
+    expect(JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? 'null'))
+      .toEqual({ schemaVersion: 1, claudeSessionId: SESSION_ID, at: expect.any(Number) })
+    // The failed writes did not stop the bridge: it still answers the controller.
+    writeRequest(world, session, 1, { kind: 'stop', agentId: 'worker-1' })
+    await world.clock.advance(1_000)
+    expect(response(world, session, 1)).toEqual({ schemaVersion: 1, session, n: 1, ok: true })
+  })
+
+  // The `goal` helper prints the supervise command with its session id, so the call the session's permission review
+  // saw is the call that runs: the hooks module changes nothing in it and bridges the session it names.
+  test('the supervise command the goal helper prints runs exactly as written and its session is bridged', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root)
+    const session = uuid(63)
+    const command = controller(root, `supervise --session ${session} "#42" --check-in-seconds 60`)
+    world.files[`${executeDir(session)}/notes.txt`] = ''
+    world.bash.push({ command: controller(root, 'supervise "#42" --check-in-seconds 60'), stdout: '', backgroundTaskId: 'task-63', timedOutAfterMs: 120000 })
+    world.seen.length = 0
+    world.bashInputs.length = 0
+    await $.tool.call({ tool: 'Bash', command, tool_use_id: 'supervise-as-printed' } as never)
+    expect(world.seen).toEqual([command])
+    expect(world.bashInputs[0]?.command).toBe(command)
     expect(JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? 'null'))
       .toEqual({ schemaVersion: 1, claudeSessionId: SESSION_ID, at: expect.any(Number) })
   })
@@ -1997,6 +2105,32 @@ describe('merge guard (#657)', () => {
       }))
       expect((result as { deny: string }).deny).toContain(error)
       expect(world.seen).not.toContain(MERGE)
+    })
+  }
+
+  // The lookup runs where the merge will run, so a number is resolved against the repository the command is in, not
+  // the session's. Before, `cd <another repository> && gh pr merge <n>` was looked up in the session's repository.
+  const GREEN = { exitCode: 0, stdout: '[]', stderr: '' }
+  const placed: [string, string, string[], string | undefined][] = [
+    ['a merge after `cd` to an absolute directory', 'cd "/work/other repo" && gh pr merge 727 --squash', ['gh', 'pr', 'checks', '727', '--json', 'name,bucket'], '/work/other repo'],
+    ['a merge after `cd` to a relative directory', 'cd sub/tree; gh pr merge 727', ['gh', 'pr', 'checks', '727', '--json', 'name,bucket'], `${CWD}/sub/tree`],
+    ['a merge after two `cd` commands', 'cd /work && cd other && gh pr merge 727', ['gh', 'pr', 'checks', '727', '--json', 'name,bucket'], '/work/other'],
+    ['a merge after a `cd` the shell expands', 'cd "$OTHER" && gh pr merge 727', ['gh', 'pr', 'checks', '727', '--json', 'name,bucket'], undefined],
+    ['a merge that names its repository with --repo', 'gh pr merge 727 --repo owner/name --squash', ['gh', 'pr', 'checks', '727', '--repo', 'owner/name', '--json', 'name,bucket'], undefined],
+    ['a merge that names its repository with -R', 'cd /work/other && gh pr merge -R owner/name 727', ['gh', 'pr', 'checks', '727', '--repo', 'owner/name', '--json', 'name,bucket'], '/work/other'],
+    ['a merge of a pull request URL', 'gh pr merge https://github.com/owner/name/pull/727 --squash', ['gh', 'pr', 'checks', 'https://github.com/owner/name/pull/727', '--json', 'name,bucket'], undefined],
+    ['a merge with no `cd` before it', 'git fetch && gh pr merge 727', ['gh', 'pr', 'checks', '727', '--json', 'name,bucket'], undefined],
+  ]
+  for (const [label, command, argv, dir] of placed) {
+    test(`#657: ${label} has its checks read ${dir === undefined ? 'in the session directory' : `in ${dir}`}`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      world.checks = GREEN
+      const result = await $.tool.call({ tool: 'Bash', command } as never)
+      expect((result as { deny?: unknown }).deny).toBeUndefined()
+      expect(world.seen.at(-1)).toBe(command)
+      expect(lookups(world)).toEqual([argv])
+      expect(world.checkDirs).toEqual([dir])
     })
   }
 

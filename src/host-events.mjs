@@ -500,12 +500,41 @@ function readMergeOption(words, index) {
   return { name: null, value: null, end: index };
 }
 
-/** The `gh pr merge` invocation a command's words make, or null when they make none. */
-function mergeInvocation(words) {
+/** The index of the first word in command position: after assignments and words that do not change which command runs. */
+function commandStart(words) {
   let start = 0;
   while (start < words.length && (SHELL_ASSIGNMENT.test(words[start].raw) || MERGE_LEADING_WORDS.has(words[start].value))) {
     start += 1;
   }
+  return start;
+}
+
+const ABSOLUTE_PATH = /^(?:[\\/]|[A-Za-z]:[\\/])/;
+// Characters the shell expands in a `cd` operand; the directory such an operand names is not known here.
+const CD_EXPANDED = /[$`*?[\]{}]|^~/;
+
+/**
+ * What a command's words do to the working directory of the commands after them: `undefined` when they are not a
+ * `cd`, the directory when they are a `cd` to one literal path (joined to `from` when relative), and `null` when
+ * they are any other `cd` (no operand, `-`, or an operand the shell expands), whose directory is unknown.
+ */
+function changedDirectory(words, from) {
+  const start = commandStart(words);
+  if (words[start]?.value !== "cd") return undefined;
+  const rest = words.slice(start + 1);
+  let at = 0;
+  while (at < rest.length && /^-[LPe@]+$/.test(rest[at].value)) at += 1;
+  if (rest[at]?.value === "--") at += 1;
+  const operands = rest.slice(at);
+  const [operand] = operands;
+  if (operands.length !== 1 || operand.value === "" || operand.value === "-" || CD_EXPANDED.test(operand.raw)) return null;
+  if (ABSOLUTE_PATH.test(operand.value) || from === null) return operand.value;
+  return `${from.replace(/[\\/]+$/, "")}/${operand.value}`;
+}
+
+/** The `gh pr merge` invocation a command's words make, or null when they make none. */
+function mergeInvocation(words) {
+  const start = commandStart(words);
   const [program, subcommand, verb] = words.slice(start, start + 3).map(word => word.value);
   if (!/(^|\/)gh$/.test(program ?? "") || subcommand !== "pr" || verb !== "merge") return null;
   let target = null;
@@ -528,17 +557,36 @@ function mergeInvocation(words) {
 
 /**
  * One entry per `gh pr merge` in command position of a Bash command, with its target (a number, URL or branch, or
- * null for the current branch) and its `-R`/`--repo` value (or null). Text inside quotes is never a separator, and a
- * command that merges nothing, including the controller and publication helper commands, yields `[]`.
+ * null for the current branch), its `-R`/`--repo` value (or null), and `cwd`: the directory an earlier `cd` of the
+ * same command left it in, absolute or relative to where the command starts, or null when no `cd` precedes it or the
+ * last one names a directory that cannot be read from the text. A `cd` inside a subshell is followed like any other.
+ * Text inside quotes is never a separator, and a command that merges nothing, including the controller and
+ * publication helper commands, yields `[]`.
  */
 export function mergeGuardInvocations(command) {
   if (typeof command !== "string") return [];
   const invocations = [];
+  let cwd = null;
   for (const words of commandWordLists(command)) {
+    const moved = changedDirectory(words, cwd);
+    if (moved !== undefined) cwd = moved;
     const invocation = mergeInvocation(words);
-    if (invocation !== null) invocations.push(invocation);
+    if (invocation !== null) invocations.push({ ...invocation, cwd });
   }
   return invocations;
+}
+
+/**
+ * The directory the checks of a guarded merge are read in, or null for the caller's default: the invocation's `cwd`
+ * when it is absolute, `base` joined to it when it is relative, and `base` itself when the merge follows no `cd`.
+ * `base` is the directory the command starts in, when the caller knows it.
+ */
+export function mergeChecksCwd(invocation, base) {
+  const cwd = invocation?.cwd ?? null;
+  const from = typeof base === "string" && base.length > 0 ? base : null;
+  if (cwd === null) return from;
+  if (ABSOLUTE_PATH.test(cwd) || from === null) return cwd;
+  return `${from.replace(/[\\/]+$/, "")}/${cwd}`;
 }
 
 /** The `gh pr checks` argv that reads the checks of a guarded merge's pull request. */
