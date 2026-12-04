@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   awaitSession, decideSession, fileSupervisor, removeSessionDirectory, resultLines, SESSION_LOST, sessionDirectory,
-  sessionWatchdog,
+  sessionWatchdog, superviseExecute,
 } from '../sdlc-execute-supervisor.mjs';
 import { headlessHold, headlessHoldNotice, validateHostRequest } from '../../src/execute-host.mjs';
 import { enterMergeQueue, listMergeQueue } from '../sdlc-shared-state.mjs';
@@ -220,7 +220,7 @@ function startResponder(root, { mode, denyStop, paused = false }) {
 async function fixture({ mode = 'running', denyStop = false, ghAuthFails = false, inheritedPipes = false,
   holdBootstrap = false, startupFailure = false, probePeer = false, ancestorModule = false,
   claudeSession = null, waitSeconds = 540, checkIn = null, bridgeAfterSupervise = false, ghHangs = false,
-  session = null } = {}) {
+  session = null, inProcess = false } = {}) {
   // An ancestor `"type": "module"` package.json (as a system temporary directory may hold) must not
   // change how the extensionless fixture commands load.
   const parent = ancestorModule ? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-module-'))) : null;
@@ -350,14 +350,16 @@ throw new Error('Unexpected gh command: '+args.join(' '));\n`);
   const args = ['supervise', ...(session ? ['--session', session] : []),
     ...(checkIn ? ['--check-in-seconds', String(checkIn)] : []),
     '--wait-seconds', String(waitSeconds), '#42'];
-  const child = spawn('node', [EXECUTE, ...args], {
-    cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv,
-  });
+  // An in-process fixture is driven by the test's own `superviseExecute` call, so no CLI child is started for it.
+  const child = inProcess ? { pid: null, exitCode: 0, signalCode: null }
+    : spawn('node', [EXECUTE, ...args], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv });
   let stdout = '';
   let stderr = '';
-  child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  const done = new Promise((resolve) => child.once('close', (code, exitSignal) => {
+  if (!inProcess) {
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+  }
+  const done = inProcess ? Promise.resolve(null) : new Promise((resolve) => child.once('close', (code, exitSignal) => {
     // The hooks module starts its bridge once the supervise call has returned its session line.
     responder.paused = false;
     resolve({ code, signal: exitSignal, stdout, stderr });
@@ -927,6 +929,46 @@ describe('@SCN007 auto-decided reports in the session output (#682)', () => {
     // A second wait does not repeat the auto lines.
     expect((await awaitSession({ cwd, session, waitMs: 0 })).stdout).toMatch(/^NMG_SDLC_EXECUTE_REPORT: session /);
   });
+
+  // The initial supervise call runs the yield in this process (not in a CLI child), so its coverage is recorded here.
+  // The session directory is seeded the way a controller leaves it: an auto decision whose line is pending, and a
+  // report that still needs a decision. The stalled subagent keeps the controller waiting, so only the yield runs.
+  const seedSession = (value, sessionId, { report }) => {
+    const dir = sessionDirectory(value.root, sessionId);
+    fs.mkdirSync(dir, { recursive: true });
+    writeAtomic(path.join(dir, 'auto-1.json'), { schemaVersion: 1, session: sessionId, seq: 1,
+      line: '#42: auto-accepted implement report seq 1 (routine)' });
+    if (report) {
+      writeAtomic(path.join(dir, 'report-2.json'), { schemaVersion: 1, session: sessionId, seq: 2,
+        ...routineStage, handoff: { status: 'failed' }, decisions: ['accept', 'redispatch', 'halt'] });
+    }
+    return dir;
+  };
+
+  it('@SCN007 the initial supervise output begins with each pending auto line once, ahead of the pending report (#682 AC5)', async () => {
+    const value = await fixture({ mode: 'stall', inProcess: true });
+    const sessionId = randomUUID();
+    const dir = seedSession(value, sessionId, { report: true });
+
+    const first = await superviseExecute({ args: '#42', cwd: value.root, env: value.childEnv, session: sessionId, waitMs: 60_000 });
+    const header = `#42: auto-accepted implement report seq 1 (routine)\nNMG_SDLC_EXECUTE_REPORT: session ${sessionId} seq 2 (stage report for #42 implement)\n`;
+    expect({ status: first.status, stderr: first.stderr }).toEqual({ status: 0, stderr: '' });
+    expect(first.stdout.slice(0, header.length)).toBe(header);
+    expect(first.stdout.match(/auto-accepted/g)).toHaveLength(1);
+    expect(fs.existsSync(path.join(dir, 'auto-1.json'))).toBe(false);
+  }, 60_000);
+
+  it('@SCN007 a supervise call that yields the running notice shows the pending auto line once, ahead of it (#682 AC5)', async () => {
+    const value = await fixture({ mode: 'stall', inProcess: true });
+    const sessionId = randomUUID();
+    const dir = seedSession(value, sessionId, { report: false });
+
+    const running = await superviseExecute({ args: '#42', cwd: value.root, env: value.childEnv, session: sessionId, waitMs: 1000 });
+    expect(running.status).toBe(0);
+    expect(running.stdout.startsWith(`#42: auto-accepted implement report seq 1 (routine)\nNMG_SDLC_EXECUTE_RUNNING: session ${sessionId} has no new report yet`))
+      .toBe(true);
+    expect(fs.existsSync(path.join(dir, 'auto-1.json'))).toBe(false);
+  }, 60_000);
 });
 
 describe('resultLines', () => {
