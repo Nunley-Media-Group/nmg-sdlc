@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.47.0] - 2026-12-04
+
 ### Added
 
 - `/sdlc-execute` shows each running stage in the status line as `nmg-sdlc #N <stage> · <elapsed>`, one entry per issue in issue order, with ` · queue <P>` while the issue is at a merge-queue position; the line clears when no stage runs or the run's bridge ends (#686)
