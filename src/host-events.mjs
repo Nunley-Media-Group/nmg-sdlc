@@ -214,6 +214,37 @@ export function executeGoalStoppedLine(reason) {
   return `/sdlc-execute stopped: goal_unavailable: ${detail}`;
 }
 
+/**
+ * The session-start notice for `code` runs whose controller is not running (#684), from a
+ * `sdlc-status.mjs --json` run: `{ toast, suggestion }`, or null. Only an exit-0 run whose stdout parses as
+ * a JSON object with an array at `parallel.repository.inFlight` qualifies. An entry is kept when its kind is
+ * `code`, its leaseHeld is false, its issue is a positive safe integer and its stage a non-empty string. Each
+ * issue appears once (its first kept entry), in ascending order; the suggestion is the lowest issue's
+ * `/sdlc-execute #N`. Never throws.
+ */
+export function abandonedRunsNotice({ exitCode, stdout } = {}) {
+  try {
+    if (exitCode !== 0 || typeof stdout !== "string") return null;
+    const status = JSON.parse(stdout);
+    if (status === null || typeof status !== "object" || Array.isArray(status)) return null;
+    const inFlight = status.parallel?.repository?.inFlight;
+    if (!Array.isArray(inFlight)) return null;
+    const stages = new Map();
+    for (const entry of inFlight) {
+      const { kind, leaseHeld, issue, stage } = entry ?? {};
+      if (kind !== "code" || leaseHeld !== false || !isPositiveSafeInteger(issue)) continue;
+      if (typeof stage !== "string" || stage.length === 0 || stages.has(issue)) continue;
+      stages.set(issue, stage);
+    }
+    if (stages.size === 0) return null;
+    const issues = [...stages.keys()].sort((a, b) => a - b);
+    const clauses = issues.map((issue) => `#${issue} stopped at ${stages.get(issue)} (controller not running); /sdlc-execute #${issue} resumes it.`);
+    return { toast: `NMG SDLC: ${clauses.join(" ")}`, suggestion: `/sdlc-execute #${issues[0]}` };
+  } catch {
+    return null;
+  }
+}
+
 function controllerPath(root, scriptName) {
   return SCRIPT_NAME_PATTERN.test(scriptName) ? joinRoot(root, "scripts", scriptName) : null;
 }

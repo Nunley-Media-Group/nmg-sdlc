@@ -3,6 +3,7 @@ import {
   DIRECT_COMMANDS,
   INTERACTIVE_COMMANDS,
   SDLC_MODELS,
+  abandonedRunsNotice,
   executeGoalCondition,
   executeGoalRequest,
   executeGoalStoppedLine,
@@ -154,6 +155,8 @@ const PID_ALIVE_SCRIPT = 'try{process.kill(Number(process.argv[1]),0)}catch(e){p
 const PID_CHECK_TIMEOUT_MS = 10_000
 // The `sdlc-status.mjs --json` run behind the prompt-box suggestion (#683).
 const STATUS_TIMEOUT_MS = 60_000
+// The `sdlc-status.mjs --json` run behind the session-start notice of abandoned runs (#684).
+const ABANDONED_STATUS_TIMEOUT_MS = 60_000
 
 // One write-spec run per process: plan approval may clear context, so
 // published[] must outlive the conversation. Each new /sdlc-write-spec
@@ -926,6 +929,26 @@ async function suggestNext($: Engine, seq: number): Promise<void> {
   }
 }
 
+// The session-start notice of abandoned runs (#684): one toast and one prompt-box suggestion for the `code` runs whose
+// controller is not running. It runs after session.start returns, so startup does not wait for the status run; a
+// headless session runs no status script. Every failure is silent: no toast, no suggestion, no log.
+async function offerAbandonedRuns($: Engine): Promise<void> {
+  try {
+    if (!(await hasUi($))) return
+    const cwd = await $.session.cwd()
+    const { exitCode, stdout } = await $.process.run(
+      ['node', `${$.plugin.root}/scripts/sdlc-status.mjs`, '--project', cwd, '--json'],
+      { timeoutMs: ABANDONED_STATUS_TIMEOUT_MS },
+    )
+    const notice = abandonedRunsNotice({ exitCode, stdout })
+    if (notice === null) return
+    $.ui.toast(notice.toast)
+    await $.prompt.suggest({ text: notice.suggestion })
+  } catch {
+    // A status run that fails, times out, or prints nothing readable offers nothing.
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -937,6 +960,8 @@ export const register: Register = on => {
     for (const [name, , description] of INTERACTIVE_COMMANDS) {
       await $.command.register({ name, description, argumentHint: ARGUMENT_HINTS[name] || undefined })
     }
+    // The abandoned-run check runs after this handler returns, so session.start does not wait for the status script (#684).
+    $.clock.after(1, () => { void offerAbandonedRuns($) })
     return started
   })
 
