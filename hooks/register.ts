@@ -78,6 +78,9 @@ type Request = {
   text?: string
 }
 
+// One bounded wait on an engine call: the timer period at which it ends, and the rejection that ends it.
+type Bound = { at: number; expire: () => void }
+
 // A stage subagent this session started, the settings its turns run on, and the worktree its spawn request named.
 type WorkerSpec = { dir: string; issue: number; step: string; model: string; effort: string | null; cwd: string }
 
@@ -100,6 +103,9 @@ type Bridge = {
   // The session directory has been listed, so a heartbeat may be written there. Writing earlier would create the
   // directory before supervise does, and supervise refuses a session whose directory exists.
   dirSeen: boolean
+  // The timer periods counted so far, and the bounded engine calls still waited on (see `bounded`).
+  periods: number
+  bounds: Set<Bound>
   // The bridge this one replaced before its session directory existed: it keeps servicing its own session until
   // this one's directory appears, and is the live bridge again if it never does.
   previous: Bridge | null
@@ -230,23 +236,34 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-// `work`, or a rejection once `ms` has passed without its answer. The call itself is not cancelled: only the wait
-// ends, so the caller can go on.
-async function bounded<T>($: Engine, work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: { cancel: () => void } | undefined
+// `work`, or a rejection once `ms` of the bridge's timer periods have passed without its answer. The call itself is
+// not cancelled: only the wait ends, so the caller can go on. The bound is counted in the periods the bridge timer
+// already fires, so it costs no engine call of its own; a bridge whose timer has stopped waits without a bound.
+async function bounded<T>(state: Bridge, work: Promise<T>, ms: number, what: string): Promise<T> {
+  let wait: Bound | undefined
   const expired = new Promise<never>((_, reject) => {
-    try {
-      timer = $.clock.after(ms, () => reject(new Error(`${what} did not answer within ${ms / 1000} seconds`)))
-    } catch {
-      // No timer could be set: the call is awaited without a bound, as it was before.
+    wait = {
+      at: state.periods + Math.ceil(ms / BRIDGE_TICK_MS),
+      expire: () => reject(new Error(`${what} did not answer within ${ms / 1000} seconds`)),
     }
+    state.bounds.add(wait)
   })
   // A late rejection of `work` after the timeout has no other handler.
   work.catch(() => undefined)
   try {
     return await Promise.race([work, expired])
   } finally {
-    timer?.cancel()
+    if (wait !== undefined) state.bounds.delete(wait)
+  }
+}
+
+// Counts one bridge timer period and ends every bounded wait whose period has come.
+function countPeriod(state: Bridge): void {
+  state.periods += 1
+  for (const wait of state.bounds) {
+    if (wait.at > state.periods) continue
+    state.bounds.delete(wait)
+    wait.expire()
   }
 }
 
@@ -595,17 +612,18 @@ async function startBridge($: Engine, session: string, pending = false): Promise
   const claudeSessionId = await $.session.id()
   const state: Bridge = {
     session, cwd, dir: executeDir(cwd, session), claudeSessionId,
-    busy: false, finished: false, startedAt: await $.clock.now(), heartbeatAt: null, beating: false, dirSeen: false,
+    busy: false, finished: false, startedAt: await $.clock.now(), heartbeatAt: null, beating: false, dirSeen: false, periods: 0, bounds: new Set(),
     previous, latestAt: 0,
     handled: new Set(), announced: new Set(), cancel: () => undefined, commonDir: undefined, statusText: undefined,
   }
   bridge = state
-  // The heartbeat is asked for on every period, whether or not a bridge pass is still running: a pass that waits on
-  // a slow engine call must not make the controller see the session as lost.
+  // A period starts a pass, which writes the heartbeat first. While a pass is still running, the period writes the
+  // heartbeat itself: a pass that waits on a slow engine call must not make the controller see the session as lost.
   const timer = $.clock.every(BRIDGE_TICK_MS, () => {
+    countPeriod(state)
     if (state.finished) return
-    void heartbeat($, state)
-    if (!state.busy) void tick($, state)
+    if (state.busy) void heartbeat($, state)
+    else void tick($, state)
   })
   state.cancel = () => timer.cancel()
   await tick($, state)
@@ -620,13 +638,13 @@ async function heartbeat($: Engine, state: Bridge): Promise<void> {
   state.beating = true
   try {
     if (!state.dirSeen) {
-      await bounded($, $.fs.list(state.dir), ENGINE_CALL_TIMEOUT_MS, 'the session directory listing')
+      await bounded(state, $.fs.list(state.dir), ENGINE_CALL_TIMEOUT_MS, 'the session directory listing')
       state.dirSeen = true
     }
     const now = await $.clock.now()
     if (state.finished || (state.heartbeatAt !== null && now - state.heartbeatAt < HEARTBEAT_MS)) return
     await bounded(
-      $, writeJsonFile($, `${state.dir}/host.json`, { schemaVersion: 1, claudeSessionId: state.claudeSessionId, at: now }),
+      state, writeJsonFile($, `${state.dir}/host.json`, { schemaVersion: 1, claudeSessionId: state.claudeSessionId, at: now }),
       ENGINE_CALL_TIMEOUT_MS, 'the heartbeat write',
     )
     state.heartbeatAt = now
@@ -699,13 +717,13 @@ async function executeOutcome($: Engine, state: Bridge): Promise<Outcome | null>
 async function notifyOutcome($: Engine, state: Bridge): Promise<void> {
   if (notifiedSessions.has(state.session)) return
   notifiedSessions.add(state.session)
-  if ((await bounded($, $.session.surfaces(), ENGINE_CALL_TIMEOUT_MS, 'the surface roster')).length === 0) return
+  if ((await bounded(state, $.session.surfaces(), ENGINE_CALL_TIMEOUT_MS, 'the surface roster')).length === 0) return
   const outcome = await executeOutcome($, state)
   const text = outcome === null ? null : executeOutcomeNotice(outcome)
   if (text === null) return
   try {
     const sent = await bounded(
-      $, $.ui.notify(text, { title: 'nmg-sdlc', key: state.session, untilBack: true }), ENGINE_CALL_TIMEOUT_MS, 'the notification')
+      state, $.ui.notify(text, { title: 'nmg-sdlc', key: state.session, untilBack: true }), ENGINE_CALL_TIMEOUT_MS, 'the notification')
     if (sent?.isSent !== false) return
   } catch {
     // A rejected notification falls through to the toast below.
@@ -747,9 +765,9 @@ async function answerRequest($: Engine, state: Bridge, n: number): Promise<void>
 async function serviceRequest($: Engine, state: Bridge, request: Request): Promise<Fields> {
   if (request.kind === 'spawn') return spawnWorker($, state, request)
   const agentId = request.agentId ?? ''
-  if (request.kind === 'append') return appendToWorker($, agentId, request.text ?? '')
-  if (request.kind === 'send') return sendToWorker($, agentId, request.text ?? '')
-  return stopWorker($, state.dir, agentId)
+  if (request.kind === 'append') return appendToWorker($, state, agentId, request.text ?? '')
+  if (request.kind === 'send') return sendToWorker($, state, agentId, request.text ?? '')
+  return stopWorker($, state, agentId)
 }
 
 // Registers `execute-<entry>` with the request's model, effort and permission mode, and the stage agent's body as its
@@ -764,7 +782,7 @@ async function spawnWorker($: Engine, state: Bridge, request: Request): Promise<
   const prompt = await readFile($, `${state.dir}/${request.promptFile ?? ''}`)
   if (prompt === null) return refusal(`nmg-sdlc: stage prompt ${request.promptFile ?? ''} is unreadable`)
   try {
-    await bounded($, $.agent.register({
+    await bounded(state, $.agent.register({
       name,
       description: `nmg-sdlc ${step} stage for #${issue}`,
       prompt: agentBody(definition),
@@ -786,7 +804,7 @@ async function spawnWorker($: Engine, state: Bridge, request: Request): Promise<
     cwd: request.cwd,
   })
   try {
-    started = await bounded($, spawning, SPAWN_TIMEOUT_MS, 'the stage spawn')
+    started = await bounded(state, spawning, SPAWN_TIMEOUT_MS, 'the stage spawn')
   } catch (error) {
     // A spawn that answers after its refusal was sent started a subagent the controller does not know: it is stopped.
     void spawning.then((late) => {
@@ -823,24 +841,24 @@ async function readFile($: Engine, path: string): Promise<string | null> {
 
 // The guidance enters the running subagent's conversation before its next model request; when the loop has
 // ended, the same text resumes it as a message.
-async function appendToWorker($: Engine, agentId: string, text: string): Promise<Fields> {
+async function appendToWorker($: Engine, state: Bridge, agentId: string, text: string): Promise<Fields> {
   if (stopped.has(agentId)) return refusal(stoppedWorkerDenial())
   try {
     const row = await bounded(
-      $, $.session.append({ agentId, message: { type: 'user', content: [{ type: 'text', text }] } }),
+      state, $.session.append({ agentId, message: { type: 'user', content: [{ type: 'text', text }] } }),
       ENGINE_CALL_TIMEOUT_MS, 'the append')
     // A refused append answers without a stored row's uuid; only a stored row counts as delivered.
     if (row && typeof row.uuid === 'string') return { ok: true }
   } catch {
     // A loop that has ended refuses the append; the message below resumes it.
   }
-  return sendToWorker($, agentId, text)
+  return sendToWorker($, state, agentId, text)
 }
 
-async function sendToWorker($: Engine, agentId: string, text: string): Promise<Fields> {
+async function sendToWorker($: Engine, state: Bridge, agentId: string, text: string): Promise<Fields> {
   if (stopped.has(agentId)) return refusal(stoppedWorkerDenial())
   try {
-    const sent = await bounded($, $.session.send({ to: { agentId }, text }), ENGINE_CALL_TIMEOUT_MS, 'the message')
+    const sent = await bounded(state, $.session.send({ to: { agentId }, text }), ENGINE_CALL_TIMEOUT_MS, 'the message')
     return sent.isDelivered ? { ok: true } : refusal(sent.reason ?? 'nmg-sdlc: message not delivered')
   } catch (error) {
     return refusal(`nmg-sdlc: message not delivered: ${errorText(error)}`)
@@ -852,14 +870,15 @@ async function sendToWorker($: Engine, agentId: string, text: string): Promise<F
 // A failed list read confirms nothing: the subagent's status is unknown. The agent record is marked stopped: a worker
 // this module spawned under its own session, or one it never saw spawn (an earlier session's, after a resume) whose
 // record the requesting session already keeps; no record is created for an unknown id.
-async function stopWorker($: Engine, requestDir: string, agentId: string): Promise<Fields> {
+async function stopWorker($: Engine, state: Bridge, agentId: string): Promise<Fields> {
+  const requestDir = state.dir
   stopped.add(agentId)
   try {
-    await bounded($, $.tool.call({ tool: 'TaskStop', task_id: agentId } as never), ENGINE_CALL_TIMEOUT_MS, 'the stop')
+    await bounded(state, $.tool.call({ tool: 'TaskStop', task_id: agentId } as never), ENGINE_CALL_TIMEOUT_MS, 'the stop')
   } catch {
     // The status check below decides whether the stop held.
   }
-  const listed = await bounded($, $.agent.list(), ENGINE_CALL_TIMEOUT_MS, 'the agent list').catch(() => null)
+  const listed = await bounded(state, $.agent.list(), ENGINE_CALL_TIMEOUT_MS, 'the agent list').catch(() => null)
   const status = listed?.find((agent) => agent.id === agentId)?.status
   const dir = workers.get(agentId)?.dir
     ?? ((await readJsonFile<AgentRecord>($, agentPath(requestDir, agentId))) === null ? undefined : requestDir)
@@ -891,7 +910,7 @@ async function announceReport($: Engine, state: Bridge, names: string[]): Promis
   if (mainBusy || (await $.clock.now()) - mainIdleSince < NOTICE_IDLE_MS) return
   state.announced.add(seq)
   await bounded(
-    $, $.prompt.submit({ text: checkInNotice({ session: state.session, seq, pluginRoot: $.plugin.root }) }),
+    state, $.prompt.submit({ text: checkInNotice({ session: state.session, seq, pluginRoot: $.plugin.root }) }),
     ENGINE_CALL_TIMEOUT_MS, 'the check-in notice')
 }
 
@@ -901,7 +920,7 @@ async function refreshLatestText($: Engine, state: Bridge, now: number): Promise
   state.latestAt = now
   for (const [agentId, worker] of workers) {
     if (stopped.has(agentId) || worker.dir !== state.dir) continue
-    const messages = await bounded($, $.session.messages({ agentId }), ENGINE_CALL_TIMEOUT_MS, 'the worker transcript').catch(() => null)
+    const messages = await bounded(state, $.session.messages({ agentId }), ENGINE_CALL_TIMEOUT_MS, 'the worker transcript').catch(() => null)
     if (!Array.isArray(messages)) continue
     const latest = [...messages].reverse().find((message) => message.role === 'assistant' && message.text.length > 0)
     if (latest === undefined) continue
@@ -930,7 +949,7 @@ async function runningWorkers($: Engine, state: Bridge, names: string[]): Promis
     candidates.push({ agentId, issue: issue as number, step, startedAt: startedAt as number })
   }
   if (candidates.length === 0) return []
-  const listed = await bounded($, $.agent.list(), ENGINE_CALL_TIMEOUT_MS, 'the agent list').catch(() => [])
+  const listed = await bounded(state, $.agent.list(), ENGINE_CALL_TIMEOUT_MS, 'the agent list').catch(() => [])
   const active = new Set(listed
     .filter((agent) => (ACTIVE_AGENT_STATUSES as readonly string[]).includes(agent.status))
     .map((agent) => agent.id))
@@ -983,7 +1002,7 @@ async function refreshDeliveryStatus($: Engine, state: Bridge, names: string[], 
     if (state.finished || text === state.statusText) return
     // Only a session with an attached surface shows the line, as the run notification does (#678): the roster read is
     // the fallback for a headless session, which draws no line and so has none to clear later.
-    if (text !== undefined && (await bounded($, $.session.surfaces(), ENGINE_CALL_TIMEOUT_MS, 'the surface roster')).length === 0) return
+    if (text !== undefined && (await bounded(state, $.session.surfaces(), ENGINE_CALL_TIMEOUT_MS, 'the surface roster')).length === 0) return
     // The bridge may have ended, and cleared its line, while the roster was read: it is not drawn again.
     if (state.finished) return
     $.ui.status(text)
