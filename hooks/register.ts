@@ -515,15 +515,19 @@ function unquoted(command: string, at: number): boolean {
   return quote === null
 }
 
+// Shows `text` on this session's status line, or clears the line when it is undefined (#686). Only a session with an
+// attached surface shows one, as the run notification does (#678): the roster read is the fallback for a headless
+// session, which has no surface to draw the line on. A clear needs no roster, so it runs at once.
+async function showStatus($: Engine, text: string | undefined): Promise<void> {
+  if (text !== undefined && (await $.session.surfaces()).length === 0) return
+  $.ui.status(text)
+}
+
 // Clears the status line the bridge set (#686). A bridge that set none clears nothing; a refused clear is ignored.
 function clearDeliveryStatus($: Engine, state: Bridge): void {
   if (state.statusText === undefined) return
   state.statusText = undefined
-  try {
-    $.ui.status(undefined)
-  } catch {
-    // The status line is informational; the bridge ends either way.
-  }
+  showStatus($, undefined).catch(() => undefined)
 }
 
 function stopBridge($: Engine, state: Bridge): void {
@@ -893,7 +897,7 @@ async function refreshDeliveryStatus($: Engine, state: Bridge, names: string[], 
     }
     // A bridge that ended while this tick read the state keeps its line cleared.
     if (state.finished || text === state.statusText) return
-    $.ui.status(text)
+    await showStatus($, text)
     state.statusText = text
   } catch {
     // The next tick retries.

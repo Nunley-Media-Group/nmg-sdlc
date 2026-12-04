@@ -504,7 +504,7 @@ When a supervised run ends, the supervising session raises one notification titl
 
 ### Status line
 
-While a supervised run has a stage subagent running, the status line under the prompt shows one entry per issue, in ascending issue order and joined with ` | `: `nmg-sdlc #42 verify · 4m 12s`. An entry reads `nmg-sdlc #N <stage>` with the stage the subagent runs, then its elapsed time since that stage started: `42s` under a minute, `4m 12s` under an hour, `1h 03m` from an hour on. While the issue is at a merge-queue position, the entry gains ` · queue <P>`, such as `nmg-sdlc #42 verify · 1m 05s · queue 2`. The line shows only the stages this session's run started; other sessions' runs are not shown. The line changes only when its text changes, and it clears when no stage is running, when the run's result arrives, or when the bridge that set it ends.
+While a supervised run has a stage subagent running, the status line under the prompt shows one entry per issue, in ascending issue order and joined with ` | `: `nmg-sdlc #42 verify · 4m 12s`. An entry reads `nmg-sdlc #N <stage>` with the stage the subagent runs, then its elapsed time since that stage started: `42s` under a minute, `4m 12s` under an hour, `1h 03m` from an hour on. While the issue is at a merge-queue position, the entry gains ` · queue <P>`, such as `nmg-sdlc #42 verify · 1m 05s · queue 2`. The line shows only the stages this session's run started; other sessions' runs are not shown, and a session with no attached surface, such as a headless `claude -p` run, shows no line. The line changes only when its text changes, and it clears when no stage is running, when the run's result arrives, or when the bridge that set it ends.
 
 ### Supervision
 
