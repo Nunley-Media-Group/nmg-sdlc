@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.46.0] - 2026-12-04
+
 ### Added
 
 - `#` in the prompt box after `/sdlc-execute` or `/sdlc-write-spec` offers the issues that command can take, each with its title: the issues `/sdlc-execute` can run, or the open issues without `spec-created` for `/sdlc-write-spec`. Both lists load in the background at session start and reload once they are at least 5 minutes old; nothing is offered until a list has loaded, and headless sessions load neither (#685)
