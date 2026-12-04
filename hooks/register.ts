@@ -28,6 +28,8 @@ import {
   agentBody,
   backgroundTaskOf,
   checkInNotice,
+  deliverySnapshot,
+  deliveryStatusText,
   emptyAgentRecord,
   executeOutcomeNotice,
   executeResultPath,
@@ -98,6 +100,11 @@ type Bridge = {
   handled: Set<number>
   announced: Set<number>
   cancel: () => void
+  // The git common directory the shared delivery state lives under (#686): undefined until first needed, null when git
+  // cannot name it.
+  commonDir: string | null | undefined
+  // The status line this bridge last set (#686); undefined when it set none, or has cleared its line.
+  statusText: string | undefined
 }
 
 const ARGUMENT_HINTS: Record<string, string> = {
@@ -148,6 +155,8 @@ const GIVEN_SESSION = new RegExp(`^[^|;&\\n]*?\\s--session\\s+["']?(${UUID})`)
 const REQUEST_FILE = /^request-([1-9]\d*)\.json$/
 const REPORT_FILE = /^report-([1-9]\d*)\.json$/
 const DECISION_FILE = /^decision-([1-9]\d*)\.json$/
+// A stage subagent's agent record in the bridge directory: the file name carries the agent id (#686).
+const AGENT_RECORD_FILE = /^agent-(.+)\.json$/
 const RESULT_FILE = 'result.json'
 // Exits 0 while the pid named by its argument is running; the hooks module imports no Node built-ins.
 const PID_ALIVE_SCRIPT = 'try{process.kill(Number(process.argv[1]),0)}catch(e){process.exit(e.code==="EPERM"?0:1)}'
@@ -506,18 +515,30 @@ function unquoted(command: string, at: number): boolean {
   return quote === null
 }
 
-function stopBridge(state: Bridge): void {
+// Clears the status line the bridge set (#686). A bridge that set none clears nothing; a refused clear is ignored.
+function clearDeliveryStatus($: Engine, state: Bridge): void {
+  if (state.statusText === undefined) return
+  state.statusText = undefined
+  try {
+    $.ui.status(undefined)
+  } catch {
+    // The status line is informational; the bridge ends either way.
+  }
+}
+
+function stopBridge($: Engine, state: Bridge): void {
   state.finished = true
   if (bridge === state) bridge = null
   if (!state.busy) state.cancel()
+  clearDeliveryStatus($, state)
 }
 
 // Ends a bridge whose session never started. The bridge it replaced, still servicing its own session, is the live
 // bridge again.
-function abandonBridge(state: Bridge): void {
+function abandonBridge($: Engine, state: Bridge): void {
   const previous = state.previous
   state.previous = null
-  stopBridge(state)
+  stopBridge($, state)
   if (previous !== null && !previous.finished && bridge === null) bridge = previous
 }
 
@@ -530,7 +551,7 @@ async function startBridge($: Engine, session: string, pending = false): Promise
   const replaced = bridge
   const previous = pending && replaced !== null ? (replaced.previous ?? replaced) : null
   if (replaced !== null) {
-    for (const old of [replaced, replaced.previous]) if (old !== null && old !== previous) stopBridge(old)
+    for (const old of [replaced, replaced.previous]) if (old !== null && old !== previous) stopBridge($, old)
     replaced.previous = null
   }
   const cwd = await $.session.cwd()
@@ -538,7 +559,7 @@ async function startBridge($: Engine, session: string, pending = false): Promise
   const state: Bridge = {
     session, cwd, dir: executeDir(cwd, session), claudeSessionId,
     busy: false, finished: false, startedAt: await $.clock.now(), heartbeatAt: null, previous, latestAt: 0,
-    handled: new Set(), announced: new Set(), cancel: () => undefined,
+    handled: new Set(), announced: new Set(), cancel: () => undefined, commonDir: undefined, statusText: undefined,
   }
   bridge = state
   const timer = $.clock.every(BRIDGE_TICK_MS, () => {
@@ -559,12 +580,12 @@ async function tick($: Engine, state: Bridge): Promise<void> {
     try {
       names = (await $.fs.list(state.dir)).map((entry) => entry.name)
     } catch {
-      if ((await $.clock.now()) - state.startedAt > HOST_HEARTBEAT_MS) abandonBridge(state)
+      if ((await $.clock.now()) - state.startedAt > HOST_HEARTBEAT_MS) abandonBridge($, state)
       return
     }
     // The session has started: the bridge it replaced is no longer needed.
     if (state.previous !== null) {
-      stopBridge(state.previous)
+      stopBridge($, state.previous)
       state.previous = null
     }
     const now = await $.clock.now()
@@ -576,12 +597,13 @@ async function tick($: Engine, state: Bridge): Promise<void> {
     }
     await serviceRequests($, state, names)
     if (names.includes(RESULT_FILE)) {
-      stopBridge(state)
+      stopBridge($, state)
       await notifyOutcome($, state)
       return
     }
     await announceReport($, state, names)
     await refreshLatestText($, state, now)
+    await refreshDeliveryStatus($, state, names, now)
   } catch {
     // The next tick retries; a refused request was already answered with its deny.
   } finally {
@@ -688,6 +710,7 @@ async function spawnWorker($: Engine, state: Bridge, request: Request): Promise<
     return refusal(`nmg-sdlc: stage agent registration rejected: ${errorText(error)}`)
   }
   let started: Awaited<ReturnType<Engine['agent']['spawn']>>
+  const startedAt = await $.clock.now()
   try {
     started = await $.agent.spawn({
       prompt,
@@ -707,7 +730,11 @@ async function spawnWorker($: Engine, state: Bridge, request: Request): Promise<
     dir: state.dir, issue, step, model: request.model ?? '', effort: request.effort ?? null, cwd: request.cwd ?? '',
   })
   const at = await $.clock.now()
-  await queueAgent(agentId, () => writeJsonFile($, agentPath(state.dir, agentId), { ...emptyAgentRecord(agentId, at), status: 'running' }))
+  // The record names the stage it runs and when it started, so the status line reads the bridge's running stages from
+  // the bridge directory (#686).
+  await queueAgent(agentId, () => writeJsonFile($, agentPath(state.dir, agentId), {
+    ...emptyAgentRecord(agentId, at), status: 'running', issue, step, startedAt,
+  }))
   return { ok: true, agentId }
 }
 
@@ -801,6 +828,75 @@ async function refreshLatestText($: Engine, state: Bridge, now: number): Promise
     if (latest === undefined) continue
     const text = latest.text.slice(0, LATEST_TEXT_CHARS)
     await queueAgent(agentId, () => updateAgent($, worker.dir, agentId, (record) => ({ ...record, latestText: text, updatedAt: now })))
+  }
+}
+
+// The stage workers this bridge started that are still running (#686), read from the agent records in the bridge
+// directory. A record names its stage's issue, step and start, written when the worker spawned; it counts while its
+// status has not settled and its worker has not been stopped. An unreadable record, or one that names no stage, is not
+// a running worker. The supervising session's `names` are the directory listing this tick read.
+async function runningWorkers($: Engine, state: Bridge, names: string[]): Promise<{ issue: number; step: string; startedAt: number }[]> {
+  const running: { issue: number; step: string; startedAt: number }[] = []
+  for (const name of names) {
+    const agentId = AGENT_RECORD_FILE.exec(name)?.[1]
+    if (agentId === undefined || stopped.has(agentId)) continue
+    const record = await readJsonFile<{ status?: unknown; issue?: unknown; step?: unknown; startedAt?: unknown }>($, `${state.dir}/${name}`)
+    if (record === null || (typeof record.status === 'string' && SETTLED_AGENT_STATUSES.includes(record.status))) continue
+    const { issue, step, startedAt } = record
+    if (!Number.isSafeInteger(issue) || (issue as number) <= 0 || typeof step !== 'string' || !Number.isSafeInteger(startedAt)) continue
+    running.push({ issue: issue as number, step, startedAt: startedAt as number })
+  }
+  return running
+}
+
+// The git common directory the shared delivery state lives under (#686), resolved once per bridge: null when git cannot
+// name it, so the status line then shows the running workers alone.
+async function gitCommonDir($: Engine, state: Bridge): Promise<string | null> {
+  if (state.commonDir !== undefined) return state.commonDir
+  let commonDir: string | null = null
+  try {
+    const { exitCode, stdout } = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: state.cwd })
+    if (exitCode === 0 && stdout.trim().length > 0) commonDir = stdout.trim()
+  } catch {
+    // Unresolved: the status line falls back to the running workers.
+  }
+  state.commonDir = commonDir
+  return commonDir
+}
+
+// The in-flight issue records under the common directory (#686); an unreadable directory has none.
+async function readInFlight($: Engine, commonDir: string): Promise<unknown[]> {
+  const dir = `${commonDir}/nmg-sdlc/in-flight`
+  let names: string[]
+  try {
+    names = (await $.fs.list(dir)).map((entry) => entry.name).filter((name) => name.endsWith('.json'))
+  } catch {
+    return []
+  }
+  const records = await Promise.all(names.map((name) => readJsonFile<unknown>($, `${dir}/${name}`)))
+  return records.filter((record) => record !== null)
+}
+
+// Keeps this bridge's status line at the delivery text of its running stage workers (#686). The line is set only when
+// its text changed, and a tick with no running worker clears a line this bridge had set. The shared state is read only
+// while a worker runs, since the text needs a running stage's start. A failure leaves the line as it is for the next
+// tick: the status line never fails the bridge.
+async function refreshDeliveryStatus($: Engine, state: Bridge, names: string[], now: number): Promise<void> {
+  try {
+    const running = await runningWorkers($, state, names)
+    let text: string | undefined
+    if (running.length > 0) {
+      const commonDir = await gitCommonDir($, state)
+      const inFlight = commonDir === null ? [] : await readInFlight($, commonDir)
+      const queue = commonDir === null ? null : await readJsonFile<unknown>($, `${commonDir}/nmg-sdlc/merge-queue.json`)
+      text = deliveryStatusText(deliverySnapshot({ inFlight, queue, running, session: state.session }), now)
+    }
+    // A bridge that ended while this tick read the state keeps its line cleared.
+    if (state.finished || text === state.statusText) return
+    $.ui.status(text)
+    state.statusText = text
+  } catch {
+    // The next tick retries.
   }
 }
 
@@ -1265,7 +1361,7 @@ export const register: Register = on => {
     // A denied call, or one that ran in the foreground and printed no session line, started no session: the earlier
     // bridge is the live one again.
     else if (named !== null && printed === undefined && !ran.result?.backgroundTaskId
-      && previous?.session !== named.session && bridge?.session === named.session) abandonBridge(bridge)
+      && previous?.session !== named.session && bridge?.session === named.session) abandonBridge($, bridge)
     if (ran.deny !== undefined) return ran
     const goal = execute.active ? executeGoalRequest({ command, stdout }) : null
     if (goal !== null) execute.pendingIssues = goal

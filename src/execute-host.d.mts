@@ -31,6 +31,10 @@ export type AgentRecord = {
   stopped: boolean;
   updatedAt: number;
   background?: BackgroundRecord[];
+  // A stage worker's record names its stage's issue, step and start, written when it spawns (#686).
+  issue?: number;
+  step?: string;
+  startedAt?: number;
 };
 
 export function emptyAgentRecord(agentId: string, at: number): AgentRecord;
@@ -76,3 +80,19 @@ export function executeResultText(record: unknown): ExecuteResult | null;
 export function executeResultPath(claudeSessionId: string): string;
 export function missingResultText(claudeSessionId: string): ExecuteResult;
 export function executeOutcomeNotice(outcome: { status?: unknown; lines?: unknown } | null | undefined): string | null;
+export function formatElapsed(ms: number): string;
+export type DeliveryEntry = {
+  issue: number;
+  stage: string | null;
+  queuePosition: number | null;
+  startedAt: number | null;
+  stageStartedAt: number | null;
+  controller: "supervised" | "unsupervised";
+};
+export function deliverySnapshot(input: {
+  inFlight?: unknown;
+  queue?: unknown;
+  running?: unknown;
+  session?: string | null;
+} | null | undefined): DeliveryEntry[];
+export function deliveryStatusText(snapshot: DeliveryEntry[] | null | undefined, now: number): string | undefined;
