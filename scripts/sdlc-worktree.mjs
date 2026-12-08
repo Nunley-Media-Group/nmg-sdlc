@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, resolve } from 'node:path';
 import { readManifestOptions } from '../src/sdlc-steering-runtime.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const WORKTREES_DIR_ENV = 'NMG_SDLC_WORKTREES_DIR';
 const SAFE_ENV = ['HOME', 'PATH', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'CI', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'LOCALAPPDATA'];
@@ -17,9 +18,11 @@ const RECORD = join('.nmg-sdlc', 'worktree.json');
 export const SPEC_BRANCH_PREFIX = 'spec/';
 const SPEC_SETUP_SKIPPED = Object.freeze({ ran: false, ok: true, summary: 'spec worktree: setup not run' });
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 function ok(result) { return result && !result.error && (result.status ?? 0) === 0; }
 function fail(reasonCode, detail = '') {
   return Object.assign(new Error(detail ? `${reasonCode}: ${detail}` : reasonCode), { reasonCode });

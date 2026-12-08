@@ -30,6 +30,7 @@ import {
   inspectVerificationReadiness,
   MAX_VERIFICATION_REPORT_BYTES,
 } from './verification-readiness.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const REQUIRED_SPEC_FILES = [
   'requirements.md',
@@ -38,7 +39,7 @@ export const REQUIRED_SPEC_FILES = [
   'feature.gherkin',
 ];
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
     encoding: 'utf8',
@@ -52,6 +53,8 @@ function defaultRun(command, args, options = {}) {
     stderr: result.error?.message ?? result.stderr ?? '',
   };
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 export function createAdapters(overrides = {}) {
   return {

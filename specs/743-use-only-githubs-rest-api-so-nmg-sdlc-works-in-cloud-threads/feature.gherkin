@@ -1,0 +1,50 @@
+**Issue**: #743
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/gh-rest.test.mjs
+# Generated from: specs/743-use-only-githubs-rest-api-so-nmg-sdlc-works-in-cloud-threads/requirements.md
+Feature: Use only GitHub's REST API so nmg-sdlc works in cloud threads
+
+  @SCN001
+  Scenario: A working command is returned as is
+    Given gh porcelain works
+    When a script runs gh repo view
+    Then its own result is returned and no REST call is made
+
+  @SCN002
+  Scenario: Refused porcelain is answered from REST
+    Given a session that refuses GraphQL
+    When a script runs gh repo view, gh issue view or gh pr view for the current branch
+    Then the requested fields come back from the REST API, with the --jq path applied
+
+  @SCN003
+  Scenario: Checks keep their exit codes
+    Given a session that refuses GraphQL and a pull request with a failing and a pending check
+    When a script runs gh pr checks with and without --required
+    Then the checks come back with their buckets, --required keeps only required contexts, and the exit status reflects them
+
+  @SCN004
+  Scenario: Pull request writes use REST and the session's routes
+    Given a session that refuses GraphQL
+    When a script creates a pull request from stdin, marks it ready and merges it at a head commit
+    Then the REST create, ready_for_review and merge routes are called with the body, and the head sha
+
+  @SCN005
+  Scenario: The review-thread query is answered from REST
+    Given a session that refuses GraphQL
+    When delivery runs its review-thread query
+    Then reviews and threads come back in the GraphQL answer's shape
+
+  @SCN006
+  Scenario: Other failures are untouched
+    Given a gh command that fails for another reason, or an untranslated GraphQL query
+    When it runs
+    Then its original failure is returned
+
+  @SCN007
+  Scenario: Every script that runs gh defaults to the REST-aware runner
+    Given the scripts that run gh
+    When their default runner is read
+    Then each wraps it with withRestFallback

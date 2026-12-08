@@ -12,15 +12,18 @@ import { inspectIssueSpecScope } from './issue-spec-scope.mjs';
 import { parseIssueBranch } from './sdlc-status.mjs';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 
 function commandSucceeded(result) {
   return result && !result.error && result.status === 0;
 }
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function safeError(reasonCode, details = {}) {
   return Object.assign(new Error(reasonCode), { reasonCode, ...details });

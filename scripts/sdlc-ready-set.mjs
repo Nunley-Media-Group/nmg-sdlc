@@ -22,14 +22,17 @@ import { isCliEntry } from './plugin-controller-path.mjs';
 import { declaredSpecEntries } from './sdlc-safe-recoveries.mjs';
 import { declaredOverlap } from './sdlc-shared-state.mjs';
 import { SPEC_CREATED_LABEL } from './spec-created-label.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const READY_SET_UNAVAILABLE = 'ready_set_unavailable';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 50;
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 class ReadySetError extends Error {
   constructor(message) {

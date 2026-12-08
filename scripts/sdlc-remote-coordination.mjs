@@ -18,6 +18,7 @@
 import { spawnSync } from 'node:child_process';
 import { parseGitHubRemote } from '../src/host-events.mjs';
 import { declaredOverlap } from './sdlc-shared-state.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const MERGE_LOCK_REF = 'refs/nmg-sdlc/merge-lock';
 export const IN_FLIGHT_LABEL = 'sdlc:in-flight';
@@ -26,9 +27,11 @@ export const IN_FLIGHT_MARKER = '<!-- nmg-sdlc:in-flight -->';
 export const MERGE_LOCK_LEASE_MS = 2 * 60 * 60 * 1000;
 const DATA_RE = /<!-- nmg-sdlc:in-flight-data (\{.*?\}) -->/s;
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 const ok = (result) => result?.status === 0;
 const out = (result) => String(result?.stdout ?? '').trim();
 

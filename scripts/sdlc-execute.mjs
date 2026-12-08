@@ -32,6 +32,7 @@ import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
 import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode } from './sdlc-remote-coordination.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const VALID_STEPS = ['start', 'implement', 'verify', 'deliver'];
 export const REMEDIABLE_STEPS = ['implement', 'verify', 'deliver'];
@@ -72,9 +73,11 @@ export const CHECK_IN_DECISIONS = Object.freeze(['continue', 'prompt', 'redispat
 export const SELECTION_ESCALATION_DECISIONS = Object.freeze(['redispatch', 'halt']);
 export const SELECTION_ESCALATION = 'selection_escalation';
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 function succeeded(result) { return result?.status === undefined || result.status === 0; }
 function parsed(value) {
   if (typeof value === 'string') { try { return JSON.parse(value); } catch { return value; } }

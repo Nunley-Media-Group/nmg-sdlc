@@ -16,6 +16,7 @@ import { applySpecCreatedLabel, issueHasSpecCreatedLabel } from './spec-created-
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { parseDeliveryTaskFileLines } from './sdlc-safe-recoveries.mjs';
 import { ensureWorktree, fastForwardPrimary, primaryCheckout, removeWorktree, specBranchName } from './sdlc-worktree.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -73,12 +74,14 @@ function parseSpecDir(issueN, raw) {
   return { dir, name: `${match[1]}-${match[2]}` };
 }
 
-function run(command, args, options = {}) {
+function spawnRun(command, args, options = {}) {
   return spawnSync(command, args, {
     encoding: 'utf8',
     ...options,
   });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const run = withRestFallback(spawnRun);
 function readJson(result, reasonCode) {
   if (result.status !== 0) {
     fail(reasonCode, { stderr: result.stderr || '' });

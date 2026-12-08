@@ -13,6 +13,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { isCliEntry } from './plugin-controller-path.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const FULL_OID = /^[0-9a-f]{40}$/i;
 const SPEC_PATH = /^specs\/[a-z0-9][a-z0-9-]*$/;
@@ -84,7 +85,7 @@ query UmbrellaPublicationStatus(
   }
 }`;
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
     encoding: 'utf8',
@@ -99,6 +100,8 @@ function defaultRun(command, args, options = {}) {
     stderr: result.error?.message ?? result.stderr ?? '',
   };
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 export function createAdapters(overrides = {}) {
   return { run: overrides.run ?? defaultRun };

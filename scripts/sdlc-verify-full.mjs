@@ -13,6 +13,7 @@ import { runSteeringValidations } from '../src/sdlc-verification-runtime.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { gitCommonDir } from './sdlc-shared-state.mjs';
 import { runWorktreeCommand } from './sdlc-worktree.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const USAGE = [
   'Usage: node scripts/sdlc-verify-full.mjs run [--ref REF] [--project DIR]',
@@ -21,9 +22,11 @@ const USAGE = [
 const SHA = /^[0-9a-f]{40}$/;
 export const FULL_RECORDS_ENV = 'NMG_SDLC_FULL_RECORDS_DIR';
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 function ok(result) { return result && !result.error && result.status === 0; }
 function fail(reasonCode, detail = '') {
   return Object.assign(new Error(detail ? `${reasonCode}: ${detail}` : reasonCode), { reasonCode });
