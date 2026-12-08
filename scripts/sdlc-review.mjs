@@ -13,6 +13,7 @@ import { inspectIssueSpecScope, isSpecApproved, resolveSpecDir } from './issue-s
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { enterControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { declaredOverlap } from './sdlc-shared-state.mjs';
+import { integratedSpecs } from './sdlc-conflict-context.mjs';
 
 const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--controller-run-id ID]';
 const SHA = /^[0-9a-f]{40}$/;
@@ -23,7 +24,7 @@ export const OPTIONAL_LENSES = Object.freeze(['correctness']);
 export const REVIEW_VERDICTS = Object.freeze(['pass', 'fail', 'partial', 'not_applicable']);
 export const REVIEW_SEVERITIES = Object.freeze(['blocking', 'major', 'minor', 'info']);
 export const EXERCISED = Object.freeze(['real_entry_point', 'mocked', 'not_exercisable']);
-const ROW_KINDS = Object.freeze(['acceptance', 'requirement', 'design-path', 'consumer', 'repair']);
+const ROW_KINDS = Object.freeze(['acceptance', 'requirement', 'design-path', 'consumer', 'repair', 'integrated-spec']);
 const FAILING_VERDICTS = ['fail', 'partial'];
 const MAX_DESIGN_PATHS = 40;
 // Commits the controller and finalizers make: they are not part of a repair.
@@ -109,6 +110,17 @@ export function checklistRows(cwd, issue, specPath) {
   ];
 }
 
+/**
+ * One `integrated-spec` row per already-merged issue whose work this branch's merges of the default branch resolved
+ * or combined with (#772): its acceptance criteria that touch those files must still hold at this head.
+ */
+function integratedSpecRows(cwd, run, issue, base) {
+  let specs = [];
+  try { specs = integratedSpecs({ cwd, run, issue, base }); } catch { return []; }
+  return specs.map((spec) => ({ id: `INTEGRATED-${spec.issue}`, kind: 'integrated-spec', verdict: null, evidence: '',
+    title: `Merged work of #${spec.issue} (${spec.dir}) meets this branch in ${spec.files.join(', ')}: every acceptance criterion of that spec that these files serve still holds at this head, and its tests run in the gate` }));
+}
+
 function changedSince(cwd, run, base) {
   const response = run('git', ['diff', '--name-only', `${base}...HEAD`], { cwd });
   return ok(response) ? lines(response).filter((path) => !path.startsWith('.nmg-sdlc/')).sort() : [];
@@ -172,7 +184,7 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
   if (previous && previous.headSha === headSha && previous.specPath === specPath && !restart) {
     return { record: previous, resumed: true };
   }
-  const rows = checklistRows(cwd, issue, specPath);
+  const rows = [...checklistRows(cwd, issue, specPath), ...integratedSpecRows(cwd, run, issue, base)];
   const baseRef = ok(run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], { cwd })) ? `origin/${base}` : base;
   const reviewedPaths = changedSince(cwd, run, baseRef);
   const record = {
@@ -282,7 +294,8 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const record = readReview(cwd, issue);
   if (!record || record.specPath !== specPath) return refuse('review_record_missing', { record: reviewRecordPath(issue) });
   if (record.headSha !== head(cwd, run)) return refuse('review_head_changed', { reviewedHead: record.headSha });
-  const required = checklistRows(cwd, issue, specPath).filter((row) => ['acceptance', 'requirement', 'consumer'].includes(row.kind)).map((row) => row.id);
+  const required = [...checklistRows(cwd, issue, specPath), ...integratedSpecRows(cwd, run, issue, record.baseRef ?? 'main')]
+    .filter((row) => ['acceptance', 'requirement', 'consumer', 'integrated-spec'].includes(row.kind)).map((row) => row.id);
   const gaps = unevaluated(record, required);
   // A review with a row, lens or finding left unevaluated cannot be handed back or passed.
   if (gaps.length) return refuse('review_checklist_incomplete', { unevaluated: gaps });

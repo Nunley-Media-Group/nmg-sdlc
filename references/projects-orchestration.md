@@ -61,7 +61,10 @@ A coordinator or another thread never approves on the person's behalf. These dec
 
 - the plan approval of `/sdlc-draft-issue`, `/sdlc-write-spec`, onboard, upgrade, steering and retro;
 - an `/sdlc-execute` `halt`: a credential or login, a product decision the spec cannot settle, spending money, or an action on shared or production systems;
-- a steering change, such as a new validation, surface or coverage command.
+- a steering change, such as a new validation, surface or coverage command;
+- two approved specs that cannot both hold (`spec_contradiction`).
+
+**Code conflicts are never the person's decision.** When parallel deliveries edit the same files, the one that merges second resolves the conflict in its own implement stage so that its spec and the merged issues' specs all hold, and its review and gate check both again. Do not ask the person about a conflict, and do not hold a thread back only to avoid one: overlap ordering saves repair work, it is not a safety rule.
 
 Relay the decision to the person and attach their own answer when passing it back; a coordinator's paraphrase is not approval.
 

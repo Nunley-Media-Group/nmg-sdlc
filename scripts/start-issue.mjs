@@ -223,10 +223,17 @@ function integrateDefaultHistory({ run, cwd, expectedBranch, issue }) {
   if (mergeRes?.status !== 0) {
     // Conflicts confined to the version artifacts take the default branch's side, keeping the branch's changelog
     // bullets; any other conflict is a real reconcile failure.
-    const resolution = resolveVersionConflicts(cwd, run, conflictedPaths(cwd, run));
+    const conflicted = conflictedPaths(cwd, run);
+    const resolution = resolveVersionConflicts(cwd, run, conflicted);
     if (!resolution.resolved || run('git', ['commit', '--no-edit'], { cwd })?.status !== 0) {
       run('git', ['merge', '--abort'], { cwd });
-      // The tree was clean, so the local revert is undone and the branch is left at its published head.
+      // A content conflict is not start's to resolve: the branch starts at its own head (with its prepared version
+      // given up), and implement merges the default branch and resolves the conflict against every relevant spec
+      // before it hands off (#772). Any other merge failure leaves the branch at its published head.
+      const after = run('git', ['status', '--porcelain', '-z'], { cwd });
+      if (conflicted.length && after?.status === 0 && !String(after.stdout || '').length) {
+        return { status: 0, head: preMergeHead, sourceHead: branchHead, deferredConflicts: conflicted };
+      }
       if (reverted === 'reverted') run('git', ['reset', '--quiet', '--hard', branchHead], { cwd });
       return { status: 1, reasonCode: 'branch_reconcile_failed' };
     }
@@ -374,7 +381,10 @@ export function startIssue({
     || finalHead?.status !== 0 || String(finalHead.stdout || '').trim() !== head) {
     return fail(`Branch ${expectedBranch} moved before start handoff`, 'branch_checkout_failed');
   }
-  return writeHandoff(handoffFor(issueNumber, 'passed', `Branch ready for #${issueNumber}`, null, expectedBranch, head, workdir === cwd ? null : workdir));
+  const ready = integrated.deferredConflicts?.length
+    ? `Branch ready for #${issueNumber}; merging the default branch conflicts in ${integrated.deferredConflicts.join(', ')}, which implement resolves against every relevant spec`
+    : `Branch ready for #${issueNumber}`;
+  return writeHandoff(handoffFor(issueNumber, 'passed', ready, null, expectedBranch, head, workdir === cwd ? null : workdir));
 }
 
 function runCli(argv = process.argv.slice(2)) {

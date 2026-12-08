@@ -29,6 +29,7 @@ import { isCliEntry, materializeControllerPaths } from './plugin-controller-path
 import { readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { conflictedPaths, resolveVersionConflicts } from './version-conflicts.mjs';
+import { conflictContext } from './sdlc-conflict-context.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
 import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode, postGateStatus, readStageEvidence, writeStageEvidence } from './sdlc-remote-coordination.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
@@ -50,6 +51,8 @@ const QUEUE_POLL_MS = 5_000;
 // A clone waiting for another clone's GitHub merge lock checks it every 30 seconds, to spare the GitHub API.
 const MERGE_LOCK_POLL_MS = 30_000;
 const SHA = /^[0-9a-f]{40}$/;
+// Handoff reason codes that report an unresolved merge conflict; each is repaired again, never escalated (#772).
+const CONFLICT_REASONS = new Set(['queue_integration_conflict', 'merge_conflict', 'branch_reconcile_failed']);
 // A supervised worker is checked in on after this long without a handoff, or once its activity or
 // waiting marker has been unchanged this long; waits are sliced so a check-in is never late by more than a slice.
 export const DEFAULT_CHECK_IN_MS = 300_000;
@@ -482,7 +485,7 @@ function reviewCurrent(cwd, run, issue, head) {
 }
 /** Merges the freshly fetched remote default branch into the issue branch and publishes the result. Returns
  * `current` when nothing was needed, `merged`, or `conflict` with the conflicting files after aborting the merge. */
-function integrateDefault(cwd, run, base) {
+function integrateDefault(cwd, run, base, issue) {
   const ref = `refs/remotes/origin/${base}`;
   if (!succeeded(run('git', ['fetch', '--quiet', '--no-tags', 'origin', `refs/heads/${base}:${ref}`], { cwd }))) {
     throw new Error('default_branch_unreadable');
@@ -496,8 +499,12 @@ function integrateDefault(cwd, run, base) {
     const resolution = resolveVersionConflicts(cwd, run, files);
     const kept = resolution.resolved ? resolution.kept : null;
     if (kept === null || !succeeded(run('git', ['commit', '--no-edit'], { cwd }))) {
+      // The merged-in work each conflicted file meets is named while the merge is still in progress, so the repair
+      // can honor those issues' specs as well as this one's (#772).
+      let specs = [];
+      try { specs = conflictContext({ cwd, run, issue, from: 'HEAD', to: ref, files }).specs; } catch { /* named without specs */ }
       run('git', ['merge', '--abort'], { cwd });
-      return { status: 'conflict', files };
+      return { status: 'conflict', files, specs };
     }
     if (!succeeded(run('git', ['push', 'origin', 'HEAD'], { cwd }))) throw new Error('integration_push_failed');
     return { status: 'merged', resolved: files, kept };
@@ -1557,11 +1564,12 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
               continue;
             }
             if (step === 'verify' && base && noOpenPr) {
-              const integrated = integrateDefault(at, run, base);
+              const integrated = integrateDefault(at, run, base, issue);
               if (integrated.status === 'conflict') {
+                const merged = (integrated.specs ?? []).map((spec) => `#${spec.issue} (${spec.dir}: ${spec.files.join(', ')})`);
                 recordFailure({ step: 'verify', head: current.head, reasonCode: 'queue_integration_conflict',
-                  summary: `merging origin/${base} into ${current.branch} at the head of the merge queue conflicts in ${integrated.files.join(', ') || 'unnamed files'}; merge origin/${base} into the branch, resolve the conflicts and publish`,
-                  artifacts: [] });
+                  summary: `merging origin/${base} into ${current.branch} at the head of the merge queue conflicts in ${integrated.files.join(', ') || 'unnamed files'}; merge origin/${base} into the branch and resolve the conflicts so that this issue's spec${merged.length ? ` and the specs of the merged work they meet, ${merged.join('; ')},` : ' and the merged work\'s specs'} all still hold, then publish`,
+                  artifacts: (integrated.specs ?? []).map((spec) => spec.dir) });
                 needsImplement = true;
                 continue;
               }
@@ -1778,6 +1786,17 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             needsImplement = false;
             continue;
           }
+        }
+        // A merge conflict is engineering work, never the person's: an implement stage repairing one that asks for
+        // intervention is repaired again, unless it found two approved specs that cannot both hold (#772).
+        const conflictRepair = step === 'implement' && handoff.status !== 'passed'
+          && (failure?.reasonCode === 'queue_integration_conflict' || CONFLICT_REASONS.has(handoff.reasonCode));
+        if (conflictRepair && handoff.reasonCode !== 'spec_contradiction') {
+          recordFailure({ step, head: after.head, reasonCode: 'queue_integration_conflict',
+            summary: `the conflict is not resolved yet (${handoff.reasonCode ?? 'failed'}: ${handoff.summary}); resolve it so every relevant spec holds, running sdlc-conflict-context.mjs to name them`,
+            artifacts: handoff.artifacts });
+          needsImplement = true;
+          continue;
         }
         if (handoff.status === 'blocked' || handoff.intervention) {
           throw new Error(`${handoff.reasonCode ?? 'intervention_required'}: ${handoff.summary}; preserved ${handoff.artifacts.join(', ')}`);
