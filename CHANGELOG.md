@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.51.0] - 2026-12-08
+
 ### Added
 
 - A finished `/sdlc-execute` tool row (`sdlc-execute.mjs` supervise, wait or decide) draws each controller report as a card under its Bash row: the issue, stage and report kind, the gate and finding count when the report carries both, the non-passing validation count, the check-in reason, the elapsed time and threshold of an over-budget check-in, and the allowed decisions. Each delivered issue draws a closing card with its acceptance criteria and evidence, the validations not run, the open related issues and any closing-report part that could not be read. Auto-decision lines stay in the row and draw no card, and the controller's printed output is unchanged (#689)
