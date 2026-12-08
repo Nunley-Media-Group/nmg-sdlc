@@ -51,25 +51,27 @@ function writeCommandLog(request, stdout, stderr, head = "") {
 // The stderr bytes a failed coverage command keeps: the end of a test runner's output is where its failure is reported.
 const COVERAGE_STDERR_TAIL = 65536;
 const COVERAGE_LOG_ID = "coverage-command";
-// Terminal colour and cursor codes, left out of the stderr lines a summary quotes.
-const ANSI_CODE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+// Terminal escape sequences (CSI colour and cursor codes, OSC hyperlinks and titles, other two-byte escapes) and the
+// control bytes other than tab and line breaks, left out of the lines a summary quotes and the failure lines.
+const TERMINAL_CODE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 // The failed result of a coverage command that did not pass. Its log is `<logDir>/coverage-command.log`: the status, the
 // stdout tail, then the stderr tail behind a line that counts the bytes cut before it. The summary names the log, then
-// up to the last 5 non-empty stderr lines (split at every line break or lone carriage return, without colour codes), at
-// most 1000 characters of them, keeping the end. The log and the stderr part are left out when they are empty or
-// unwritable. `failures` holds the test failure lines of its output, without colour codes, as a failed command's evidence does.
+// up to the last 5 non-empty stderr lines (split at every line break or lone carriage return, without terminal codes),
+// at most 1000 characters of them, keeping the end and never starting inside a surrogate pair. The log and the stderr
+// part are left out when they are empty or unwritable. `failures` holds the test failure lines of the logged output
+// (the stdout tail, never a whole oversized report, and the stderr tail), without terminal codes.
 function coverageFailure({ projectRoot, logDir, reason, status, stdout, stderr, stderrTruncated }) {
   const cut = stderrTruncated > 0 ? `[truncated ${stderrTruncated} bytes]\n` : "";
-  const artifact = writeCommandLog({ projectRoot, logDir, validationId: COVERAGE_LOG_ID }, tailBounded(stdout), `${cut}${stderr}`,
+  const outTail = tailBounded(stdout);
+  const artifact = writeCommandLog({ projectRoot, logDir, validationId: COVERAGE_LOG_ID }, outTail, `${cut}${stderr}`,
     `== status ==\n${status}\n`);
-  const plainErr = stderr.replace(ANSI_CODE, "");
-  const tail = plainErr.split(/\r\n|\r|\n/).filter((line) => line.trim() !== "").slice(-5).join(" | ").slice(-1000);
+  const plainErr = stderr.replace(TERMINAL_CODE, "");
+  const tail = plainErr.split(/\r\n|\r|\n/).filter((line) => line.trim() !== "").slice(-5).join(" | ").slice(-1000).replace(/^[\udc00-\udfff]/, "");
   return { status: "failed", summary: `coverage_failed: ${reason}${artifact ? `; log: ${artifact}` : ""}${tail ? `; stderr: ${tail}` : ""}`, artifact,
-    failures: extractFailures(`${stdout.replace(ANSI_CODE, "")}\n${plainErr}`) };
+    failures: extractFailures(`${outTail.replace(TERMINAL_CODE, "")}\n${plainErr}`) };
 }
-// Removes the log an earlier failed coverage command left, once the command passes, so the directory holds no stale log.
+// Removes the log an earlier failed coverage command left, so the directory holds only this run's log.
 function removeCoverageLog(projectRoot, logDir) {
-  if (!logDir) return;
   try { rmSync(resolve(projectRoot, `${logDir}/${COVERAGE_LOG_ID}.log`), { force: true }); } catch { /* a stale log is only noise */ }
 }
 function fail(reasonCode, detail = "") { throw new SteeringError(reasonCode, detail); }
@@ -648,7 +650,6 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
       const exit = response?.status != null ? `exited ${response.status}` : response?.signal ? `ended by signal ${response.signal}` : "ended without an exit status";
       return failed(`coverage command failed: ${exit}`, exit);
     }
-    removeCoverageLog(projectRoot, logDir);
     report = readCoverageRun({ outputFile: output.file, stdout: String(response.stdout ?? "") });
   } catch (error) {
     if (signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
@@ -921,6 +922,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     let selectionCeiling = null;
     // A required result that is not yet passing defers the project providers. One left for verify is not a failure to wait on.
     const unfinished = (entry) => entry.effectiveStatus !== "passed" && entry.effectiveStatus !== LEFT_FOR_VERIFY;
+    // A log an earlier failed coverage command left belongs to that run, whether or not this run reaches the coverage
+    // command: drop it before this run records anything (#759).
+    if (!previewing && !selectOnly) removeCoverageLog(root, `.nmg-sdlc/verification/${key}`);
     for (const validation of runtime.validations) {
       if (!applies(validation)) {
         resultById.set(validation.id, { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null });

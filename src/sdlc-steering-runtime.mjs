@@ -292,6 +292,8 @@ export async function loadSteeringRuntime(projectRoot, { manifestPath = "steerin
   for (const record of manifest.validations) {
     if (!record || typeof record !== "object" || Array.isArray(record)) fail("steering_manifest_invalid");
     exactKeys(record, ["id", "provider", "required", "when", "config", ...OPTIONAL_VALIDATION_KEYS.filter((key) => Object.hasOwn(record, key))]);
+    // `coverage-command` names the log a failed coverage command leaves beside the validation logs (#759).
+    if (record.id === "coverage-command") fail("steering_manifest_invalid", "validation id coverage-command is reserved");
     addId("validation", record.id);
     validateId(record.provider);
     if (!providers.has(record.provider)) fail("steering_provider_unresolved");
