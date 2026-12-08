@@ -4,17 +4,18 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
+import { CLOSING_REPORT_LINE } from '../src/execute-report-cards.mjs';
 import { ISSUE_SPEC_MARKDOWN_LIMIT_BYTES, resolveSpecDir } from './issue-spec-scope.mjs';
 import { checklistRows, readReview } from './sdlc-review.mjs';
+
+// The line forms are defined once, in the card module the hooks module shares (#689).
+export { CLOSING_REPORT_LINE };
 
 const MAX_GATE_ARTIFACT_BYTES = 4 * 1024 * 1024;
 const MAX_EVIDENCE = 200;
 const MAX_RELATED_LOOKUPS = 50;
 const SPEC_FILES = Object.freeze(['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin']);
 const ACCEPTANCE_HEADING = /^## Acceptance Criteria Verification\s*$/;
-
-/** Every line form the closing report emits, for the headless result record to keep. */
-export const CLOSING_REPORT_LINE = /^#\d+: (?:AC[1-9]\d* .* — .+|validations not run: (?:none|.+)|open related issues: (?:none|#\d+(?:, #\d+)*)|closing report: (?:acceptance criteria|acceptance evidence|verification artifact|related issues|report) could not be read)$/;
 
 function ok(result) { return result && !result.error && result.status === 0; }
 function unreadable(issue, part) { return `#${issue}: closing report: ${part} could not be read`; }

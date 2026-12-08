@@ -586,6 +586,15 @@ A source that cannot be read is reported in place of its lines as `#N: closing r
 
 The headless result record (`.nmg-sdlc/execute/results/<session>.json`) keeps, for each delivered issue, the `#N: MERGED and CLOSED` line, its closing report lines and its `#N: time ...` timing line, in output order. It drops the other progress lines, such as branch cleanup.
 
+### Report cards on tool rows
+
+In the Claude Code transcript, a finished `/sdlc-execute` Bash row (`sdlc-execute.mjs` `supervise`, `wait` or `decide`) keeps its own output and draws each controller report and closing report as a card under the row, in output order:
+
+- A report card shows `#N <stage> · <kind> report`, the gate and finding count when the report carries both, the non-passing validation count, the check-in reason, the elapsed time and threshold of an over-budget check-in, and the decisions the report allows.
+- A closing card shows `#N MERGED and CLOSED`, a row per acceptance criterion with its evidence, `validations not run`, `open related issues`, and a row for each closing-report part that could not be read.
+
+Auto-decision lines (`#N: auto-accepted` and `#N: auto-continued`) stay in the row and draw no card. Any other row, a running call and output with no report or closing report are left as the host draws them. The controller's printed output does not change.
+
 ### Post-delivery branch cleanup
 
 When the controller proves an issue delivered on its own issue branch (exact-head merged pull request and issue `CLOSED`), it prints `#N: MERGED and CLOSED` and then cleans up in this order:

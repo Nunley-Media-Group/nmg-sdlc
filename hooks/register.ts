@@ -51,8 +51,42 @@ import {
   validateHostRequest,
   type AgentRecord,
 } from '../src/execute-host.mjs'
+import {
+  executeCards,
+  type ExecuteClosingCard,
+  type ExecuteReportCard,
+} from '../src/execute-report-cards.mjs'
 
 type Published = { issue: number; slug: string }
+
+// The props of a `ToolUse` row that the report cards read (#689).
+type ToolUseRowProps = {
+  tool?: unknown
+  isRunning?: unknown
+  input?: { command?: unknown } | null
+  output?: { stdout?: unknown } | null
+}
+
+// Whether a Bash command runs the controller's `supervise`, `wait` or `decide` subcommand, from any spelling of the script
+// path (#689). It is defined here, not in the Jest-covered `src/execute-report-cards.mjs`, because only this module reads
+// it and the hooks suite exercises both its matching and its refusing rows.
+const EXECUTE_REPORT_COMMAND = /sdlc-execute\.mjs["']?\s+(supervise|wait|decide)\b/
+
+function isExecuteReportCommand(command: unknown): boolean {
+  return typeof command === 'string' && EXECUTE_REPORT_COMMAND.test(command)
+}
+
+// The text rows of a report card (#689, AC1, FR3, FR6): the gate and the finding count show only together, as the report
+// carries them; the non-passing count shows when the report carries its list.
+function reportRows(card: ExecuteReportCard): string[] {
+  const rows = [`#${card.issue} ${card.stage} · ${card.kind} report`]
+  if (card.gate !== null && card.findings !== null) rows.push(`gate: ${card.gate}`, `findings: ${card.findings}`)
+  if (card.nonPassing !== null) rows.push(`non-passing validations: ${card.nonPassing}`)
+  if (card.reason !== null) rows.push(`check-in reason: ${card.reason}`)
+  if (card.budget !== null) rows.push(`budget: ${card.budget.elapsedSeconds}s elapsed, threshold ${card.budget.thresholdSeconds}s`)
+  rows.push(`decisions: ${card.decisions.length > 0 ? card.decisions.join(', ') : 'none'}`)
+  return rows
+}
 
 type Rendered = { ok: true; text: string } | { ok: false; message: string }
 
@@ -1488,6 +1522,42 @@ export const register: Register = on => {
     if ((e as { plugin?: unknown }).plugin !== PLUGIN_NAME || hasSurvey || bandLines.length === 0) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     return Box({ flexDirection: 'column', children: bandLines.map(line => Text({ children: line })) })
+  })
+
+  // A finished controller command (`sdlc-execute.mjs` supervise, wait or decide) draws its report and closing-report
+  // cards under its Bash row (#689). The original row stays the first child. Any other row, a running call, and output
+  // with no report block or closing report keep the host's row unchanged.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const props = (e as { props?: ToolUseRowProps }).props
+    if (props?.tool !== 'Bash' || props.isRunning !== false || !isExecuteReportCommand(props.input?.command)) return next(e)
+    const cards = executeCards(props.output?.stdout)
+    if (!cards || cards.length === 0) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    const original = await next(e)
+    const card = (children: unknown[]) => Box({ flexDirection: 'column', borderStyle: 'round', paddingX: 1, children })
+    const closingChildren = (closing: ExecuteClosingCard): unknown[] => [
+      Text({ children: `#${closing.issue} MERGED and CLOSED` }),
+      // One two-column row per criterion: its id and title, then its evidence.
+      ...closing.criteria.map(criterion => Box({
+        flexDirection: 'row',
+        children: [
+          Box({ marginRight: 2, children: [Text({ children: `${criterion.id} ${criterion.title}` })] }),
+          Text({ children: criterion.evidence }),
+        ],
+      })),
+      Text({ children: `validations not run: ${closing.validationsNotRun.length > 0 ? closing.validationsNotRun.join(', ') : 'none'}` }),
+      Text({ children: `open related issues: ${closing.openRelated.length > 0 ? closing.openRelated.map(number => `#${number}`).join(', ') : 'none'}` }),
+      ...closing.unreadable.map(part => Text({ children: `closing report: ${part} could not be read` })),
+    ]
+    return Box({
+      flexDirection: 'column',
+      children: [
+        original,
+        ...cards.map(item => ('report' in item
+          ? card(reportRows(item.report).map(row => Text({ children: row })))
+          : card(closingChildren(item.closing)))),
+      ],
+    })
   })
 
   // Closing the pane, by the person or by the plugin, stops its refresh (#687, FR5).
