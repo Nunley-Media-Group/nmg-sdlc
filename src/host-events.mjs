@@ -173,6 +173,28 @@ export function writeSpecFinishedSelection(answers) {
       || answer.split(/,\s*/).includes(label)));
 }
 
+/**
+ * The lines the waiting band shows above the prompt (#688): a held report
+ * first, then a pending write-spec continuation. `report` is null or
+ * `{ seq, issue, stage }`; a report without a positive safe-integer issue or a
+ * non-empty string stage names neither. `published` lists the published issues
+ * in publication order. Empty when nothing waits.
+ */
+export function waitingBandLines({ report = null, published = [], continuationPending = false } = {}) {
+  const lines = [];
+  if (report !== null) {
+    const { seq, issue, stage } = report;
+    lines.push(Number.isSafeInteger(issue) && issue > 0 && typeof stage === "string" && stage !== ""
+      ? `nmg-sdlc: report ${seq} for #${issue} ${stage} waits for this session to go idle`
+      : `nmg-sdlc: report ${seq} waits for this session to go idle`);
+  }
+  if (continuationPending === true && Array.isArray(published) && published.length > 0) {
+    const issues = published.map(({ issue }) => `#${issue}`).join(", ");
+    lines.push(`nmg-sdlc: write-spec published ${issues}; the Continue picker opens when the prompt box is empty`);
+  }
+  return lines;
+}
+
 export const EXECUTE_GOAL_MAX_ISSUES = 20;
 const EXECUTE_GOAL_RE = /sdlc-execute\.mjs["']?\s+goal\b/;
 const EXECUTE_SUPERVISE_RE = /sdlc-execute\.mjs["']?\s+supervise\b/;

@@ -19,6 +19,7 @@ import {
   parseInteractiveSlash,
   registeredCommandValidations,
   registeredValidationMatch,
+  waitingBandLines,
   writeSpecFinishedSelection,
   writeSpecMergeIssue,
   writeSpecMergeResult,
@@ -85,6 +86,10 @@ type Bound = { at: number; expire: () => void }
 // A stage subagent this session started, the settings its turns run on, and the worktree its spawn request named.
 type WorkerSpec = { dir: string; issue: number; step: string; model: string; effort: string | null; cwd: string }
 
+// A report the waiting band names (#688): its seq, and the issue and stage its report file names. Either is unknown when
+// the file does not read or names none.
+type WaitingReport = { seq: number; issue: unknown; stage: unknown }
+
 // One /sdlc-execute session the hooks module services: its directory, the requests answered, and the
 // reports already announced to the supervising session.
 type Bridge = {
@@ -119,6 +124,9 @@ type Bridge = {
   commonDir: string | null | undefined
   // The status line this bridge last set (#686); undefined when it set none, or has cleared its line.
   statusText: string | undefined
+  // The report this bridge holds for the band (#688): the lowest undecided report it has not announced because the main
+  // loop is busy or has been idle for less than NOTICE_IDLE_MS. Null when none waits, or once it is announced.
+  waiting: WaitingReport | null
 }
 
 const ARGUMENT_HINTS: Record<string, string> = {
@@ -144,6 +152,8 @@ const FINISHED_EXIT_PROMPT =
 const RENDER_TIMEOUT_MS = 120_000
 // The merge guard's check lookup for one `gh pr merge` (#657).
 const MERGE_CHECKS_TIMEOUT_MS = 30_000
+// The plugin's name as the host reports it on a ui.render event (#688).
+const PLUGIN_NAME = 'nmg-sdlc'
 
 // The stage subagent bridge: the controller's request channel is serviced at this tick, the heartbeat is
 // written at HEARTBEAT_MS, a worker's latest text refreshed at LATEST_TEXT_MS, and a waiting report is
@@ -226,6 +236,8 @@ const notifiedSessions = new Set<string>()
 // Whether the main loop is mid-turn, and when it last became idle; a report is announced only after idleness.
 let mainBusy = false
 let mainIdleSince = 0
+// The lines the waiting band shows above the prompt (#688), as the host was last told to draw them.
+let bandLines: string[] = []
 // A headless /sdlc-execute run has no UI; its goal handshake completes before its turn ends.
 let headlessRun = false
 // Whether the turn the person's prompt started runs an nmg-sdlc command, so its end may suggest the next one (#683).
@@ -405,21 +417,22 @@ async function overrideStep($: Engine, e: TurnStepInput): Promise<TurnStepInput>
 
 // Records one merged publication once per tool call and per issue, and marks
 // the Continue prompt pending.
-function recordPublication(toolUseId: string, publication: Published): void {
+function recordPublication($: Engine, toolUseId: string, publication: Published): void {
   if (recordedPublications.has(toolUseId)) return
   recordedPublications.add(toolUseId)
   if (writeSpec.published.some(({ issue }) => issue === publication.issue)) return
   writeSpec.published.push({ issue: publication.issue, slug: publication.slug })
   writeSpec.pending = true
+  void refreshBand($)
 }
 
 // A backgrounded merge's sole JSON result arrives in a later Bash or Read
 // call; it counts once, while its issue is still outstanding.
-function recordBackgrounded(toolUseId: string, text: unknown): void {
+function recordBackgrounded($: Engine, toolUseId: string, text: unknown): void {
   const result = writeSpecMergeResult(text)
   if (result === null || !writeSpec.backgrounded.has(result.issue)) return
   writeSpec.backgrounded.delete(result.issue)
-  recordPublication(toolUseId, { issue: result.issue, slug: result.slug })
+  recordPublication($, toolUseId, { issue: result.issue, slug: result.slug })
 }
 
 // A merged write-spec publication is recorded from its merge result; the
@@ -447,6 +460,8 @@ async function submitContinuation($: Engine): Promise<void> {
   } catch {
     writeSpec.pending = true
     $.ui.toast(pendingContinuationNotice(writeSpec.published))
+  } finally {
+    await refreshBand($)
   }
 }
 
@@ -583,9 +598,11 @@ function clearDeliveryStatus($: Engine, state: Bridge): void {
 
 function stopBridge($: Engine, state: Bridge): void {
   state.finished = true
+  state.waiting = null
   if (bridge === state) bridge = null
   if (!state.busy) state.cancel()
   clearDeliveryStatus($, state)
+  void refreshBand($)
 }
 
 // Ends a bridge whose session never started. The bridge it replaced, still servicing its own session, is the live
@@ -595,6 +612,7 @@ function abandonBridge($: Engine, state: Bridge): void {
   state.previous = null
   stopBridge($, state)
   if (previous !== null && !previous.finished && bridge === null) bridge = previous
+  void refreshBand($)
 }
 
 // Starts servicing one supervised session's directory. The supervise call's session id is chosen before the
@@ -615,7 +633,7 @@ async function startBridge($: Engine, session: string, pending = false): Promise
     session, cwd, dir: executeDir(cwd, session), claudeSessionId,
     busy: false, finished: false, startedAt: await $.clock.now(), heartbeatAt: null, beating: false, dirSeen: false, periods: 0, bounds: new Set(),
     previous, latestAt: 0,
-    handled: new Set(), announced: new Set(), cancel: () => undefined, commonDir: undefined, statusText: undefined,
+    handled: new Set(), announced: new Set(), cancel: () => undefined, commonDir: undefined, statusText: undefined, waiting: null,
   }
   bridge = state
   // A period starts a pass, which writes the heartbeat first. While a pass is still running, the period writes the
@@ -694,6 +712,7 @@ async function tick($: Engine, state: Bridge): Promise<void> {
   } finally {
     state.busy = false
     if (state.finished) state.cancel()
+    void refreshBand($)
   }
 }
 
@@ -907,12 +926,46 @@ async function announceReport($: Engine, state: Bridge, names: string[]): Promis
     .filter((seq) => !decided.has(seq))
     .sort((left, right) => left - right)
   const seq = pending[0]
-  if (seq === undefined || state.announced.has(seq)) return
-  if (mainBusy || (await $.clock.now()) - mainIdleSince < NOTICE_IDLE_MS) return
+  if (seq === undefined || state.announced.has(seq)) {
+    state.waiting = null
+    return
+  }
+  if (mainBusy || (await $.clock.now()) - mainIdleSince < NOTICE_IDLE_MS) {
+    state.waiting = await heldReport($, state, seq)
+    return
+  }
+  // Once announced, the report is no longer held, so the band stops naming it before the prompt is submitted (#688).
+  state.waiting = null
   state.announced.add(seq)
   await bounded(
     state, $.prompt.submit({ text: checkInNotice({ session: state.session, seq, pluginRoot: $.plugin.root }) }),
     ENGINE_CALL_TIMEOUT_MS, 'the check-in notice')
+}
+
+// The report a bridge holds for the band (#688), read from its report file once per seq. Its issue and stage stay unknown
+// when the file does not read.
+async function heldReport($: Engine, state: Bridge, seq: number): Promise<WaitingReport> {
+  if (state.waiting?.seq === seq) return state.waiting
+  const report = await readJsonFile<{ issue?: unknown; stage?: unknown }>($, `${state.dir}/report-${seq}.json`)
+  return { seq, issue: report?.issue, stage: report?.stage }
+}
+
+// Brings the band's lines up to date (#688): the report the live bridge holds, or the one its replaced bridge still holds
+// while that bridge services its own session, then the write-spec continuation. The host is asked to redraw only when the
+// lines change. The band never sets the status line or a notification.
+async function refreshBand($: Engine): Promise<void> {
+  try {
+    const lines = waitingBandLines({
+      report: bridge?.waiting ?? bridge?.previous?.waiting ?? null,
+      published: writeSpec.published,
+      continuationPending: writeSpec.pending,
+    })
+    if (lines.join('\n') === bandLines.join('\n')) return
+    bandLines = lines
+    await $.ui.invalidate('ui.render')
+  } catch {
+    // The band is drawn again at its next change.
+  }
 }
 
 // Refreshes each running worker's latest transcript text at most every LATEST_TEXT_MS.
@@ -1071,6 +1124,8 @@ async function runInteractive($: Engine, name: string, args: string): Promise<Co
   const rendered = await render($, ['--consumer', name, '--args', args])
   if (!rendered.ok) return { text: `NMG SDLC: /${name} could not render its workflow: ${rendered.message}` }
   startInteractiveCommand(name)
+  // A new write-spec run clears any pending continuation, so the band drops its row (#688, FR2).
+  void refreshBand($)
   await startModelOverride($, name)
   headlessRun = headless
   // Neither `/plan` nor the workflow prompt can start from inside this
@@ -1426,6 +1481,15 @@ export const register: Register = on => {
     return Box({ flexDirection: 'column', children: (boardRows ?? [BOARD_UNAVAILABLE]).map(line => Text({ children: line })) })
   })
 
+  // The band above the prompt draws the waiting rows as a column of text lines (#688, AC1-AC3). A survey holds the band,
+  // and another plugin's component is left to that plugin.
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    const hasSurvey = (e as { props?: { hasSurvey?: unknown } }).props?.hasSurvey === true
+    if ((e as { plugin?: unknown }).plugin !== PLUGIN_NAME || hasSurvey || bandLines.length === 0) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    return Box({ flexDirection: 'column', children: bandLines.map(line => Text({ children: line })) })
+  })
+
   // Closing the pane, by the person or by the plugin, stops its refresh (#687, FR5).
   on('ui.close', { id: BOARD_PANE }, (_, e, next) => {
     boardTimer?.cancel()
@@ -1580,7 +1644,7 @@ export const register: Register = on => {
     if (goal !== null) execute.pendingIssues = goal
     const publication = writeSpecPublication({ toolUseId: e.tool_use_id, command, stdout })
     if (publication) {
-      recordPublication(e.tool_use_id, publication)
+      recordPublication($, e.tool_use_id, publication)
       return ran
     }
     // A merge that the Bash timeout or `run_in_background` moved to the
@@ -1590,7 +1654,7 @@ export const register: Register = on => {
       writeSpec.backgrounded.add(issue)
       return ran
     }
-    if (writeSpec.backgrounded.size > 0) recordBackgrounded(e.tool_use_id, stdout)
+    if (writeSpec.backgrounded.size > 0) recordBackgrounded($, e.tool_use_id, stdout)
     return ran
   })
 
@@ -1598,7 +1662,7 @@ export const register: Register = on => {
     const file_path = materializePluginRootPath(e.file_path, $.plugin.root)
     const ran = await next(file_path === e.file_path ? e : { ...e, file_path })
     if (writeSpec.backgrounded.size > 0 && ran.result?.type === 'text') {
-      recordBackgrounded(e.tool_use_id, ran.result.file?.content)
+      recordBackgrounded($, e.tool_use_id, ran.result.file?.content)
     }
     return ran
   })

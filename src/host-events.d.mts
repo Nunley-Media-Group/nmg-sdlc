@@ -28,6 +28,11 @@ export function writeSpecPublication(
   call: { toolUseId: unknown; command: unknown; stdout: unknown },
 ): { issue: number; slug: string; pr: number } | null;
 export function writeSpecFinishedSelection(answers: Record<string, unknown> | null | undefined): boolean;
+export function waitingBandLines(input?: {
+  report?: { seq: number; issue?: unknown; stage?: unknown } | null;
+  published?: readonly { issue: number }[];
+  continuationPending?: boolean;
+}): string[];
 export function materializePluginRootCommand(command: string, root: string): string;
 export function materializePluginRootPath<T extends string | undefined>(path: T, root: string): T;
 export function materializePluginRootToolInput<T>(input: T, root: string): T;
