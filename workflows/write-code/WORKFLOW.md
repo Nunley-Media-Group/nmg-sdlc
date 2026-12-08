@@ -74,7 +74,7 @@ Never edit `VERSION` or its mirrors: the version is prepared at the head of the 
 
 ## Heavy Commands
 
-Run the narrow check that covers the change, not the repository suite. When a command that steering marks as heavy, or any other long machine-heavy command, is needed, take a slot from the host-wide heavy-job pool so concurrent sessions on this machine do not run heavy jobs on top of each other:
+Run the narrow check that covers the change, not the repository suite. When a command that steering marks as heavy, or any other long machine-heavy command, is needed, take capacity from the host-wide heavy-job pool (add `--cost <n>` when steering gives the command a cost) so concurrent sessions on this machine do not run heavy jobs on top of each other:
 
 ```bash
 node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label "implement #N" -- <program> [args...]

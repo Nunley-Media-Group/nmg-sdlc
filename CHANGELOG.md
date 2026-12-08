@@ -12,6 +12,22 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.55.0] - 2026-12-08
+
+### Changed
+
+- The heavy-job pool is now a weighted capacity with fair scheduling:
+  - Capacity defaults to the machine's CPU count (`heavyJobCapacity`). A job declares a cost with `"heavy": <n>` or `--cost <n>`; an undeclared job costs half the capacity (`heavyJobDefaultCost`). A legacy `heavyJobSlots: N` keeps its meaning.
+  - Waiters hold tickets. Projects take turns, keyed by git common directory, and each project is served first in, first out. A large job is never passed by smaller ones.
+  - The configuration is read on every poll. Dead waiters are skipped, and live holders are never expired; one running past an hour is reported as an overrun.
+  - `/sdlc-status`, `sdlc-heavy-pool.mjs list` and the board show each holder's cost and the waiters in queue order (#762)
+- The coverage command takes heavy-job capacity only when `steering/test-coverage.json` marks it `heavy` (#762)
+
+### Fixed
+
+- The contract tests no longer write in-flight records and locks into the machine's real `~/.nmg-sdlc`: the Jest setup gives them a throwaway host state directory (#762)
+- `commands/sdlc-verify-code.md` is regenerated, so it now describes the fourth (`correctness`) review lens (#762)
+
 ## [4.54.2] - 2026-12-08
 
 ### Fixed

@@ -48,10 +48,10 @@ function rejectUnknownKeys(value, allowed, prefix, fail) {
   }
 }
 
-function validateCommand(value, name) {
+function validateCommand(value, name, extraKeys = []) {
   const fail = (key, actual, reason) => { throw new TestCoverageError(key, actual, reason); };
   if (!isPlainObject(value)) fail(name, value, 'must be an object { program, args }');
-  rejectUnknownKeys(value, COMMAND_KEYS, `${name}.`, fail);
+  rejectUnknownKeys(value, [...COMMAND_KEYS, ...extraKeys], `${name}.`, fail);
   if (typeof value.program !== 'string' || value.program.length === 0) {
     fail(`${name}.program`, value.program, 'must be a non-empty string');
   }
@@ -59,7 +59,14 @@ function validateCommand(value, name) {
   value.args.forEach((arg, index) => {
     if (typeof arg !== 'string') fail(`${name}.args[${index}]`, arg, 'must be a string');
   });
-  return { program: value.program, args: [...value.args] };
+  const command = { program: value.program, args: [...value.args] };
+  if (Object.hasOwn(value, 'heavy')) {
+    if (value.heavy !== true && !(Number.isSafeInteger(value.heavy) && value.heavy >= 1)) {
+      fail(`${name}.heavy`, value.heavy, 'must be true or a positive integer cost');
+    }
+    command.heavy = value.heavy;
+  }
+  return command;
 }
 
 /** Returns the normalized config or throws TestCoverageError. */
@@ -67,7 +74,7 @@ export function validateTestCoverageConfig(value) {
   if (!isPlainObject(value)) throw new TestCoverageError('(root)', value, 'must be a JSON object');
   rejectUnknownKeys(value, TOP_LEVEL_KEYS, '', (key, actual, reason) => { throw new TestCoverageError(key, actual, reason); });
   if (value.version !== 1) throw new TestCoverageError('version', value.version, 'must be 1');
-  return { version: 1, suite: validateCommand(value.suite, 'suite'), coverage: validateCommand(value.coverage, 'coverage') };
+  return { version: 1, suite: validateCommand(value.suite, 'suite'), coverage: validateCommand(value.coverage, 'coverage', ['heavy']) };
 }
 
 /** `{ config }` for a valid file, `{ missing: true }` for an absent one; anything else throws TestCoverageError. */

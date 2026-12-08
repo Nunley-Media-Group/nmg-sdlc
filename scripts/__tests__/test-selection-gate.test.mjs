@@ -28,6 +28,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
   calls.length = 0;
   slots.length = 0;
+  slotCosts.length = 0;
   providerRequests.length = 0;
   answer = null;
   delete globalThis.__nmg584Provider;
@@ -57,7 +58,7 @@ const EXTENSION = `export const extension = Object.freeze({ schemaVersion: 1, id
  * site.smoke is bound to the `site` surface.
  */
 async function project({ selection = { docPaths: ['docs/**'], fallbackPaths: ['package.json'] }, coverage = true, baseline = {}, validations = [],
-  registered = null, surfaces = null } = {}) {
+  registered = null, surfaces = null, coverageHeavy } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-584-gate-')));
   roots.push(root);
   fs.mkdirSync(path.join(root, 'specs', '42-test'), { recursive: true });
@@ -68,7 +69,8 @@ async function project({ selection = { docPaths: ['docs/**'], fallbackPaths: ['p
   fs.writeFileSync(path.join(root, 'steering/extensions/site.mjs'), EXTENSION);
   if (coverage) {
     fs.writeFileSync(path.join(root, 'steering/test-coverage.json'), `${JSON.stringify({ version: 1,
-      suite: { program: process.execPath, args: ['-e', '0'] }, coverage: { program: process.execPath, args: ['-e', COVERAGE] } }, null, 2)}\n`);
+      suite: { program: process.execPath, args: ['-e', '0'] }, coverage: { program: process.execPath, args: ['-e', COVERAGE],
+        ...(coverageHeavy !== undefined ? { heavy: coverageHeavy } : {}) } }, null, 2)}\n`);
   }
   const file = path.join(root, 'steering/manifest.json');
   const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -103,7 +105,8 @@ const change = (root, file, content = 'one\ntwo\n') => {
 const report = (root, value) => fs.writeFileSync(path.join(root, 'coverage-report.json'), JSON.stringify(value));
 const ranWith = (root) => (fs.existsSync(path.join(root, 'ran.json')) ? JSON.parse(fs.readFileSync(path.join(root, 'ran.json'), 'utf8')) : null);
 const slots = [];
-const acquireSlot = async ({ label }) => { slots.push(label); return { slot: 1, waitedMs: 0, release: () => {} }; };
+const slotCosts = [];
+const acquireSlot = async ({ label, cost }) => { slots.push(label); slotCosts.push(cost ?? null); return { slot: 1, waitedMs: 0, release: () => {} }; };
 const verify = (root, extra = {}) => runSteeringValidations({ projectRoot: root, issue: 42, specDir: path.join(root, 'specs/42-test'), baseRef: 'main',
   verificationRunId: 'run-1', runSelection, models: {}, acquireSlot, ...extra });
 const testReport = (lines, extra = {}) => ({ version: 1, ...extra, tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines, branches: [], outcomes: [] }] });
@@ -120,7 +123,8 @@ describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)
       tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines: ['src/app.js:1'], branches: [], outcomes: [] }] });
     const artifact = await verify(root);
     expect(JSON.parse(fs.readFileSync(path.join(root, 'coverage-args.json'), 'utf8'))).toEqual(['tests/app.test.js']);
-    expect(slots).toEqual(['coverage (#42)']);
+    // The coverage command is not marked heavy, so it takes no heavy-job capacity (#762).
+    expect(slots).toEqual([]);
     const unit = byId(artifact)['unit.tests'];
     expect(unit.coverage).toEqual({ changedLines: ['src/app.js:1', 'src/app.js:2'], hitLines: ['src/app.js:1'], uncovered: ['src/app.js:2'],
       counts: { changedLines: 2, hitLines: 1, uncovered: 1 } });
@@ -131,6 +135,20 @@ describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)
     expect(artifact.ceiling).toBe('Incomplete');
     expect(byId(artifact).lint.effectiveStatus).toBe('incomplete');
     expect(providerRequests).toEqual([]);
+  }, TIMEOUT);
+
+  it('takes heavy-job capacity for the coverage command only when test-coverage.json marks it heavy (#762)', async () => {
+    for (const [heavy, cost] of [[true, null], [3, 3]]) {
+      const root = await project({ coverageHeavy: heavy });
+      change(root, 'src/app.js', 'const a = 1;\n');
+      answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+      report(root, testReport(['src/app.js:1']));
+      slots.length = 0;
+      slotCosts.length = 0;
+      await verify(root);
+      expect(slots).toEqual(['coverage (#42)']);
+      expect(slotCosts).toEqual([cost]);
+    }
   }, TIMEOUT);
 
   it('ignores a changed blank line without executableLines, and passes a fully covered change', async () => {

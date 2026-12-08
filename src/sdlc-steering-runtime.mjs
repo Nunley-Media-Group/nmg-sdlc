@@ -299,7 +299,7 @@ export async function loadSteeringRuntime(projectRoot, { manifestPath = "steerin
     validateWhen(record.when);
     validateConfig(record);
     if (Object.hasOwn(record, "tier") && !VALIDATION_TIERS.includes(record.tier)) fail("steering_validation_invalid", "tier");
-    if (Object.hasOwn(record, "heavy") && typeof record.heavy !== "boolean") fail("steering_validation_invalid", "heavy");
+    if (Object.hasOwn(record, "heavy") && typeof record.heavy !== "boolean" && !(Number.isSafeInteger(record.heavy) && record.heavy >= 1)) fail("steering_validation_invalid", "heavy");
     if (Object.hasOwn(record, "concurrent") && typeof record.concurrent !== "boolean") fail("steering_validation_invalid", "concurrent");
     if (Object.hasOwn(record, "preparedBy") && record.preparedBy !== PREPARED_BY_VERIFY) fail("steering_validation_invalid", "preparedBy");
     if (Object.hasOwn(record, "requires") && (!Array.isArray(record.requires) || record.requires.length === 0
