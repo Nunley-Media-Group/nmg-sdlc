@@ -33,7 +33,7 @@
 
 ### T004: Docs, tests and release
 
-**File(s)**: `README.md`, `references/steering-schema.md`, `workflows/*/WORKFLOW.md`, `commands/sdlc-verify-code.md`, `CHANGELOG.md`, `scripts/__tests__/heavy-pool-fair-queue.test.mjs`, `VERSION`, `package.json`, `.claude-plugin/plugin.json`
+**File(s)**: `README.md`, `references/steering-schema.md`, `workflows/execute/WORKFLOW.md`, `workflows/verify-code/WORKFLOW.md`, `workflows/write-code/WORKFLOW.md`, `commands/sdlc-verify-code.md`, `CHANGELOG.md`, `scripts/__tests__/heavy-pool-fair-queue.test.mjs`, `scripts/__tests__/sdlc-heavy-pool.test.mjs`, `scripts/__tests__/sdlc-status.test.mjs`, `scripts/__tests__/test-selection-gate.test.mjs`, `scripts/__tests__/validation-tiers.test.mjs`, `VERSION`, `package.json`, `.claude-plugin/plugin.json`
 **Type**: Modify
 **Depends**: T001, T002, T003
 **Acceptance**:
