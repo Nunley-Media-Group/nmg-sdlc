@@ -2,6 +2,7 @@
 // (#584 AC1, AC2, AC4, AC5, AC5a, AC6, AC7, AC8, AC9), plus `--mode select`. The selection explanation scenarios
 // are the describes tagged `@SCN001`-`@SCN004 (#658 ACn)`, and the gate preview scenarios those tagged `(#680 ACn)`;
 // their tags reuse numbers from the #584 scenarios. The `--mode select` key set of #658 AC5 is superseded by #680 AC8.
+// The coverage-log scenarios of #759 are the describes tagged `@SCN001`-`@SCN004 (#759 ACn)`, reusing those numbers too.
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -113,6 +114,17 @@ const testReport = (lines, extra = {}) => ({ version: 1, ...extra, tests: [{ id:
 const NONE = { uncovered: [], missingSurfaces: [], unaccounted: [], truncated: 0 };
 const byId = (artifact) => Object.fromEntries(artifact.results.map((result) => [result.id, result]));
 const TIMEOUT = 30_000;
+// The log a failed coverage command leaves in the gate's evidence directory for issue 42 (#759).
+const COVERAGE_LOG = '.nmg-sdlc/verification/42/coverage-command.log';
+const readCoverageLog = (root) => fs.readFileSync(path.join(root, COVERAGE_LOG), 'utf8');
+// Makes the coverage command `program args` and selects the test for the changed src/app.js.
+const coverageRun = (root, program, args) => {
+  fs.writeFileSync(path.join(root, 'steering/test-coverage.json'), `${JSON.stringify({ version: 1, suite: { program: process.execPath, args: ['-e', '0'] },
+    coverage: { program, args } }, null, 2)}\n`);
+  change(root, 'src/app.js', 'a();\n');
+  answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+};
+const selectionEvidence = (artifact) => byId(artifact)['unit.tests'].result.evidence.find((entry) => entry.kind === 'selection');
 
 describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)', () => {
   it('rejects an uncovered changed executable line as selection_uncovered and records coverage', async () => {
@@ -261,7 +273,8 @@ describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)
     answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: [] };
     const artifact = await verify(root);
     expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'failed', selection: { reason: 'coverage_failed' } });
-    expect(byId(artifact)['unit.tests'].result.summary).toMatch(/^coverage_failed: coverage command failed: exited 1$/);
+    expect(byId(artifact)['unit.tests'].result.summary)
+      .toMatch(new RegExp(`^coverage_failed: coverage command failed: exited 1; log: ${COVERAGE_LOG.replaceAll('.', '\\.')}; stderr: .+$`));
     expect(artifact.selection.rejection).toBeNull();
   }, TIMEOUT);
 
@@ -482,7 +495,7 @@ describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)
     const artifact = await verify(root, { limits: { coverage: { timeoutMs: 1500 } } });
     expect(Date.now() - started).toBeLessThan(15000);
     expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'failed', selection: { reason: 'coverage_failed' },
-      result: { summary: 'coverage_failed: coverage command timed out after 1.5 s' } });
+      result: { summary: `coverage_failed: coverage command timed out after 1.5 s; log: ${COVERAGE_LOG}` } });
     expect(artifact.selection.rejection).toBeNull();
     expect(await dead(root)).toBe(true);
   }, TIMEOUT);
@@ -492,7 +505,79 @@ describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)
     coverageCommand(root, "process.stdout.write('x'.repeat(8192)); setTimeout(() => {}, 60000);");
     const artifact = await verify(root, { limits: { coverage: { maxOutputBytes: 1024 } } });
     expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'failed', selection: { reason: 'coverage_failed' },
-      result: { summary: 'coverage_failed: coverage report exceeded 1024 bytes' } });
+      result: { summary: `coverage_failed: coverage report exceeded 1024 bytes; log: ${COVERAGE_LOG}` } });
+  }, TIMEOUT);
+});
+
+describe('@SCN001 a failed coverage command leaves a log (#759 AC1)', () => {
+  it('keeps the exit status, stdout and stderr of a coverage command that exits non-zero', async () => {
+    const root = await project();
+    coverageRun(root, process.execPath, ['-e', "process.stdout.write('out-line\\n'); process.stderr.write('err-line\\n'); process.exitCode = 3;"]);
+    const artifact = await verify(root);
+    expect(readCoverageLog(root)).toBe('== status ==\nexited 3\n== stdout ==\nout-line\n\n== stderr ==\nerr-line\n');
+    expect(selectionEvidence(artifact)).toMatchObject({ kind: 'selection', artifact: COVERAGE_LOG });
+  }, TIMEOUT);
+
+  (process.platform === 'win32' ? it.skip : it)('keeps the timeout in the status of a coverage command that runs past its timeout', async () => {
+    const root = await project();
+    coverageRun(root, process.execPath, ['-e', 'setTimeout(() => {}, 60000);']);
+    const artifact = await verify(root, { limits: { coverage: { timeoutMs: 1500 } } });
+    expect(readCoverageLog(root)).toBe('== status ==\ntimed out after 1.5 s\n== stdout ==\n\n== stderr ==\n');
+    expect(selectionEvidence(artifact)).toMatchObject({ kind: 'selection', artifact: COVERAGE_LOG });
+  }, TIMEOUT);
+
+  it('keeps the start error in the status of a coverage command that cannot start', async () => {
+    const root = await project();
+    coverageRun(root, path.join(root, 'no-such-coverage-program'), []);
+    const artifact = await verify(root);
+    expect(readCoverageLog(root)).toMatch(/^== status ==\nstart failed: spawn .*ENOENT\n== stdout ==\n\n== stderr ==\n$/);
+    expect(selectionEvidence(artifact)).toMatchObject({ kind: 'selection', artifact: COVERAGE_LOG });
+  }, TIMEOUT);
+});
+
+describe('@SCN002 the end of a long stderr is kept (#759 AC2)', () => {
+  it('keeps the last 64 KiB of stderr behind a line that counts the bytes cut', async () => {
+    const root = await project();
+    // 70013 bytes of stderr: 4477 are cut, and the last 65536 are kept.
+    coverageRun(root, process.execPath, ['-e', "process.stderr.write('a'.repeat(70000) + 'END-OF-STDERR'); process.exitCode = 1;"]);
+    await verify(root);
+    expect(readCoverageLog(root)).toBe(`== status ==\nexited 1\n== stdout ==\n\n== stderr ==\n[truncated 4477 bytes]\n${'a'.repeat(65536 - 13)}END-OF-STDERR`);
+  }, TIMEOUT);
+});
+
+describe('@SCN003 the coverage_failed result points to the log (#759 AC3)', () => {
+  it('names the log and the last 5 non-empty stderr lines in the summary, and the evidence entry names the log', async () => {
+    const root = await project();
+    coverageRun(root, process.execPath, ['-e', "process.stderr.write('line-1\\nline-2\\n\\nline-3\\nline-4\\nline-5\\nline-6\\nline-7\\n'); process.exitCode = 1;"]);
+    const artifact = await verify(root);
+    expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'failed', selection: { reason: 'coverage_failed' } });
+    expect(byId(artifact)['unit.tests'].result.summary)
+      .toBe(`coverage_failed: coverage command failed: exited 1; log: ${COVERAGE_LOG}; stderr: line-3 | line-4 | line-5 | line-6 | line-7`);
+    expect(selectionEvidence(artifact)).toMatchObject({ kind: 'selection', artifact: COVERAGE_LOG });
+  }, TIMEOUT);
+
+  it('cuts the stderr part of the summary to its last 1000 characters', async () => {
+    const root = await project();
+    const lines = [1, 2, 3, 4, 5].map((n) => `L${n}-${'x'.repeat(300)}`);
+    coverageRun(root, process.execPath, ['-e', `process.stderr.write(${JSON.stringify(`${lines.join('\n')}\n`)}); process.exitCode = 1;`]);
+    const artifact = await verify(root);
+    expect(byId(artifact)['unit.tests'].result.summary)
+      .toBe(`coverage_failed: coverage command failed: exited 1; log: ${COVERAGE_LOG}; stderr: ${lines.join(' | ').slice(-1000)}`);
+  }, TIMEOUT);
+});
+
+describe('@SCN004 a passing coverage run is unchanged (#759 AC4)', () => {
+  it('writes no coverage log, and keeps the coverage decision and the selected tests', async () => {
+    const root = await project();
+    change(root, 'src/app.js', 'a();\n');
+    answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
+    report(root, { version: 1, executableLines: ['src/app.js:1'],
+      tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines: ['src/app.js:1'], branches: [], outcomes: [] }] });
+    const artifact = await verify(root);
+    expect(fs.existsSync(path.join(root, COVERAGE_LOG))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'coverage-args.json'), 'utf8'))).toEqual(['tests/app.test.js']);
+    expect(byId(artifact)['unit.tests']).toMatchObject({ effectiveStatus: 'passed', selection: { reason: 'selected' }, coverage: { uncovered: [] } });
+    expect(artifact.selection.rejection).toBeNull();
   }, TIMEOUT);
 });
 
