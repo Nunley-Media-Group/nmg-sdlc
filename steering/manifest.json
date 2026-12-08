@@ -268,7 +268,8 @@
           "test",
           "--",
           "contract\\.test\\.mjs$",
-          "repository-surfaces\\.test\\.mjs$"
+          "repository-surfaces\\.test\\.mjs$",
+          "readme-requirements-projects\\.test\\.mjs$"
         ],
         "cwd": "scripts",
         "env": [

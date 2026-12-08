@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
 
 function runSurfaceParagraph(text) {
   const section = text.split('\n## Prerequisites\n')[1];
@@ -17,7 +17,7 @@ function runSurfaceParagraph(text) {
 }
 
 const PROJECTS_SENTENCE =
-  /A session without plan mode, such as a Claude Code Projects thread, runs the interactive commands and `\/sdlc-execute` through `\/sdlc-run[^`]*`, with decision cards as its gates[^.]*\[Projects orchestration\]\(#projects-orchestration\)/;
+  /A session without plan mode that offers decision cards, such as a Claude Code Projects thread, runs the interactive commands and `\/sdlc-execute` through `\/sdlc-run[^`]*`, with decision cards as its gates[^.]*\[Projects orchestration\]\(#projects-orchestration\)/;
 
 function namesProjectsRoute(paragraph) {
   return PROJECTS_SENTENCE.test(paragraph);
@@ -51,7 +51,7 @@ describe('@SCN002 The existing run-surface statements are kept', () => {
 describe('@SCN003 The guard fails when the /sdlc-run sentence is missing', () => {
   it('reports the paragraph as not naming the Projects-thread route', () => {
     const paragraph = runSurfaceParagraph(readme);
-    const stripped = paragraph.replace(/ A session without plan mode[^\n]*\(#projects-orchestration\)\)\./, '');
+    const stripped = paragraph.replace(PROJECTS_SENTENCE, '');
     expect(stripped).not.toBe(paragraph);
     expect(namesProjectsRoute(stripped)).toBe(false);
   });
