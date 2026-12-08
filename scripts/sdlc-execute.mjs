@@ -30,6 +30,7 @@ import { readReview, repairPathsSince, repairScope, reviewFindings } from './sdl
 import { closingReport } from './sdlc-closing-report.mjs';
 import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
+import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode } from './sdlc-remote-coordination.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
 
 export const VALID_STEPS = ['start', 'implement', 'verify', 'deliver'];
@@ -45,6 +46,8 @@ const MAX_GATE_ARTIFACT_BYTES = 4 * 1024 * 1024;
 const RESUME_POLL_MS = 60_000;
 // How often a queued branch rechecks whether it has reached the head of the merge queue.
 const QUEUE_POLL_MS = 5_000;
+// A clone waiting for another clone's GitHub merge lock checks it every 30 seconds, to spare the GitHub API.
+const MERGE_LOCK_POLL_MS = 30_000;
 // Files only version preparation writes: a merge conflict confined to them is resolved to the default branch's side.
 const VERSION_ARTIFACTS = Object.freeze(['VERSION', 'CHANGELOG.md']);
 const SHA = /^[0-9a-f]{40}$/;
@@ -1271,15 +1274,41 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         failure = { ...packet, ...observedSource(workdir ?? cwd, run) };
         history.push(failure);
       };
+      // In a cloud session the merge lock and in-flight records are also shared through GitHub (#740), so clones that
+      // share no disk still merge one at a time and see each other's overlaps.
+      let remote = sharedStateMode(env) === 'github';
+      let lockWaitReported = false;
       const leaveQueue = () => {
         try { leaveMergeQueue(cwd, issue, { run }); } catch { /* an unreadable queue holds no entry to remove */ }
+        if (remote && queued) releaseMergeLock(workdir ?? cwd, { issue, run });
         queued = false;
+      };
+      // Takes or renews the GitHub merge lock at the head of the local queue. Returns whether this issue may proceed.
+      const holdMergeLock = (at, branch) => {
+        if (!remote) return true;
+        const lock = acquireMergeLock(at, { issue, branch, session: supervisorSession ?? null, run, now });
+        if (lock.status === 'acquired') {
+          if (lock.reclaimedFrom) output.push(`#${issue}: reclaimed merge lock from #${lock.reclaimedFrom} (lease expired)`);
+          lockWaitReported = false;
+          return true;
+        }
+        if (lock.status === 'held') {
+          if (!lockWaitReported) output.push(`#${issue}: waiting for merge lock held by #${lock.holder?.issue ?? '?'}`);
+          lockWaitReported = true;
+          return false;
+        }
+        output.push(`#${issue}: warning: GitHub merge lock unavailable (${lock.reasonCode}); using this clone's merge queue only`);
+        remote = false;
+        return true;
       };
       // Repository-wide and host-wide state is informational: a failure to record it never stops delivery.
       const inFlight = (stage, branch, declaredFiles) => {
         try {
           recordInFlight(cwd, { issue, branch, worktree: workdir ?? cwd, stage, session: supervisorSession ?? null, declaredFiles }, { run, env });
         } catch { /* reported by status as absent */ }
+        if (remote && declaredFiles !== undefined && !markInFlight(workdir ?? cwd, { issue, branch, declaredFiles, run })) {
+          output.push(`#${issue}: warning: GitHub in-flight record not written; other clones will not see this issue's overlaps`);
+        }
       };
       let needsImplement = false;
       let requiresPrEvidence = false;
@@ -1319,6 +1348,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           output.push(`#${issue}: MERGED and CLOSED`);
           leaveQueue();
           try { clearInFlight(cwd, issue, { run, env }); } catch { /* nothing recorded */ }
+          if (remote) clearRemoteInFlight(at, { issue, run });
           // The report reads the delivered checkout, so it is written after the queue is released but before any
           // worktree or branch cleanup.
           output.push(...closingReport({ cwd: at, issue, run }));
@@ -1370,6 +1400,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             const declaredFiles = dir ? declaredSpecEntries(at, relative(at, dir).split(sep).join('/'))
               : specOnRef ? declaredSpecEntries(cwd, specOnRef.dir, { ref: specOnRef.ref, run }) : [];
             overlaps = inFlightOverlaps(cwd, { issue, declaredFiles }, { run });
+            if (remote) {
+              const known = new Set(overlaps.map((overlap) => overlap.issue));
+              overlaps.push(...remoteInFlightOverlaps(at, { issue, declaredFiles, run }).filter((overlap) => !known.has(overlap.issue)));
+            }
             for (const overlap of overlaps) {
               output.push(`#${issue}: overlaps in-flight #${overlap.issue} (${overlap.branch}) on ${overlap.files.join(', ')}`);
             }
@@ -1447,6 +1481,11 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
               session: supervisorSession ?? null }, { run });
             let place = entry();
             queued = true;
+            if (place.head && !holdMergeLock(at, current.branch)) {
+              inFlight('queued', current.branch);
+              sleep(MERGE_LOCK_POLL_MS);
+              continue;
+            }
             if (!place.head) {
               if (!queueReported) output.push(`#${issue}: queued at position ${place.position} behind ${place.ahead.map((ahead) => `#${ahead}`).join(', ')}`);
               queueReported = true;
@@ -1696,8 +1735,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         if (step === 'start') throw new Error(`${failure.reasonCode}: ${failure.summary}`);
       }
       } finally {
-        // A run that stops, for any reason, never keeps a place in the merge queue.
+        // A run that stops, for any reason, never keeps a place in the merge queue, the merge lock or the in-flight label.
         if (queued) leaveQueue();
+        if (remote) clearRemoteInFlight(workdir ?? cwd, { issue, run });
         closeStage();
         const timing = stageTimingLine(issue, stageTimes);
         if (timing) { output.push(timing); timingLines.push(timing); }

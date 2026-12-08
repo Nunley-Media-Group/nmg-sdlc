@@ -14,6 +14,7 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ### Added
 
+- In a Claude Code cloud session, or with `NMG_SDLC_SHARED_STATE=github`, `/sdlc-execute` shares its merge lock (`refs/nmg-sdlc/merge-lock`, a compare-and-swap ref written through GitHub's REST API) and its in-flight records (the `sdlc:in-flight` label and a marked issue comment) through GitHub, so clones that share no disk, such as parallel Projects threads, merge one at a time and see each other's file overlaps (#740)
 - `node scripts/sdlc-ready-set.mjs --project .` lists the open issues that can get a spec now, the `spec-created` issues that can be executed now with their file overlaps, and the blocked ones, reading GitHub only through its REST API; `references/projects-orchestration.md` describes how a Claude Code Projects coordinator runs nmg-sdlc as one thread per issue per phase (#742)
 
 ## [4.52.0] - 2026-12-08
