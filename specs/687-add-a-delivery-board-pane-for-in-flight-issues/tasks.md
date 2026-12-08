@@ -33,6 +33,7 @@
 - `/sdlc-board` opens the `sdlc-board` pane drawing the board lines and redraws every 3 seconds while open (AC1, FR5).
 - An unplaced pane is closed and the lines are returned as the command's text (AC2).
 - Closing the pane cancels the refresh; a second `/sdlc-board` starts no second timer (FR5).
+- `/sdlc-board` submits no prompt, and `prompt.submit` leaves `sdlcTurn` unassigned for it as in design.md, so it causes no next-command suggestion and a running nmg-sdlc turn still suggests at its end (FR6).
 
 ### T004: Implement the `feature.gherkin` scenarios
 
@@ -40,8 +41,8 @@
 **Type**: Modify
 **Depends**: T003, T005
 **Acceptance**:
-- `@SCN001 #687` through `@SCN007 #687` are implemented in the files their scenarios name and cite their tags; any #686 `deliverySnapshot` test whose exact-shape assertion the new fields break is updated.
-- `npm --prefix scripts test` and `claude plugin test .` pass.
+- `@SCN001 #687` through `@SCN009 #687` are implemented in the files their scenarios name and cite their tags; any #686 `deliverySnapshot` test whose exact-shape assertion the new fields break is updated.
+- The registered implement-stage validations (the write-code workflow's `--stage implement` command) pass, and `claude plugin test .` passes. The whole contract suite, `npm --prefix scripts test`, is not run; a test the selection misses is added to a narrow run.
 
 ### T005: Documentation and steering
 
@@ -58,3 +59,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #687 | 2026-12-01 | Initial feature tasks |
+| #687 | 2026-12-07 | T003 and T004 cover FR6 (`@SCN008`, `@SCN009`); T004 requires the implement-stage validations instead of the whole suite |
