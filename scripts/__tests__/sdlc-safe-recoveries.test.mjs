@@ -298,10 +298,11 @@ describe('integration merges of the default branch', () => {
     expect(staged.stderr).toContain('publication_subject_unproven');
   });
 
-  test('write-code reads the implement subject from the latest first-parent non-merge commit', () => {
+  test('write-code reads the implement subject from the latest first-parent non-merge, non-controller commit (#772)', () => {
     const workflow = fs.readFileSync(
       path.join(path.dirname(script), '..', 'workflows', 'write-code', 'WORKFLOW.md'), 'utf8');
-    expect(workflow).toContain('Read the exact existing stage subject with `git log -1 --first-parent --no-merges --format=%s HEAD`');
+    expect(workflow).toContain('Read the exact existing stage subject as **The implementation subject** below describes');
+    expect(workflow).toContain("git log --first-parent --no-merges --format=%s HEAD | grep -v -E '^(Revert \"?)?((feat|fix): deliver issue #N|docs: record (verification|PR evidence) for #N)([^0-9]|$)' | head -n 1");
   });
 });
 

@@ -94,7 +94,7 @@ describe('@SCN001 A conflict confined to version artifacts and declared mirrors 
     const start = fs.readFileSync(path.join(repoRoot, 'scripts/start-issue.mjs'), 'utf8');
     const execute = fs.readFileSync(path.join(repoRoot, 'scripts/sdlc-execute.mjs'), 'utf8');
     expect(start).toContain('const reverted = revertPreparedVersionLocally(cwd, run, issue, defaultHead);');
-    expect(start).toContain('const resolution = resolveVersionConflicts(cwd, run, conflictedPaths(cwd, run));');
+    expect(start).toContain('const resolution = resolveVersionConflicts(cwd, run, conflicted);');
     expect(execute).toContain('const resolution = resolveVersionConflicts(cwd, run, files);');
   });
 });

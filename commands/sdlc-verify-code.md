@@ -60,6 +60,7 @@ This writes `.nmg-sdlc/verification/N-review.json` for the current HEAD and prin
 - each acceptance criterion of the issue's delivery slice (`AC1`, …);
 - each functional requirement (`FR1`, …);
 - each error and state path the design names (`DP1`, …). When none could be extracted there is a single `DP0` row: read design.md, add one `design-path` row per error or state path it names, then record `DP0`;
+- `INTEGRATED-M`, one per already-merged issue M whose work this branch's merges of the default branch resolved or combined with (from `sdlc-conflict-context.mjs`): read `specs/M-*` and check that every acceptance criterion of that spec served by the named files still holds at this head and that its tests ran in the recorded validations. A merged behaviour the resolution dropped or weakened is a `major` finding;
 - `CONSUMERS`: every consumer of an identifier, job name or contract the change introduces or extends. Find them (search for each new or changed name across code, configuration, workflows, CI and documentation), add one `consumer` row per consumer found, then record `CONSUMERS`. A new name that nothing registers, schedules, imports or documents is a finding.
 
 `mode` is `full` or `scoped`:

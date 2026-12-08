@@ -915,3 +915,25 @@ describe('startIssue on a branch that already prepared its version (#767)', () =
     expect(git(repo.remote, 'rev-parse', 'refs/heads/42-ship-it')).toBe(git(worktree, 'rev-parse', 'HEAD'));
   });
 });
+
+describe('startIssue defers a content conflict to implement (#772)', () => {
+  it('passes at the branch head and names the conflict instead of failing', () => {
+    const specFiles = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
+    const files = Object.fromEntries(specFiles.map((file) => [`specs/42-ship-it/${file}`, `**Issue**: #42\n**Status**: Approved\n${file}\n`]));
+    const repo = seedRemote({ files: { ...files, 'shared.txt': 'base\n' } });
+    git(repo.seed, 'checkout', '-b', '42-ship-it');
+    const branchHead = commitFile(repo.seed, 'shared.txt', 'issue 42\n', 'feat: implement #42');
+    git(repo.seed, 'push', '-u', 'origin', '42-ship-it');
+    git(repo.seed, 'checkout', 'main');
+    commitFile(repo.seed, 'shared.txt', 'issue 41\n', 'feat: other (#41)');
+    git(repo.seed, 'push', 'origin', 'main');
+    cloneRepo(repo);
+    const { run } = realRun(repo);
+
+    const result = startIssue({ issue: 42, cwd: repo.cwd, run });
+
+    expect(result.handoff).toMatchObject({ status: 'passed', branch: '42-ship-it', head: branchHead });
+    expect(result.handoff.summary).toContain('conflicts in shared.txt, which implement resolves against every relevant spec');
+    expect(git(result.handoff.worktree, 'status', '--porcelain')).toBe('');
+  });
+});
