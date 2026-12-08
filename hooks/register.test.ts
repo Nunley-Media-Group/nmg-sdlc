@@ -115,6 +115,11 @@ type World = {
   listRuns: IssueListHelper[]
   // The `ui.invalidate` calls made, as JSON, in order; a redraw of the band names `ui.render` (#688).
   invalidations: string[]
+  // How `git remote get-url origin` answers (#690): an exit code and stdout, or a rejected run; the runs made, in order.
+  remote: { exitCode: number; stdout: string } | { throws: string }
+  remoteRuns: string[][]
+  // The text each `prompt.fill` was given, in order (#690).
+  fills: string[]
   clock: ReturnType<typeof mock.clock>
 }
 
@@ -147,6 +152,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     statuses: [],
     board: { exitCode: 0, stdout: boardJson([]) }, boardRuns: [], paneSeat: true, opens: [], closes: [],
     invalidations: [],
+    remote: { exitCode: 0, stdout: 'https://github.com/Nunley-Media-Group/nmg-sdlc.git\n' }, remoteRuns: [], fills: [],
     clock: mock.clock(on),
   }
   mock.env(on, env)
@@ -232,6 +238,8 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   on('ui.log', () => ({ value: undefined }))
   on('ui.invalidate', (_, e, next) => { world.invalidations.push(JSON.stringify(e)); return next(e) })
   on('prompt.suggest', (_, e) => { world.suggestions.push(e.text); return { isShown: true } as never })
+  // The prompt box takes the text a context-menu row fills it with; the fill is not submitted (#690).
+  on('prompt.fill', (_, e) => { world.fills.push(e.text); return { isFilled: true } as never })
   // The host's own answer to a `#` ask, which the hooks module keeps and adds the issue rows to (#685).
   on('prompt.autocomplete', () => ({ suggestions: world.base.map(item => ({ ...item })) }) as never)
   on('process.run', (_, e) => {
@@ -261,6 +269,13 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
       // A run that has not answered yet never resolves, as a helper that is still running does (#685).
       if (answer === 'pending') return new Promise(() => {}) as never
       return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    // The origin remote an issue-link context menu reads (#690): a rejected run stands for a git that cannot start.
+    if (e.argv[0] === 'git' && e.argv[1] === 'remote') {
+      world.remoteRuns.push([...e.argv])
+      const answer = world.remote
+      if ('throws' in answer) return { deny: answer.throws } as never
+      return { value: { ...answer, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     world.renders.push([...e.argv])
     if (e.argv[0] === 'gh' && e.argv[1] === 'pr' && e.argv[2] === 'checks') {
@@ -3298,5 +3313,125 @@ describe('execute report cards (#689)', () => {
     const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), stdout))
     expect(kept).toBe(true)
     expect(texts.filter(text => CARD_ROW.test(text))).toEqual([])
+  })
+})
+
+// The issue-link context menu (#690): the desktop menu opened on a link of the session's repository.
+const MENU_PLUGIN = 'nmg-sdlc'
+const MENU_REPO_HREF = 'https://github.com/Nunley-Media-Group/nmg-sdlc/issues/690'
+// The rows of the menu for issue 690: each Button's key and label, and the command its pick fills the box with.
+const MENU_ROWS = [
+  { key: 'execute', label: 'Execute #690', command: '/sdlc-execute #690' },
+  { key: 'write-spec', label: 'Write spec #690', command: '/sdlc-write-spec #690' },
+  { key: 'status', label: 'Status', command: '/sdlc-status' },
+] as const
+
+// A menu opened on selected text, with no link under the pointer (#690, @SCN003).
+const MENU_SELECTION = { selection: { text: 'Execute #690' } }
+
+// Mounts the context menu on the desktop surface, opened on the link `href` or with the props given, and reads the
+// Buttons it draws.
+async function menuButtons($: Dollar, href: string | object | undefined): Promise<{ key: string | undefined; label: unknown }[]> {
+  const props = typeof href === 'string' ? { link: { href } } : href ?? {}
+  const ui = await $.ui.mount({ plugin: MENU_PLUGIN, component: 'ContextMenu', props, surface: 'desktop' } as never)
+  try {
+    return (await ui.findAll({ type: 'Button' })).map(found => ({ key: found.key, label: found.props.label }))
+  } finally {
+    await ui.unmount()
+  }
+}
+
+// Mounts the context menu opened on `href` and picks the row with `key`.
+async function pickMenuRow($: Dollar, href: string, key: string): Promise<void> {
+  const ui = await $.ui.mount({ plugin: MENU_PLUGIN, component: 'ContextMenu', props: { link: { href } }, surface: 'desktop' } as never)
+  try {
+    await ui.press({ key })
+  } finally {
+    await ui.unmount()
+  }
+}
+
+describe('issue link context menu (#690)', () => {
+  // @SCN001 (AC1, FR2, FR3): an issue link of this repository gets the three rows, whatever form the origin remote takes.
+  const REMOTE_FORMS: [string, string][] = [
+    ['https://github.com/Nunley-Media-Group/nmg-sdlc.git', MENU_REPO_HREF],
+    ['git@github.com:Nunley-Media-Group/nmg-sdlc.git', 'https://github.com/nunley-media-group/NMG-SDLC/issues/690'],
+    ['ssh://git@github.com/Nunley-Media-Group/nmg-sdlc', 'https://github.com/Nunley-Media-Group/nmg-sdlc/issues/690#issuecomment-1'],
+  ]
+  for (const [remote, href] of REMOTE_FORMS) {
+    test(`@SCN001 #690 an issue link ${href} with origin ${remote} gets three rows`, async ($, on) => {
+      const world = engine(on)
+      world.remote = { exitCode: 0, stdout: `${remote}\n` }
+      await start($, world)
+      expect(await menuButtons($, href)).toEqual(MENU_ROWS.map(({ key, label }) => ({ key, label })))
+    })
+  }
+
+  // @SCN002 (AC1): picking a row fills the prompt box with its command, and no prompt is submitted.
+  for (const { label, key, command } of MENU_ROWS) {
+    test(`@SCN002 #690 picking "${label}" fills the prompt box with "${command}" without submitting`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      expect(await menuButtons($, MENU_REPO_HREF)).toHaveLength(MENU_ROWS.length)
+      await pickMenuRow($, MENU_REPO_HREF, key)
+      expect(world.fills).toEqual([command])
+      expect(world.prompts).toEqual([])
+    })
+  }
+
+  // @SCN003 (AC2): another link or target adds no rows, and the host's menu is left as it is.
+  const OTHER_TARGETS: [string, string | object][] = [
+    ['a link to https://github.com/Nunley-Media-Group/nmg-sdlc/pull/700', 'https://github.com/Nunley-Media-Group/nmg-sdlc/pull/700'],
+    ['a link to https://github.com/Nunley-Media-Group/other-repo/issues/690', 'https://github.com/Nunley-Media-Group/other-repo/issues/690'],
+    ['a link to https://github.com/Nunley-Media-Group/nmg-sdlc/issues/690abc', 'https://github.com/Nunley-Media-Group/nmg-sdlc/issues/690abc'],
+    ['a link to https://example.com/issues/690', 'https://example.com/issues/690'],
+    ['selected text with no link', MENU_SELECTION],
+  ]
+  for (const [target, href] of OTHER_TARGETS) {
+    test(`@SCN003 #690 the menu on ${target} adds no rows`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      expect(await menuButtons($, href)).toEqual([])
+      expect(world.fills).toEqual([])
+      // A menu with no link never reads the remote.
+      if (typeof href !== 'string') expect(world.remoteRuns).toEqual([])
+    })
+  }
+
+  // @SCN004 (AC2, FR1, FR2): an origin remote that cannot be read, or is not on GitHub, adds no rows, and that failed
+  // resolution is kept: a later menu on an issue link does not run git again.
+  const UNUSABLE_REMOTES: [string, World['remote']][] = [
+    ['git remote get-url origin exits non-zero', { exitCode: 2, stdout: '' }],
+    ['git remote get-url origin cannot start', { throws: 'git is not available' }],
+    ['the origin remote is "https://gitlab.com/group/nmg-sdlc.git"', { exitCode: 0, stdout: 'https://gitlab.com/group/nmg-sdlc.git\n' }],
+  ]
+  for (const [state, remote] of UNUSABLE_REMOTES) {
+    test(`@SCN004 #690 an unusable remote (${state}) adds no rows`, async ($, on) => {
+      const world = engine(on)
+      world.remote = remote
+      await start($, world)
+      expect(await menuButtons($, MENU_REPO_HREF)).toEqual([])
+      expect(await menuButtons($, MENU_REPO_HREF)).toEqual([])
+      expect(world.remoteRuns).toEqual([['git', 'remote', 'get-url', 'origin']])
+    })
+  }
+
+  // @SCN005 (FR1): the repository is resolved once per session, however many menus open on an issue link.
+  test('@SCN005 #690 the repository is resolved once per session', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    for (let opened = 0; opened < 3; opened += 1) {
+      expect(await menuButtons($, MENU_REPO_HREF)).toHaveLength(MENU_ROWS.length)
+    }
+    expect(world.remoteRuns).toEqual([['git', 'remote', 'get-url', 'origin']])
+  })
+
+  // @SCN006 (AC3, FR1): a terminal-only session that runs a command and opens menus on targets without a link never reads the remote.
+  test('@SCN006 #690 a terminal session never resolves the remote', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    await typedCommand($, world, 'sdlc-status')
+    expect(await menuButtons($, undefined)).toEqual([])
+    expect(world.remoteRuns).toEqual([])
   })
 })
