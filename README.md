@@ -145,6 +145,8 @@ A model may be a Claude alias (`haiku`, `sonnet`, `opus`, `fable`, `opusplan`, `
 
 The plugin keeps runtime state in `.nmg-sdlc/` at the project root: `handoffs/`, `verification/`, `run.json`, `controller.lock`, `safe-recoveries.json`, `prompt-provenance/`, `plans/`, `execute/` (its `results/<uuid>.json` records hold headless run results; see [Headless runs](#headless-runs)), and `smoke-deliveries/`. Onboarding and upgrade add `.nmg-sdlc/` to `.gitignore`. These files are evidence and coordination state, never commit material.
 
+In a cloud session the container, and `.nmg-sdlc/` with it, can be reclaimed mid-run. With shared state on GitHub, the controller therefore also keeps one evidence comment per stage on the issue (marked `<!-- nmg-sdlc:evidence ... -->`, edited in place by a later run of that stage), holding only the stage, its status and the head SHA. A fresh clone whose `.nmg-sdlc/` holds no review record reads the evidence that the same GitHub account wrote: a passed review at the branch's current head is restored, printing `#N: resumed from issue evidence at review (<sha>)`, so the run goes straight to the gate. Evidence for another head is ignored. A gate result is never restored; the gate always runs again at the head. A refused write prints `#N: warning: stage evidence not saved on the issue (<reasonCode>)` once and the stage carries on.
+
 ## Set up or upgrade a project
 
 ### First-time onboarding

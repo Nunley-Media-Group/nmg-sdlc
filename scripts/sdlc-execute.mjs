@@ -26,11 +26,11 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { readReview, repairPathsSince, repairScope, reviewFindings } from './sdlc-review.mjs';
+import { readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
-import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode, postGateStatus } from './sdlc-remote-coordination.mjs';
+import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode, postGateStatus, readStageEvidence, writeStageEvidence } from './sdlc-remote-coordination.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
 import { withRestFallback } from '../src/gh-rest.mjs';
 
@@ -1283,6 +1283,31 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       // The gate's state on each head it reaches, as the nmg-sdlc/gate commit status (#747), posted once per head and state.
       const gateStates = new Set();
       let gateStatusWarned = false;
+      // Stage evidence on the issue (#741): written as stages pass, read back once per head when this clone has no
+      // review record, so a run whose container was reclaimed resumes at the gate instead of reviewing again. A gate
+      // result is never restored: the gate always runs again at the head.
+      let evidenceWarned = false;
+      const evidenceRead = new Set();
+      const saveEvidence = (at, stage, status, head, reviewedHead = null) => {
+        if (sharedStateMode(env) !== 'github') return;
+        const saved = writeStageEvidence(at, { issue, stage, status, head, reviewedHead, run });
+        if (!saved.ok && !evidenceWarned) {
+          evidenceWarned = true;
+          output.push(`#${issue}: warning: stage evidence not saved on the issue (${saved.reasonCode})`);
+        }
+      };
+      const restoreReview = (at, head) => {
+        if (sharedStateMode(env) !== 'github' || evidenceRead.has(head) || readReview(at, issue)) return;
+        evidenceRead.add(head);
+        const review = readStageEvidence(at, { issue, run })?.review;
+        // Evidence for another head is stale: the branch moved after it was written.
+        if (review?.status !== 'passed' || review.head !== head) return;
+        const path = join(at, reviewRecordPath(issue));
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, `${JSON.stringify({ schemaVersion: 1, issue, rows: [], findings: [], lenses: [], status: 'passed',
+          headSha: review.reviewedHead ?? head, restoredFrom: 'issue-evidence' }, null, 2)}\n`);
+        output.push(`#${issue}: resumed from issue evidence at review (${head.slice(0, 7)})`);
+      };
       const postGateState = (at, sha, state) => {
         if (sharedStateMode(env) !== 'github' || gateStates.has(`${sha}:${state}`)) return;
         gateStates.add(`${sha}:${state}`);
@@ -1482,6 +1507,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           if (forced === 'verify' && step === 'deliver') step = 'verify';
           const base = evidence.project?.defaultBranch;
           const noOpenPr = evidence.pullRequest?.state !== 'OPEN';
+          if (step === 'verify') restoreReview(at, current.head);
           if (step === 'verify') phase = reviewCurrent(at, run, issue, current.head) ? 'gate' : 'review';
           if (phase === 'gate') gateCommitState = 'pending';
           if (gateCommitState && published) postGateState(at, current.head, gateCommitState);
@@ -1657,8 +1683,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             needsImplement = false;
             failure = null;
             output.push(`#${issue}: review passed`);
+            saveEvidence(at, 'review', 'passed', after.head, readReview(at, issue)?.headSha ?? null);
             continue;
           }
+          if (step === 'implement' && SHA.test(after?.head ?? '')) saveEvidence(at, 'implement', 'passed', after.head);
           if (step === 'start') {
             // The issue's checkout is the worktree start-issue names, or the invoking checkout it used in place.
             const started = issueWorkdir(cwd, run, issue);

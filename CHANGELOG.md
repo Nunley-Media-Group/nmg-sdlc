@@ -20,6 +20,7 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 - In a session with decision cards but no plan mode, interactive workflows ask each question as a decision card, post the plan for review and wait for an Approve, Revise or Stop card from the person before any change, and `/sdlc-execute` asks a card before it halts, keeps its turn alive with `wait --hold` and keeps its progress on the session checklist (#739)
 - With shared state on GitHub, the controller posts the pre-merge gate's state on the head it ran at as the commit status `nmg-sdlc/gate` (`pending`, `success`, `failure` or `error`), so a branch ruleset can require it; a refused write warns and never fails delivery (#747)
 - Steering's optional `cloud` key declares the commands a Claude Code cloud environment installs once (`setup`) and each session runs (`session`); `node scripts/sdlc-cloud-setup.mjs --project .` prints them as the environment's setup script, falling back to `worktree.setup`, and onboard and upgrade point to it (#748)
+- With shared state on GitHub, the controller keeps one evidence comment per passed stage on the issue (stage, status and head SHA only); a fresh clone, such as a new session after a reclaimed container, restores a passed review at the branch's current head from this account's evidence and goes straight to the gate, which always runs again (#741)
 
 ### Fixed
 

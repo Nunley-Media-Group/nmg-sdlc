@@ -236,3 +236,67 @@ export function postGateStatus(cwd, { sha, state, description = '', run = defaul
     return { ok: false, reasonCode: 'gate_status_write_refused' };
   }
 }
+
+// --- Stage evidence ----------------------------------------------------------------------------------------------
+
+/**
+ * Stage evidence on the issue (#741): one comment per stage, edited in place by a later run of that stage, holding only
+ * statuses and SHAs, so a session whose container was reclaimed can resume from a fresh clone. Only comments written by
+ * the account this session runs as are read back.
+ */
+export const EVIDENCE_MARKER = '<!-- nmg-sdlc:evidence';
+const EVIDENCE_RE = /<!-- nmg-sdlc:evidence (\{.*?\}) -->/s;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const EVIDENCE_STAGES = new Set(['start', 'implement', 'review', 'gate', 'deliver']);
+
+export function evidenceCommentBody({ stage, status, head, reviewedHead = null, at }) {
+  const data = { stage, status, head, ...(reviewedHead ? { reviewedHead } : {}), at };
+  return `nmg-sdlc ${stage}: ${status} at \`${head.slice(0, 7)}\`.\n\n${EVIDENCE_MARKER} ${JSON.stringify(data)} -->\n`;
+}
+
+function evidenceComments(cwd, run, repo, issue) {
+  const login = apiJson(cwd, run, ['--method', 'GET', 'user'])?.login;
+  if (typeof login !== 'string' || !login) return undefined;
+  const comments = apiJson(cwd, run, ['--method', 'GET', `repos/${repo}/issues/${issue}/comments`, '-f', 'per_page=100']);
+  if (!Array.isArray(comments)) return undefined;
+  return comments.flatMap((comment) => {
+    if (comment?.user?.login !== login) return [];
+    const match = EVIDENCE_RE.exec(String(comment.body ?? ''));
+    if (!match) return [];
+    try {
+      const data = JSON.parse(match[1]);
+      return EVIDENCE_STAGES.has(data?.stage) && SHA_RE.test(String(data?.head ?? '')) ? [{ id: comment.id, body: comment.body, data }] : [];
+    } catch { return []; }
+  });
+}
+
+/** Writes or edits the issue's evidence comment for `stage`. Returns `{ ok }` or `{ ok: false, reasonCode }`; never throws. */
+export function writeStageEvidence(cwd, { issue, stage, status, head, reviewedHead = null, run = defaultRun, now = Date.now } = {}) {
+  if (!EVIDENCE_STAGES.has(stage) || !SHA_RE.test(String(head ?? '')) || (reviewedHead !== null && !SHA_RE.test(String(reviewedHead)))
+    || typeof status !== 'string' || !/^[a-z_]+$/.test(status)) return { ok: false, reasonCode: 'stage_evidence_invalid' };
+  try {
+    const repo = repository(cwd, run);
+    if (!repo) return { ok: false, reasonCode: 'stage_evidence_repository_unknown' };
+    const existing = evidenceComments(cwd, run, repo, issue);
+    if (existing === undefined) return { ok: false, reasonCode: 'stage_evidence_unreadable' };
+    const body = evidenceCommentBody({ stage, status, head, reviewedHead, at: new Date(now()).toISOString() });
+    const prior = existing.find((comment) => comment.data.stage === stage);
+    const written = prior
+      ? apiJson(cwd, run, ['--method', 'PATCH', `repos/${repo}/issues/comments/${prior.id}`, '-f', `body=${body}`])
+      : apiJson(cwd, run, ['--method', 'POST', `repos/${repo}/issues/${issue}/comments`, '-f', `body=${body}`]);
+    return written === undefined ? { ok: false, reasonCode: 'stage_evidence_write_refused' } : { ok: true };
+  } catch {
+    return { ok: false, reasonCode: 'stage_evidence_write_refused' };
+  }
+}
+
+/** The issue's evidence by stage (`{ [stage]: data }`), or null when GitHub cannot be read. Never throws. */
+export function readStageEvidence(cwd, { issue, run = defaultRun } = {}) {
+  try {
+    const repo = repository(cwd, run);
+    if (!repo) return null;
+    const comments = evidenceComments(cwd, run, repo, issue);
+    if (comments === undefined) return null;
+    return Object.fromEntries(comments.map((comment) => [comment.data.stage, comment.data]));
+  } catch { return null; }
+}
