@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.57.0] - 2026-12-08
+
+### Changed
+
+- A code conflict between parallel deliveries never goes to the person: implement resolves it so that the issue's spec and the specs of the merged work it meets all hold (named by the new `sdlc-conflict-context.mjs`), the verify review adds an `INTEGRATED-M` row for each of those specs, the gate runs at the merged head, an unresolved conflict goes back to implement, start defers a content conflict to implement, and only two approved specs that cannot both hold (`spec_contradiction`) reach the person (#772)
+
 ## [4.56.2] - 2026-12-08
 
 ### Fixed
