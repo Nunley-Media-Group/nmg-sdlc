@@ -17,6 +17,8 @@ Start one thread for one issue in one phase. A thread never picks a second issue
 
 A thread's model cannot type the hooks-registered `/sdlc-*` commands, so the coordinator tells each thread to run the `/sdlc-run` form above. Its gates are decision cards (`references/projects-gates.md`).
 
+**Delivery branches belong to the controller.** Nothing pushes to a delivery branch except the stage workers the controller starts: a session's own pull-request auto-fix, a reviewer bot's suggested commit, or a fix by hand would move the head under the controller and void the evidence the gate checked. A thread that watches a delivery pull request turns off its default auto-fix for it and leaves CI failures and bot reviews to the deliver stage; a human review that asks for changes goes to the person as a decision.
+
 A thread's handoff is always a GitHub artifact (an issue, a label, a merged PR, a PR comment) plus its final reply. Nothing a later thread needs may live only in the thread's container: the container can be reclaimed, and `.nmg-sdlc/` is git-ignored.
 
 ## The ready set
