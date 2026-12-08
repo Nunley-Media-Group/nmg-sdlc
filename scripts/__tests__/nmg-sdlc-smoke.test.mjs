@@ -307,6 +307,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
       provider: 'project.nmg-sdlc-smoke',
       required: true,
       preparedBy: 'verify',
+      requires: ['tmux'],
       when: { kind: 'always' },
       config: {
         issuesEnv: 'NMG_SDLC_SMOKE_ISSUES',

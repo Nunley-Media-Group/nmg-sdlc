@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.53.0] - 2026-12-08
+
 ### Added
 
 - In a Claude Code cloud session, or with `NMG_SDLC_SHARED_STATE=github`, `/sdlc-execute` shares its merge lock (`refs/nmg-sdlc/merge-lock`, a compare-and-swap ref written through GitHub's REST API) and its in-flight records (the `sdlc:in-flight` label and a marked issue comment) through GitHub, so clones that share no disk, such as parallel Projects threads, merge one at a time and see each other's file overlaps (#740)
