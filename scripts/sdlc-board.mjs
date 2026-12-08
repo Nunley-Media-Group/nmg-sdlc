@@ -45,21 +45,21 @@ export function sdlcBoard(cwd, { env = process.env } = {}) {
   return { schemaVersion: 1, issues, leftoverWorktrees };
 }
 
-function main(argv = process.argv.slice(2)) {
+/** The command line (`--json`) over `sdlcBoard`: prints the board and returns the exit status, 2 for a usage error. */
+export function runBoardCli(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, env } = {}) {
   let values;
   try {
     ({ values } = parseArgs({ args: argv, options: { json: { type: 'boolean' } }, strict: true, allowPositionals: false }));
   } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exitCode = 2;
-    return;
+    stderr.write(`${error.message}\n`);
+    return 2;
   }
   if (values.json !== true) {
-    process.stderr.write('Usage: sdlc-board.mjs --json\n');
-    process.exitCode = 2;
-    return;
+    stderr.write('Usage: sdlc-board.mjs --json\n');
+    return 2;
   }
-  process.stdout.write(`${JSON.stringify(sdlcBoard(process.cwd()), null, 2)}\n`);
+  stdout.write(`${JSON.stringify(sdlcBoard(cwd, env === undefined ? {} : { env }), null, 2)}\n`);
+  return 0;
 }
 
-if (isCliEntry(import.meta.url)) main();
+if (isCliEntry(import.meta.url)) process.exitCode = runBoardCli(process.argv.slice(2));

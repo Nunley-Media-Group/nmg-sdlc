@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardLines } from '../../src/execute-host.mjs';
 import { HOST_STATE_ENV } from '../../src/heavy-pool.mjs';
+import { runBoardCli, sdlcBoard } from '../sdlc-board.mjs';
 import { enterMergeQueue, recordInFlight } from '../sdlc-shared-state.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdlc-board.mjs');
@@ -67,6 +68,19 @@ describe('sdlc-board', () => {
       '#686 verify · queue 2 · updated 1m 05s ago · controller running · heavy slot 1 (implement #686)',
       '#690 implement · queue 1 · updated 1m 06s ago · controller not running',
     ]);
+    // The same command line and board function, run in this process so the coverage gate records their lines: the
+    // `--json` board, the usage errors, and an empty board outside a git repository.
+    const printed = [];
+    const stdout = { write: (text) => printed.push(text) };
+    const stderr = { write: (text) => printed.push(text) };
+    expect(runBoardCli(['--json'], { cwd: f.project, env: f.env, stdout })).toBe(0);
+    expect(JSON.parse(printed.join(''))).toEqual(board);
+    expect(runBoardCli([], { cwd: f.project, env: f.env, stderr })).toBe(2);
+    expect(runBoardCli(['--bogus'], { cwd: f.project, env: f.env, stderr })).toBe(2);
+    expect(printed.join('')).toContain('Usage: sdlc-board.mjs --json');
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-sdlc-board-outside-'));
+    temporary.push(outside);
+    expect(sdlcBoard(outside, { env: f.env })).toEqual({ schemaVersion: 1, issues: [], leftoverWorktrees: [] });
   });
 
   it('@SCN007 #687 documentation and steering name the board', () => {
