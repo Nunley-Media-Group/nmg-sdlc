@@ -106,7 +106,7 @@ Classify failures before repair. Fix plugin defects in the plugin; preserve and 
 
 - Multi-repository orchestration
 - Non-GitHub issue trackers
-- A visual workflow dashboard
+- A standalone or web workflow dashboard
 - A plugin-owned background execution service
 - Epic types, labels, or aggregate spec directories as current product
 - Spike types, labels, ADR-only specs, or spike skip paths as current product

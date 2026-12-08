@@ -715,6 +715,7 @@ Status is read-only: current branch/spec, verification, GitHub issue/PR state, a
 | `/sdlc-write-spec [#N]` | Select an issue or publish its approved four-file specification |
 | `/sdlc-execute [--check-in-seconds N] [#N …]`, `/sdlc-execute --result` | Run/resume the complete automated delivery queue under Opus supervision, in the TUI or headless under `claude -p` (branch-first ordinary resume); `--result` prints a headless run's recorded result |
 | `/sdlc-status [--json]` | Inspect lifecycle state without mutation |
+| `/sdlc-board` | Open the delivery board pane beside the chat: each in-flight issue with its stage, queue position, time since its last update, controller state and heavy-job slots, then leftover worktrees, redrawn every 3 seconds while open. A surface that cannot place the pane prints the same rows as text; it starts no model turn |
 | `/sdlc-verify-code #N` | Verify an already-implemented issue branch |
 | `/sdlc-open-pr #N` | Deliver an already-verified issue branch through merge and closure |
 | `/sdlc-verify-full [REF]`, `/sdlc-verify-full check --action NAME --commit REF` | Run the full-tier validations against a ref (the remote default branch when omitted) and record the result per commit, or answer whether a commit is full-green for a steering-named action |

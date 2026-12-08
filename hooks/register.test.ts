@@ -83,6 +83,13 @@ type World = {
   checkDirs: (string | undefined)[]
   // The status line texts `ui.status` was given, in order; undefined clears the line (#686).
   statuses: (string | undefined)[]
+  // How the `sdlc-board.mjs --json` run answers, and the runs made (#687); whether `ui.open` places the pane, the panes
+  // opened and the panes closed.
+  board: { exitCode: number; stdout: string } | { throws: string }
+  boardRuns: string[][]
+  paneSeat: boolean
+  opens: string[]
+  closes: string[]
   // The engine's own tool.check verdict for a Bash call: `allow` unless a test asks or denies it (#679).
   check: 'allow' | 'ask' | 'deny'
   // The permission requests the engine raised for an ask, counted (#679).
@@ -135,6 +142,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     listRuns: [],
     checkDirs: [],
     statuses: [],
+    board: { exitCode: 0, stdout: boardJson([]) }, boardRuns: [], paneSeat: true, opens: [], closes: [],
     clock: mock.clock(on),
   }
   mock.env(on, env)
@@ -207,6 +215,11 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
   on('prompt.read', () => ({ value: { text: world.draft, cursor: world.draft.length } }))
   on('ui.toast', (_, e) => { world.toasts.push(e.text); return { value: undefined } })
   on('ui.status', (_, e) => { world.statuses.push(e.text); return { value: undefined } })
+  on('ui.open', (_, e) => {
+    world.opens.push(e.id)
+    return { value: (world.paneSeat ? { isPlaced: true } : { isPlaced: false, reason: 'the surface places no pane' }) as never }
+  })
+  on('ui.close', (_, e) => { world.closes.push(e.id); return { value: undefined } as never })
   on('ui.notify', (_, e) => {
     world.notices.push({ ...e })
     if (world.notify === 'denied') return { deny: 'the notification was denied' } as never
@@ -225,6 +238,13 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
       world.statusRuns.push([...e.argv])
       // A rejected run stands for a status script that cannot start (#683).
       const answer = world.status
+      if ('throws' in answer) return { deny: answer.throws } as never
+      return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    // The board's data run (#687): its answer is the board document the pane and the text fallback draw from.
+    if (e.argv[1]?.endsWith('/scripts/sdlc-board.mjs')) {
+      world.boardRuns.push([...e.argv])
+      const answer = world.board
       if ('throws' in answer) return { deny: answer.throws } as never
       return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
     }
@@ -360,6 +380,11 @@ function mergeCommand(root: string, issue: number) {
 // The `sdlc-status.mjs --json` document that names a next action (#683).
 function statusJson(command: string, manualRepairRequired = false): string {
   return `${JSON.stringify({ nextAction: { command, reason: 'test', manualRepairRequired } }, null, 2)}\n`
+}
+
+// The `sdlc-board.mjs --json` document the board draws from (#687).
+function boardJson(issues: unknown[], leftoverWorktrees: { path: string; branch: string }[] = []): string {
+  return `${JSON.stringify({ schemaVersion: 1, issues, leftoverWorktrees }, null, 2)}\n`
 }
 
 // The argv of each status run the hooks module made, in order (#683, #684).
@@ -689,7 +714,8 @@ describe('surface rosters (#638)', () => {
     const world = engine(on, { surfaces: ['terminal'] })
     await start($, world)
     world.sessionModel = 'claude-opus-5-5'
-    const names = world.registered.map((entry) => String(entry.name)).sort()
+    // `/sdlc-board` (#687) is registered too, but it draws a pane and submits no workflow, so it is left out here.
+    const names = world.registered.map((entry) => String(entry.name)).filter((name) => name !== 'sdlc-board').sort()
     expect(names).toEqual(['sdlc-draft-issue', 'sdlc-execute', 'sdlc-onboard-project', 'sdlc-run-retro', 'sdlc-steering',
       'sdlc-upgrade-project', 'sdlc-write-spec'])
     const submissions = async () => {
@@ -2744,8 +2770,138 @@ describe('delivery status line (#686)', () => {
       session: 'S',
     })
     expect(snapshot).toEqual([
-      { issue: 686, stage: 'verify', queuePosition: 2, startedAt: 500, stageStartedAt: 1_000, controller: 'supervised' },
-      { issue: 690, stage: 'implement', queuePosition: 1, startedAt: 600, stageStartedAt: null, controller: 'unsupervised' },
+      { issue: 686, stage: 'verify', queuePosition: 2, startedAt: 500, stageStartedAt: 1_000, controller: 'supervised', updatedAt: null, controllerAlive: null },
+      { issue: 690, stage: 'implement', queuePosition: 1, startedAt: 600, stageStartedAt: null, controller: 'unsupervised', updatedAt: null, controllerAlive: null },
     ])
+  })
+})
+
+// The delivery board pane (#687): what `/sdlc-board` draws, its text fallback, its refresh, and its effect on the
+// next-command suggestion. The pane is mounted under the `sdlc-board` request id the hooks module draws it with.
+describe('#687 the delivery board', () => {
+  const BOARD_PANE = {
+    plugin: 'nmg-sdlc',
+    component: 'Pane',
+    requestId: 'sdlc-board',
+    props: { title: 'Delivery board', isFocused: false, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  } as const
+  const ROWS = [
+    '#686 verify · queue 2 · updated 1m 05s ago · controller running · heavy slot 1 (implement #686)',
+    '#690 implement · not queued · updated 42s ago · controller not running',
+    'Leftover worktree: /wt/688 (688-x)',
+  ]
+
+  // Issue 686 in verify (queue 2, controller alive, holding heavy slot 1), issue 690 unqueued with its controller
+  // stopped, and a leftover worktree; the update times are read from the mock clock.
+  function sampleBoard(world: World): string {
+    const now = world.clock.now()
+    return boardJson([
+      { issue: 686, stage: 'verify', queuePosition: 2, updatedAt: now - 65_000, controllerAlive: true, heavySlots: [{ slot: 1, label: 'implement #686' }] },
+      { issue: 690, stage: 'implement', queuePosition: null, updatedAt: now - 42_000, controllerAlive: false, heavySlots: [] },
+    ], [{ path: '/wt/688', branch: '688-x' }])
+  }
+
+  // @SCN001 (AC1, FR4): the pane lists each in-flight issue with its stage, queue, update age, controller and heavy slot, then the leftover worktrees.
+  test('@SCN001 #687 the board pane lists in-flight issues and leftover worktrees', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    await run($, world, 'sdlc-board')
+    const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
+    expect((await ui.findAll({ type: 'Text' })).map(found => found.text)).toEqual(ROWS)
+    await ui.unmount()
+  })
+
+  // @SCN002 (AC1, FR5): the open pane is redrawn from a fresh read within 5 seconds.
+  test('@SCN002 #687 the open board refreshes within 5 seconds', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    await run($, world, 'sdlc-board')
+    const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
+    const now = world.clock.now()
+    world.board = { exitCode: 0, stdout: boardJson([
+      { issue: 686, stage: 'deliver', queuePosition: null, updatedAt: now - 65_000, controllerAlive: true, heavySlots: [] },
+    ]) }
+    await world.clock.advance(3_000)
+    const rows = (await ui.findAll({ type: 'Text' })).map(found => found.text)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatch(/^#686 deliver · not queued · updated \d+m \d+s ago · controller running$/)
+    await ui.unmount()
+  })
+
+  // @SCN003 (AC2): a surface that cannot place the pane closes it and prints the same rows as the command's text.
+  test('@SCN003 #687 a surface that cannot place the pane gets the rows as text', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.paneSeat = false
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    const result = await run($, world, 'sdlc-board')
+    expect(world.closes).toEqual(['sdlc-board'])
+    expect(result.text).toBe(ROWS.join('\n'))
+  })
+
+  // @SCN004 (AC3): with nothing in flight and no leftover worktree the pane reads "No in-flight delivery.".
+  test('@SCN004 #687 nothing in flight reads No in-flight delivery.', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: boardJson([]) }
+    await run($, world, 'sdlc-board')
+    const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
+    expect((await ui.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['No in-flight delivery.'])
+    await ui.unmount()
+  })
+
+  // @SCN005 (FR5): closing the pane stops its refresh, so the board script is not run again. The test kit cannot press
+  // the person's close mark, so the pane is closed the way the hooks module closes it: an open the surface cannot place.
+  test('@SCN005 #687 closing the pane stops the refresh', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    await run($, world, 'sdlc-board')
+    const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
+    const runsWhileOpen = world.boardRuns.length
+    await world.clock.advance(3_000)
+    expect(world.boardRuns.length).toBeGreaterThan(runsWhileOpen)
+    world.paneSeat = false
+    await run($, world, 'sdlc-board')
+    expect(world.closes).toEqual(['sdlc-board'])
+    const runsAtClose = world.boardRuns.length
+    await world.clock.advance(10_000)
+    expect(world.boardRuns).toHaveLength(runsAtClose)
+    await ui.unmount()
+  })
+
+  // @SCN008 (FR6): the board starts no model turn and causes no next-command suggestion, typed or run, nor at the end of a
+  // later turn that no nmg-sdlc prompt started.
+  test('@SCN008 #687 the board starts no model turn and causes no next-command suggestion', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    await typedCommand($, world, 'sdlc-board')
+    await run($, world, 'sdlc-board')
+    await world.clock.settle()
+    expect(world.steps).toEqual([])
+    expect(world.prompts.filter(prompt => prompt.text !== '/sdlc-board')).toEqual([])
+    expect(statusRuns(world)).toEqual([])
+    expect(world.suggestions).toEqual([])
+    await $.prompt.submit({ text: 'done', wait: false, origin: { kind: 'task-notification' } } as never)
+    await world.clock.advance(5)
+    await sdlcTurnEnd($, world)
+    expect(statusRuns(world)).toEqual([])
+    expect(world.suggestions).toEqual([])
+  })
+
+  // @SCN009 (FR6): the board leaves a running nmg-sdlc turn's suggestion in place.
+  test('@SCN009 #687 the board leaves a running nmg-sdlc turn\'s suggestion in place', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    await run($, world, 'sdlc-draft-issue', 'a parser bug')
+    await typedCommand($, world, 'sdlc-board')
+    await run($, world, 'sdlc-board')
+    await sdlcTurnEnd($, world)
+    expect(statusRuns(world)).toHaveLength(1)
+    expect(world.suggestions).toEqual(['/sdlc-execute #683'])
   })
 })
