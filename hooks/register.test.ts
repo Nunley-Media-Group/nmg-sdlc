@@ -113,6 +113,8 @@ type World = {
   // How the `list-specified` and `missing-spec-created` helpers answer (#685), and the runs the hooks module made, in order.
   lists: Record<IssueListHelper, IssueAnswer>
   listRuns: IssueListHelper[]
+  // The `ui.invalidate` calls made, as JSON, in order; a redraw of the band names `ui.render` (#688).
+  invalidations: string[]
   clock: ReturnType<typeof mock.clock>
 }
 
@@ -144,6 +146,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     checkDirs: [],
     statuses: [],
     board: { exitCode: 0, stdout: boardJson([]) }, boardRuns: [], paneSeat: true, opens: [], closes: [],
+    invalidations: [],
     clock: mock.clock(on),
   }
   mock.env(on, env)
@@ -227,6 +230,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     return { value: { isSent: world.notify === 'sent' } as never }
   })
   on('ui.log', () => ({ value: undefined }))
+  on('ui.invalidate', (_, e, next) => { world.invalidations.push(JSON.stringify(e)); return next(e) })
   on('prompt.suggest', (_, e) => { world.suggestions.push(e.text); return { isShown: true } as never })
   // The host's own answer to a `#` ask, which the hooks module keeps and adds the issue rows to (#685).
   on('prompt.autocomplete', () => ({ suggestions: world.base.map(item => ({ ...item })) }) as never)
@@ -2958,5 +2962,182 @@ describe('#687 the delivery board', () => {
     await sdlcTurnEnd($, world)
     expect(statusRuns(world)).toHaveLength(1)
     expect(world.suggestions).toEqual(['/sdlc-execute #683'])
+  })
+})
+
+// The waiting band above the prompt (#688): a held report and a pending write-spec continuation, drawn as text rows
+// above the prompt. The module keeps its bridge and write-spec state across tests, so each test starts with a fresh
+// write-spec run and ends the bridge it started.
+const BAND = { plugin: 'nmg-sdlc', component: 'AbovePrompt' } as const
+const REPORT_686 = JSON.stringify({ schemaVersion: 1, seq: 3, issue: 686, stage: 'verify' })
+const REPORT_ROW = 'nmg-sdlc: report 3 for #686 verify waits for this session to go idle'
+const CONTINUE_ROW = 'nmg-sdlc: write-spec published #687; the Continue picker opens when the prompt box is empty'
+
+// The text rows a mounted band draws.
+async function bandText(ui: { findAll(query: { type: string }): Promise<{ text: string }[]> }): Promise<string[]> {
+  return (await ui.findAll({ type: 'Text' })).map(found => found.text)
+}
+
+// The rows the band draws, read from a freshly mounted AbovePrompt.
+async function bandRows($: Dollar, props: Record<string, unknown> = {}): Promise<string[]> {
+  const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false, ...props }, surface: 'terminal' } as never)
+  try {
+    return await bandText(ui)
+  } finally {
+    await ui.unmount()
+  }
+}
+
+// The band's redraw requests so far: `ui.invalidate` calls that name the render (#688).
+function bandRedraws(world: World): number {
+  return world.invalidations.filter(call => call.includes('ui.render')).length
+}
+
+// The start of a band test: a fresh write-spec run, so no continuation from an earlier test is still pending.
+async function bandStart($: Dollar, world: World) {
+  await start($, world)
+  await run($, world, 'sdlc-write-spec')
+}
+
+// Ends the bridge a test started, as its run's result does, so the next test starts with no held report.
+async function endBridge(world: World, session: string) {
+  world.files[`${executeDir(session)}/result.json`] = JSON.stringify({ schemaVersion: 1, session, status: 0, stdout: '', stderr: '' })
+  await world.clock.advance(1_000)
+}
+
+describe('waiting band above the prompt (#688)', () => {
+  // @SCN001 (AC1): a held report names its issue and stage; a report file that does not read names neither.
+  const REPORTS = [
+    { file: 'names issue 686 and stage "verify"', content: REPORT_686, text: REPORT_ROW },
+    { file: 'is unreadable', content: 'not json', text: 'nmg-sdlc: report 3 waits for this session to go idle' },
+  ]
+  REPORTS.forEach(({ file, content, text }, index) => {
+    test(`@SCN001 #688 a held report whose file ${file} reads "${text}"`, async ($, on) => {
+      const world = engine(on)
+      await bandStart($, world)
+      const root = await pluginRoot($, world)
+      await startExecute($, world, root, 686)
+      const session = uuid(90 + index)
+      world.files[`${executeDir(session)}/report-3.json`] = content
+      // The main loop is busy, so the report is held rather than announced.
+      await step($, world)
+      try {
+        await supervise($, world, root, session, 686)
+        await world.clock.advance(1_000)
+        expect(await bandRows($)).toEqual([text])
+      } finally {
+        await endBridge(world, session)
+      }
+    })
+  })
+
+  // @SCN002 (AC2, FR4): a pending continuation names each published issue, in publication order.
+  const CONTINUATIONS: [number[], string][] = [[[687], '#687'], [[687, 688], '#687, #688']]
+  CONTINUATIONS.forEach(([issues, listed]) => {
+    test(`@SCN002 #688 a pending continuation for ${issues.join(' and ')} reads "nmg-sdlc: write-spec published ${listed}; the Continue picker opens when the prompt box is empty"`, async ($, on) => {
+      const world = engine(on)
+      await bandStart($, world)
+      for (const issue of issues) await publish($, world, issue)
+      expect(await bandRows($)).toEqual([`nmg-sdlc: write-spec published ${listed}; the Continue picker opens when the prompt box is empty`])
+    })
+  })
+
+  // @SCN003 (AC3): with neither condition held, the hook returns next(e) and no row is shown.
+  test('@SCN003 #688 with nothing held and no continuation pending no row is shown', async ($, on) => {
+    const world = engine(on)
+    await bandStart($, world)
+    expect(await bandRows($)).toEqual([])
+  })
+
+  // @SCN004 (FR3): the report row is shown first, then the continuation row.
+  test('@SCN004 #688 a held report is shown above a pending continuation', async ($, on) => {
+    const world = engine(on)
+    await bandStart($, world)
+    // The box holds a draft, so the continuation stays pending through the turn that starts the run.
+    world.draft = 'my draft'
+    await publish($, world, 687)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root, 686)
+    const session = uuid(92)
+    world.files[`${executeDir(session)}/report-3.json`] = REPORT_686
+    await step($, world)
+    try {
+      await supervise($, world, root, session, 686)
+      await world.clock.advance(1_000)
+      expect(await bandRows($)).toEqual([REPORT_ROW, CONTINUE_ROW])
+    } finally {
+      await endBridge(world, session)
+    }
+  })
+
+  // @SCN005 (FR2): the band redraws when the held report is announced, and a later tick with no change does not.
+  test('@SCN005 #688 the band redraws when the held report is announced, and an unchanged tick does not redraw', async ($, on) => {
+    const world = engine(on)
+    await bandStart($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root, 686)
+    const session = uuid(93)
+    world.files[`${executeDir(session)}/report-3.json`] = REPORT_686
+    await step($, world)
+    try {
+      await supervise($, world, root, session, 686)
+      await world.clock.advance(1_000)
+      const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false }, surface: 'terminal' } as never)
+      try {
+        expect(await bandText(ui)).toEqual([REPORT_ROW])
+        const held = bandRedraws(world)
+        // The main loop goes idle; once it has been idle for 5 seconds the report is announced and no longer held.
+        await endTurn($, world)
+        await world.clock.advance(6_000)
+        expect(await bandText(ui)).toEqual([])
+        expect(bandRedraws(world)).toBe(held + 1)
+        // A later tick with nothing changed does not redraw.
+        await world.clock.advance(3_000)
+        expect(bandRedraws(world)).toBe(held + 1)
+      } finally {
+        await ui.unmount()
+      }
+    } finally {
+      await endBridge(world, session)
+    }
+  })
+
+  // @SCN006 (FR1): the existing continuation toast keeps its text, and the band names the issue.
+  test('@SCN006 #688 the pending-continuation toast keeps its text and the band names #687', async ($, on) => {
+    const world = engine(on)
+    await bandStart($, world)
+    world.draft = 'my draft'
+    await publish($, world, 687)
+    await endTurn($, world)
+    expect(world.toasts.at(-1)).toBe('NMG SDLC: write-spec published #687; the Continue picker opens in plan mode after the next turn that ends with an empty prompt box.')
+    expect(await bandRows($)).toEqual([CONTINUE_ROW])
+  })
+
+  // @SCN007 (AC3, FR5): a survey holds the band, so the band yields and draws no row while it is up.
+  test('@SCN007 #688 a survey holds the band, so a pending continuation draws no row', async ($, on) => {
+    const world = engine(on)
+    await bandStart($, world)
+    await publish($, world, 687)
+    expect(await bandRows($)).toEqual([CONTINUE_ROW])
+    expect(await bandRows($, { hasSurvey: true })).toEqual([])
+  })
+
+  // @SCN008 (AC3, FR6): an auto-decided report (#682) has its decision file, so it is never held and draws no row.
+  test('@SCN008 #688 an auto-decided report draws no row while the main loop is busy', async ($, on) => {
+    const world = engine(on)
+    await bandStart($, world)
+    const root = await pluginRoot($, world)
+    await startExecute($, world, root, 686)
+    const session = uuid(94)
+    world.files[`${executeDir(session)}/report-3.json`] = REPORT_686
+    world.files[`${executeDir(session)}/decision-3.json`] = JSON.stringify({ schemaVersion: 1, session, seq: 3, action: 'continue', auto: true })
+    await step($, world)
+    try {
+      await supervise($, world, root, session, 686)
+      await world.clock.advance(1_000)
+      expect(await bandRows($)).toEqual([])
+    } finally {
+      await endBridge(world, session)
+    }
   })
 })

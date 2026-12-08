@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.50.0] - 2026-12-08
+
+### Added
+
+- A band above the prompt shows what is waiting on this session: a report that is held while the main loop is busy or has been idle for less than 5 seconds, and a write-spec continuation that waits for an empty prompt box. The existing toasts still show; the band stays empty while a survey holds it and for reports the controller decides itself (#688)
+
 ## [4.49.0] - 2026-12-08
 
 ### Added
