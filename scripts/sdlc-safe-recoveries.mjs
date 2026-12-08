@@ -12,15 +12,18 @@ import { inspectIssueSpecScope } from './issue-spec-scope.mjs';
 import { parseIssueBranch } from './sdlc-status.mjs';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 
 function commandSucceeded(result) {
   return result && !result.error && result.status === 0;
 }
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function safeError(reasonCode, details = {}) {
   return Object.assign(new Error(reasonCode), { reasonCode, ...details });
@@ -476,6 +479,24 @@ function isDeliveryOwnerOnly(note) {
   return note.trim().toLowerCase().replace(/[\s-]+/g, ' ') === 'delivery owner only';
 }
 
+/** The spec's declared files: its own directory plus every task `**File(s)**:` entry. `tasks.md` is read from the
+ * working tree, or, given a `ref`, as committed on that ref. */
+export function declaredSpecEntries(cwd, specPath, { ref = null, run = defaultRun } = {}) {
+  if (!specPath) return [];
+  const entries = [`${specPath}/`];
+  let tasks = '';
+  if (ref) {
+    const shown = run('git', ['show', `${ref}:${specPath}/tasks.md`], { cwd });
+    if (shown?.status !== undefined && shown.status !== 0) return entries;
+    tasks = String(shown.stdout ?? '');
+  } else {
+    try { tasks = readFileSync(join(cwd, specPath, 'tasks.md'), 'utf8'); } catch { return entries; }
+  }
+  for (const match of tasks.matchAll(/^\*\*File\(s\)\*\*:\s*(.+)$/gm)) {
+    try { entries.push(...publicationFileEntries(match[1])); } catch { /* an unparsable declaration declares nothing */ }
+  }
+  return entries;
+}
 export function publicationFileEntries(value) {
   const entries = [];
   for (const { path, note } of publicationFileDeclarations(value)) {

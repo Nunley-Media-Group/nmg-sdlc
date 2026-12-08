@@ -95,6 +95,8 @@ Write the plan to the plan-mode plan file (its path is in plan mode's system rem
 Call `ExitPlanMode`. The person approves, edits, or rejects the plan in Claude Code's approval dialog; never ask for approval in prose or with `AskUserQuestion`.
 
 Approved plan execution runs the helper script with the chosen scope (the skill does not call it directly; the plan does).
+
+After execution, end the reply with one line for Claude Code cloud sessions and Projects threads: `node <plugin-root>/scripts/sdlc-cloud-setup.mjs --project .` prints the cloud environment's setup script from steering (`cloud.setup`, else `worktree.setup`), to paste into the environment's setup script in Project settings.
 Full `apply` always backfills `spec-created` for unique complete issue-owned spec packages; this is not a declineable category and has no per-issue prompt. Selected `apply-publication` never backfills labels or runs any other upgrade phase.
 
 ## Generated

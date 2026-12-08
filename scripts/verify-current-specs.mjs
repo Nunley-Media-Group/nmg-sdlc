@@ -40,6 +40,7 @@ const WORKFLOW_CAPABILITY = new Map([
   ['upgrade-project', 'project-upgrade'],
   ['verify-code', 'verify-code'],
   ['verify-full', 'verify-code'],
+  ['run', 'claude-code-plugin'],
   ['write-code', 'write-code'],
   ['write-spec', 'write-spec'],
 ]);
@@ -74,6 +75,7 @@ const COMMAND_CAPABILITY = new Map([
   ['sdlc-verify-code', 'verify-code'],
   ['sdlc-open-pr', 'open-pr'],
   ['sdlc-verify-full', 'verify-code'],
+  ['sdlc-run', 'claude-code-plugin'],
 ]);
 
 const DEPRECATED_WORKFLOW_STUBS = new Map([

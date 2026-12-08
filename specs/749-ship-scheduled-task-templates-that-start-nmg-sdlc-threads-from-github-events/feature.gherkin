@@ -1,0 +1,26 @@
+**Issue**: #749
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/scheduled-tasks.test.mjs
+# Generated from: specs/749-ship-scheduled-task-templates-that-start-nmg-sdlc-threads-from-github-events/requirements.md
+Feature: Ship scheduled-task templates that start nmg-sdlc threads from GitHub events
+
+  @SCN001
+  Scenario: Every task has a template with a trigger and a prompt
+    Given references/scheduled-tasks.md
+    When it is read
+    Then it has a trigger and a prompt for execute, write-spec, the stalled sweep, full verification and the retrospective
+
+  @SCN002
+  Scenario: No template approves anything and every event template guards against duplicates
+    Given each template
+    When its prompt is read
+    Then it never approves on the person's behalf, and the event templates apply the in-flight guard
+
+  @SCN003
+  Scenario: The README and onboard point to the templates
+    Given the README and the onboard workflow
+    When they are read
+    Then both name references/scheduled-tasks.md

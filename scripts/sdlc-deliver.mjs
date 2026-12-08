@@ -31,6 +31,7 @@ import {
   publicationPathDenied,
   reconcileStagePublication,
 } from './sdlc-safe-recoveries.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const USAGE = 'Usage: node scripts/sdlc-deliver.mjs [prepare-version | prepare-pr-evidence] --issue N [--controller-run-id ID]';
 const REQUIRED_SPEC_FILES = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
@@ -79,7 +80,7 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: In
   }
 }`;
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
     encoding: 'utf8',
@@ -91,6 +92,8 @@ function defaultRun(command, args, options = {}) {
     stderr: result.stderr ?? '',
   };
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function command(run, cwd, executable, args, { allowFailure = false } = {}) {
   const result = run(executable, args, { cwd });

@@ -18,7 +18,7 @@ import { ACTIVE_AGENT_STATUSES, activityRecord, STAGE_AGENTS, WORKER_PERMISSION_
 import { loadStageModels, STAGE_MODEL_DEFAULTS, stageModelsWarning } from './sdlc-models.mjs';
 import { loadTestLayers, TEST_LAYER_TYPES } from './test-layers.mjs';
 import { collectEvidence, parseIssueBranch } from './sdlc-status.mjs';
-import { inspectPublicationScope, publicationFileEntries } from './sdlc-safe-recoveries.mjs';
+import { declaredSpecEntries, inspectPublicationScope } from './sdlc-safe-recoveries.mjs';
 import { inspectVerificationArtifactRepair, inspectVerificationReadiness, MAX_VERIFICATION_REPORT_BYTES, SELECTION_CHECKED_REASONS } from './verification-readiness.mjs';
 import { matchesRegisteredResults } from './sdlc-finalize-verification.mjs';
 import { resolveSpecDir, specStatus, specStatusOnRef } from './issue-spec-scope.mjs';
@@ -26,11 +26,13 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { readReview, repairPathsSince, repairScope, reviewFindings } from './sdlc-review.mjs';
+import { readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
+import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode, postGateStatus, readStageEvidence, writeStageEvidence } from './sdlc-remote-coordination.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const VALID_STEPS = ['start', 'implement', 'verify', 'deliver'];
 export const REMEDIABLE_STEPS = ['implement', 'verify', 'deliver'];
@@ -45,6 +47,8 @@ const MAX_GATE_ARTIFACT_BYTES = 4 * 1024 * 1024;
 const RESUME_POLL_MS = 60_000;
 // How often a queued branch rechecks whether it has reached the head of the merge queue.
 const QUEUE_POLL_MS = 5_000;
+// A clone waiting for another clone's GitHub merge lock checks it every 30 seconds, to spare the GitHub API.
+const MERGE_LOCK_POLL_MS = 30_000;
 // Files only version preparation writes: a merge conflict confined to them is resolved to the default branch's side.
 const VERSION_ARTIFACTS = Object.freeze(['VERSION', 'CHANGELOG.md']);
 const SHA = /^[0-9a-f]{40}$/;
@@ -69,9 +73,11 @@ export const CHECK_IN_DECISIONS = Object.freeze(['continue', 'prompt', 'redispat
 export const SELECTION_ESCALATION_DECISIONS = Object.freeze(['redispatch', 'halt']);
 export const SELECTION_ESCALATION = 'selection_escalation';
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 function succeeded(result) { return result?.status === undefined || result.status === 0; }
 function parsed(value) {
   if (typeof value === 'string') { try { return JSON.parse(value); } catch { return value; } }
@@ -665,24 +671,6 @@ function headOf(cwd, run) {
   const head = run('git', ['rev-parse', 'HEAD'], { cwd });
   const value = String(head?.stdout ?? '').trim();
   return succeeded(head) && SHA.test(value) ? value : null;
-}
-/** The spec's declared files: its own directory plus every task `**File(s)**:` entry. `tasks.md` is read from the
- * working tree, or, given a `ref`, as committed on that ref. */
-function declaredSpecEntries(cwd, specPath, { ref = null, run = defaultRun } = {}) {
-  if (!specPath) return [];
-  const entries = [`${specPath}/`];
-  let tasks = '';
-  if (ref) {
-    const shown = run('git', ['show', `${ref}:${specPath}/tasks.md`], { cwd });
-    if (!succeeded(shown)) return entries;
-    tasks = String(shown.stdout ?? '');
-  } else {
-    try { tasks = readFileSync(join(cwd, specPath, 'tasks.md'), 'utf8'); } catch { return entries; }
-  }
-  for (const match of tasks.matchAll(/^\*\*File\(s\)\*\*:\s*(.+)$/gm)) {
-    try { entries.push(...publicationFileEntries(match[1])); } catch { /* an unparsable declaration declares nothing */ }
-  }
-  return entries;
 }
 function matchesEntry(path, entry) {
   if (entry.endsWith('/')) return path.startsWith(entry);
@@ -1289,15 +1277,80 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         failure = { ...packet, ...observedSource(workdir ?? cwd, run) };
         history.push(failure);
       };
+      // In a cloud session the merge lock and in-flight records are also shared through GitHub (#740), so clones that
+      // share no disk still merge one at a time and see each other's overlaps.
+      let remote = sharedStateMode(env) === 'github';
+      // The gate's state on each head it reaches, as the nmg-sdlc/gate commit status (#747), posted once per head and state.
+      const gateStates = new Set();
+      let gateStatusWarned = false;
+      // Stage evidence on the issue (#741): written as stages pass, read back once per head when this clone has no
+      // review record, so a run whose container was reclaimed resumes at the gate instead of reviewing again. A gate
+      // result is never restored: the gate always runs again at the head.
+      let evidenceWarned = false;
+      const evidenceRead = new Set();
+      const saveEvidence = (at, stage, status, head, reviewedHead = null) => {
+        if (sharedStateMode(env) !== 'github') return;
+        const saved = writeStageEvidence(at, { issue, stage, status, head, reviewedHead, run });
+        if (!saved.ok && !evidenceWarned) {
+          evidenceWarned = true;
+          output.push(`#${issue}: warning: stage evidence not saved on the issue (${saved.reasonCode})`);
+        }
+      };
+      const restoreReview = (at, head) => {
+        if (sharedStateMode(env) !== 'github' || evidenceRead.has(head) || readReview(at, issue)) return;
+        evidenceRead.add(head);
+        const review = readStageEvidence(at, { issue, run })?.review;
+        // Evidence for another head is stale: the branch moved after it was written.
+        if (review?.status !== 'passed' || review.head !== head) return;
+        const path = join(at, reviewRecordPath(issue));
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, `${JSON.stringify({ schemaVersion: 1, issue, rows: [], findings: [], lenses: [], status: 'passed',
+          headSha: review.reviewedHead ?? head, restoredFrom: 'issue-evidence' }, null, 2)}\n`);
+        output.push(`#${issue}: resumed from issue evidence at review (${head.slice(0, 7)})`);
+      };
+      const postGateState = (at, sha, state) => {
+        if (sharedStateMode(env) !== 'github' || gateStates.has(`${sha}:${state}`)) return;
+        gateStates.add(`${sha}:${state}`);
+        const description = { pending: 'pre-merge gate running', success: 'pre-merge gate passed at this head',
+          failure: 'pre-merge gate failed at this head', error: 'pre-merge gate cut off before it finished' }[state];
+        const posted = postGateStatus(at, { sha, state, description: `#${issue}: ${description}`, run });
+        if (!posted.ok && !gateStatusWarned) {
+          gateStatusWarned = true;
+          output.push(`#${issue}: warning: gate commit status not posted (${posted.reasonCode})`);
+        }
+      };
+      let lockWaitReported = false;
       const leaveQueue = () => {
         try { leaveMergeQueue(cwd, issue, { run }); } catch { /* an unreadable queue holds no entry to remove */ }
+        if (remote && queued) releaseMergeLock(workdir ?? cwd, { issue, run });
         queued = false;
+      };
+      // Takes or renews the GitHub merge lock at the head of the local queue. Returns whether this issue may proceed.
+      const holdMergeLock = (at, branch) => {
+        if (!remote) return true;
+        const lock = acquireMergeLock(at, { issue, branch, session: supervisorSession ?? null, run, now });
+        if (lock.status === 'acquired') {
+          if (lock.reclaimedFrom) output.push(`#${issue}: reclaimed merge lock from #${lock.reclaimedFrom} (lease expired)`);
+          lockWaitReported = false;
+          return true;
+        }
+        if (lock.status === 'held') {
+          if (!lockWaitReported) output.push(`#${issue}: waiting for merge lock held by #${lock.holder?.issue ?? '?'}`);
+          lockWaitReported = true;
+          return false;
+        }
+        output.push(`#${issue}: warning: GitHub merge lock unavailable (${lock.reasonCode}); using this clone's merge queue only`);
+        remote = false;
+        return true;
       };
       // Repository-wide and host-wide state is informational: a failure to record it never stops delivery.
       const inFlight = (stage, branch, declaredFiles) => {
         try {
           recordInFlight(cwd, { issue, branch, worktree: workdir ?? cwd, stage, session: supervisorSession ?? null, declaredFiles }, { run, env });
         } catch { /* reported by status as absent */ }
+        if (remote && declaredFiles !== undefined && !markInFlight(workdir ?? cwd, { issue, branch, declaredFiles, run })) {
+          output.push(`#${issue}: warning: GitHub in-flight record not written; other clones will not see this issue's overlaps`);
+        }
       };
       let needsImplement = false;
       let requiresPrEvidence = false;
@@ -1337,6 +1390,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           output.push(`#${issue}: MERGED and CLOSED`);
           leaveQueue();
           try { clearInFlight(cwd, issue, { run, env }); } catch { /* nothing recorded */ }
+          if (remote) clearRemoteInFlight(at, { issue, run });
           // The report reads the delivered checkout, so it is written after the queue is released but before any
           // worktree or branch cleanup.
           output.push(...closingReport({ cwd: at, issue, run }));
@@ -1388,6 +1442,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             const declaredFiles = dir ? declaredSpecEntries(at, relative(at, dir).split(sep).join('/'))
               : specOnRef ? declaredSpecEntries(cwd, specOnRef.dir, { ref: specOnRef.ref, run }) : [];
             overlaps = inFlightOverlaps(cwd, { issue, declaredFiles }, { run });
+            if (remote) {
+              const known = new Set(overlaps.map((overlap) => overlap.issue));
+              overlaps.push(...remoteInFlightOverlaps(at, { issue, declaredFiles, run }).filter((overlap) => !known.has(overlap.issue)));
+            }
             for (const overlap of overlaps) {
               output.push(`#${issue}: overlaps in-flight #${overlap.issue} (${overlap.branch}) on ${overlap.files.join(', ')}`);
             }
@@ -1429,8 +1487,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
               && evidence.pullRequest.headRefOid === current.head));
           // A verify dispatched at this head whose gate result has not landed yet answers the older result.
           const intentLive = liveGateIntent(at, run, issue, current.head, evidence.verification?.path);
+          let gateCommitState = green ? 'success' : null;
           if (!failure && !forced && !dirty && published && !intentLive) {
             const liveFailure = currentGateFailure(at, run, issue, current.head, evidence.verification?.path);
+            if (liveFailure) gateCommitState = liveFailure.rerunGate ? 'error' : 'failure';
             // A cut-off gate records no failure and routes to verify, which reruns the gate at this head.
             if (liveFailure && !liveFailure.rerunGate) {
               recordFailure(liveFailure);
@@ -1447,7 +1507,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           if (forced === 'verify' && step === 'deliver') step = 'verify';
           const base = evidence.project?.defaultBranch;
           const noOpenPr = evidence.pullRequest?.state !== 'OPEN';
+          if (step === 'verify') restoreReview(at, current.head);
           if (step === 'verify') phase = reviewCurrent(at, run, issue, current.head) ? 'gate' : 'review';
+          if (phase === 'gate') gateCommitState = 'pending';
+          if (gateCommitState && published) postGateState(at, current.head, gateCommitState);
           if (phase === 'gate' && !minorReported && readReview(at, issue)?.status === 'findings') {
             minorReported = true;
             output.push(`#${issue}: minor review findings repaired inside their files; review not repeated`);
@@ -1465,6 +1528,11 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
               session: supervisorSession ?? null }, { run });
             let place = entry();
             queued = true;
+            if (place.head && !holdMergeLock(at, current.branch)) {
+              inFlight('queued', current.branch);
+              sleep(MERGE_LOCK_POLL_MS);
+              continue;
+            }
             if (!place.head) {
               if (!queueReported) output.push(`#${issue}: queued at position ${place.position} behind ${place.ahead.map((ahead) => `#${ahead}`).join(', ')}`);
               queueReported = true;
@@ -1615,8 +1683,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             needsImplement = false;
             failure = null;
             output.push(`#${issue}: review passed`);
+            saveEvidence(at, 'review', 'passed', after.head, readReview(at, issue)?.headSha ?? null);
             continue;
           }
+          if (step === 'implement' && SHA.test(after?.head ?? '')) saveEvidence(at, 'implement', 'passed', after.head);
           if (step === 'start') {
             // The issue's checkout is the worktree start-issue names, or the invoking checkout it used in place.
             const started = issueWorkdir(cwd, run, issue);
@@ -1714,8 +1784,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         if (step === 'start') throw new Error(`${failure.reasonCode}: ${failure.summary}`);
       }
       } finally {
-        // A run that stops, for any reason, never keeps a place in the merge queue.
+        // A run that stops, for any reason, never keeps a place in the merge queue, the merge lock or the in-flight label.
         if (queued) leaveQueue();
+        if (remote) clearRemoteInFlight(workdir ?? cwd, { issue, run });
         closeStage();
         const timing = stageTimingLine(issue, stageTimes);
         if (timing) { output.push(timing); timingLines.push(timing); }

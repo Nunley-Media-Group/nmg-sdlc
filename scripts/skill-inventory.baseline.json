@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-14T02:15:36.810Z",
+  "generated_at": "2026-12-08T16:27:57.961Z",
   "generator": "skill-inventory-audit@1",
   "items": [
     {
@@ -55,7 +55,7 @@
       "normalized": "stop.",
       "destination": "agents/architecture-reviewer.md:16",
       "additional_destinations": [
-        "agents/deliverer.md:17",
+        "agents/deliverer.md:18",
         "agents/spec-implementer.md:16",
         "agents/starter.md:14"
       ]
@@ -66,7 +66,7 @@
       "normalized": "/sdlc-execute registers this body as the system prompt of its stage subagent, an",
       "destination": "agents/architecture-reviewer.md:18",
       "additional_destinations": [
-        "agents/deliverer.md:19",
+        "agents/deliverer.md:20",
         "agents/spec-implementer.md:18",
         "agents/starter.md:16"
       ]
@@ -96,22 +96,28 @@
       "destination": "agents/deliverer.md:12"
     },
     {
-      "id": "a5aa20218845",
+      "id": "e2016f4e94d2",
       "source_before": "agents/deliverer.md:14",
-      "normalized": "write .nmg-sdlc/handoffs/<n>-deliver.json.",
+      "normalized": "only you push in this stage. nothing else pushes to a delivery branch except the",
       "destination": "agents/deliverer.md:14"
     },
     {
-      "id": "7d0fa4396201",
+      "id": "a5aa20218845",
       "source_before": "agents/deliverer.md:15",
-      "normalized": "success handoff only after merged + issue closed.",
+      "normalized": "write .nmg-sdlc/handoffs/<n>-deliver.json.",
       "destination": "agents/deliverer.md:15"
     },
     {
-      "id": "6a9999428371",
+      "id": "7d0fa4396201",
       "source_before": "agents/deliverer.md:16",
-      "normalized": "on success print exactly: nmgsdlchandoff: .nmg-sdlc/handoffs/<n>-deliver.json",
+      "normalized": "success handoff only after merged + issue closed.",
       "destination": "agents/deliverer.md:16"
+    },
+    {
+      "id": "6a9999428371",
+      "source_before": "agents/deliverer.md:17",
+      "normalized": "on success print exactly: nmgsdlchandoff: .nmg-sdlc/handoffs/<n>-deliver.json",
+      "destination": "agents/deliverer.md:17"
     },
     {
       "id": "a1cb491cbd52",

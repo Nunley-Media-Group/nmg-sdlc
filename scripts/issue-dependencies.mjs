@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const POSITIVE = /^[1-9]\d*$/;
 
@@ -11,9 +12,11 @@ export class IssueDependencyError extends Error {
   }
 }
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function positiveInteger(value) {
   const parsed = typeof value === 'number' ? value : POSITIVE.test(String(value ?? '').trim()) ? Number(value) : NaN;

@@ -1,0 +1,58 @@
+**Issue**: #742
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/ready-set.test.mjs
+# Generated from: specs/742-list-the-issues-ready-to-spec-or-execute-with-a-projects-orchestration-playbook/requirements.md
+Feature: List the issues ready to spec or execute
+
+  @SCN001
+  Scenario: Open issues are sorted into ready to spec and ready to execute
+    Given open issue 10 with "spec-created", a spec directory and no blocker
+    And open issue 12 without "spec-created"
+    And an open pull request 14
+    When the ready set is computed
+    Then ready.spec lists issue 12 with an empty blockedBy
+    And ready.execute lists issue 10 with its spec directory
+    And pull request 14 is in neither list
+
+  @SCN002
+  Scenario Outline: A spec-created issue that cannot run yet is blocked
+    Given open issue 13 with "spec-created"
+    And <condition>
+    When the ready set is computed
+    Then blocked lists issue 13 with reasonCode "<reasonCode>"
+    And ready.execute does not list issue 13
+
+    Examples:
+      | condition                                     | reasonCode         |
+      | issue 13 is blocked by open issue 10          | dependency_blocked |
+      | the checkout has no spec directory for 13     | spec_missing       |
+
+  @SCN003
+  Scenario: Ready issues that declare the same file overlap
+    Given ready issues 10 and 11 whose tasks both declare "src/shared.mjs"
+    When the ready set is computed
+    Then issue 10 lists an overlap with issue 11 on "src/shared.mjs"
+    And issue 11 lists an overlap with issue 10 on "src/shared.mjs"
+
+  @SCN004
+  Scenario Outline: An unreadable GitHub answer fails closed
+    Given <failure>
+    When the ready-set command runs
+    Then it prints reasonCode "ready_set_unavailable"
+    And it exits 1
+
+    Examples:
+      | failure                                    |
+      | the open-issues page request fails         |
+      | the blocked-by request for an issue fails  |
+      | origin is not a GitHub remote              |
+
+  @SCN005
+  Scenario: The orchestration playbook covers threads, handoffs, ordering and the person's decisions
+    Given the plugin's references
+    When references/projects-orchestration.md is read
+    Then it names the ready-set command
+    And it describes one thread per issue per phase, what each thread hands back, ordering by blockers and overlaps, and the decisions only the person makes

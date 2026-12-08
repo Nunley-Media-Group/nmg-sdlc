@@ -21,6 +21,10 @@ function firstGit(env) {
 }
 
 export default function setup() {
+  // The suite runs as a local session: a cloud session's CLAUDE_CODE_REMOTE would turn on GitHub-shared state (#740)
+  // for every execute test. Scenarios that need it pass their own env.
+  delete process.env.CLAUDE_CODE_REMOTE;
+  delete process.env.NMG_SDLC_SHARED_STATE;
   if (process.platform !== 'darwin' || firstGit(process.env) !== SHIM) return;
   const found = spawnSync('/usr/bin/xcrun', ['-f', 'git'], { encoding: 'utf8' });
   const real = found.status === 0 ? found.stdout.trim() : '';

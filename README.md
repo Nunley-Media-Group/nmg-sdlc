@@ -36,6 +36,8 @@ For development, load a local checkout directly instead of the installed copy:
 claude --plugin-dir /absolute/path/to/nmg-sdlc
 ```
 
+**Cloud sessions and Projects threads.** Claude Code cloud sessions, including Projects threads, load plugins only from your claude.ai account: add the `Nunley-Media-Group/nmg-plugins` marketplace and enable `nmg-sdlc` at claude.ai/customize/plugins. A local `/plugin install` and a repository's `.claude/settings.json` (marketplaces, hooks, permissions, environment) do not reach them. The hooks module does run there, but a thread's model cannot type the hooks-registered commands, so a thread runs them through `/sdlc-run` (see [Projects orchestration](#projects-orchestration)). Cloud sessions refuse GitHub GraphQL; nmg-sdlc's scripts then answer each refused `gh` command from the REST API.
+
 Stage subagents started by `/sdlc-execute` run with the supervising session's own plugins, so a controller and its stages always run the same plugin version. Before verifying a development candidate against a consumer project, start the controller session from that exact candidate; check `/plugin` to see which installation is active and avoid having an older installed copy and the checkout enabled at once.
 
 Then, in every existing consumer project, run `/sdlc-upgrade-project` and approve the relevant migrations before further SDLC work (see [Upgrading from 3.x](#upgrading-from-3x)). For a project not yet using nmg-sdlc, use `/sdlc-onboard-project` first.
@@ -142,6 +144,8 @@ A model may be a Claude alias (`haiku`, `sonnet`, `opus`, `fable`, `opusplan`, `
 ### Runtime state
 
 The plugin keeps runtime state in `.nmg-sdlc/` at the project root: `handoffs/`, `verification/`, `run.json`, `controller.lock`, `safe-recoveries.json`, `prompt-provenance/`, `plans/`, `execute/` (its `results/<uuid>.json` records hold headless run results; see [Headless runs](#headless-runs)), and `smoke-deliveries/`. Onboarding and upgrade add `.nmg-sdlc/` to `.gitignore`. These files are evidence and coordination state, never commit material.
+
+In a cloud session the container, and `.nmg-sdlc/` with it, can be reclaimed mid-run. With shared state on GitHub, the controller therefore also keeps one evidence comment per stage on the issue (marked `<!-- nmg-sdlc:evidence ... -->`, edited in place by a later run of that stage), holding only the stage, its status and the head SHA. A fresh clone whose `.nmg-sdlc/` holds no review record reads the evidence that the same GitHub account wrote: a passed review at the branch's current head is restored, printing `#N: resumed from issue evidence at review (<sha>)`, so the run goes straight to the gate. Evidence for another head is ignored. A gate result is never restored; the gate always runs again at the head. A refused write prints `#N: warning: stage evidence not saved on the issue (<reasonCode>)` once and the stage carries on.
 
 ## Set up or upgrade a project
 
@@ -306,6 +310,7 @@ By default every required validation runs before merge. A project whose full sui
 | `"tier": "change"` | Required before merge. Runs in the verify gate |
 | `"tier": "full"` | Not required before merge. Recorded as skipped by the gate, and run on demand by `/sdlc-verify-full` |
 | `"heavy": true` | The validation takes a slot from the machine-wide heavy-job pool before it runs |
+| `"requires": ["tmux"]` | Host capabilities the validation needs: `hooks`, `tmux`, `docker`, or a name the top-level `capabilities` map gives a probe command. On a host that lacks one, the validation runs nothing and is recorded as `unavailable_here`, which never passes: the gate stays incomplete and `/sdlc-verify-full` lists it apart from failures. In a Projects thread the supervisor then asks whether to run it on your own computer |
 | `"concurrent": true` | Once the required `builtin.command` validations have run (always one at a time), every applicable flagged validation starts together, so the batch takes about as long as its slowest member. Unflagged validations run one at a time. A failure does not cancel the others, a heavy one still waits for a pool slot, and results stay in manifest order |
 | `"selection": true` | On a `change`-tier `builtin.command` validation, in a manifest with a top-level `selection`: run only the tests Claude selects for the change (see [Scoped selection](#scoped-selection)) |
 | `"fallbackPaths"` | On the same kind of validation: globs of build, dependency, harness or configuration files whose reach no diff shows. The selection call is told which changed paths match them and names their tests like any other change's; they never run the full command |
@@ -639,9 +644,35 @@ Sessions for different issues do not share a checkout, do not revalidate against
 
 **Overlaps.** When the controller starts an issue it compares the files that issue's spec declares with those of the repository's in-flight issues and reports each overlap (`#N: overlaps in-flight #M (<branch>) on <files>`), in its output and in every supervised report, so the supervisor can sequence them.
 
+**Clones that share no disk.** In a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`, which includes every Claude Code Projects thread), or with `NMG_SDLC_SHARED_STATE=github`, the merge lock and the in-flight records are also shared through GitHub, because each clone's git common directory is its own. Set `NMG_SDLC_SHARED_STATE=local` to turn this off. The merge lock is the ref `refs/nmg-sdlc/merge-lock`, written only through GitHub's REST API as fast-forward-only updates, so taking it is an atomic compare-and-swap: a queue head that another clone's issue holds the lock for prints `#N: waiting for merge lock held by #M` once and checks again every 30 seconds. A lease lasts 2 hours and is renewed at each stage its holder starts; an expired lease is taken over with `#N: reclaimed merge lock from #M (lease expired)`, and leaving the queue releases it. An in-flight issue carries the `sdlc:in-flight` label and one comment marked `<!-- nmg-sdlc:in-flight -->` that records its branch and declared files, so the start-stage overlap check also names issues other clones are delivering. Delivery and any stop remove the label. When GitHub refuses the lock or the in-flight record, the run prints one warning (`#N: warning: GitHub merge lock unavailable (<reasonCode>); using this clone's merge queue only`) and continues on local state.
+
 **Heavy jobs.** Validations marked `heavy`, and worker commands run through `sdlc-heavy-pool.mjs`, share one machine-wide pool across all projects and sessions (see [Validation tiers](#validation-tiers)).
 
 After delivery from a worktree the cleanup lines read `#N: worktree cleanup: removed <branch> and fast-forwarded <default>`, or `#N: worktree cleanup skipped: <reason>` (`worktree_dirty` keeps a worktree that has uncommitted changes; `run_inside_worktree` keeps a worktree the run itself was started in).
+
+### Projects orchestration
+
+In Claude Code Projects, a coordinator conversation starts parallel threads, each a cloud session with its own clone. [`references/projects-orchestration.md`](references/projects-orchestration.md) is the playbook: one thread per issue per phase, a GitHub artifact as every handoff, ordering by blocked-by relations and overlaps, and the decisions that wait for the person.
+
+**Scheduled tasks.** [`references/scheduled-tasks.md`](references/scheduled-tasks.md) holds prompts and triggers for Claude Code scheduled tasks: execute an issue when it is labeled `spec-created`, write the spec of a new issue up to its approval card, resume stalled deliveries every 6 hours, run `/sdlc-verify-full` nightly and the retrospective weekly. None of them approves anything on the person's behalf, and each first checks that the issue is not already in flight. The sweep uses:
+
+```text
+node <plugin-root>/scripts/sdlc-stalled.mjs --project . [--idle-hours N]
+```
+
+It lists the issues labeled `sdlc:in-flight` as `stalled` (no in-flight update, stage evidence or branch commit for more than `N` hours, default 6, and no unexpired merge-lock lease) with a `resume` command, or `active`, or `unreadable`. It only reads.
+
+**Cloud environment setup.** A thread's container installs the project's tools from the cloud environment's setup script. Declare those commands once in steering (`cloud.setup`, and `cloud.session` for commands each session runs at its start; see `references/steering-schema.md`), and print the script with `node <plugin-root>/scripts/sdlc-cloud-setup.mjs --project .`. Without `cloud`, it uses `worktree.setup`. Paste the first script into the environment's setup script in Project settings. Repository hooks do not run in cloud sessions, so a thread runs the per-session script first itself.
+
+A thread runs a workflow with `/sdlc-run <workflow> [arguments]`, for example `/sdlc-run draft-issue Add CSV export`, `/sdlc-run write-spec #12` or `/sdlc-run execute #12`. It renders the same workflow the typed command would, with the decision-card gate rules of [`references/projects-gates.md`](references/projects-gates.md) ahead of it: each question becomes one decision card, each plan is posted as a document and approved with one Approve, Revise or Stop card before anything is written, and only the person's own pick counts as approval. Execute keeps its turn alive with `wait --hold` instead of relying on the hooks module to resume it, asks a decision card before any halt, and keeps the thread's progress checklist at one line per stage. In a session that has plan mode and `AskUserQuestion`, `/sdlc-run` sends you to the typed command instead; in a session with no decision tool, only `execute` runs.
+
+The coordinator asks which issues are ready with:
+
+```text
+node <plugin-root>/scripts/sdlc-ready-set.mjs --project .
+```
+
+It prints JSON with `ready.spec` (open issues without `spec-created`), `ready.execute` (open `spec-created` issues with a spec directory and no open blocker, each with `specDir` and `overlaps`, the other ready issues whose specs declare the same files) and `blocked` (`spec-created` issues with `reasonCode` `dependency_blocked` or `spec_missing`). Every row carries `number`, `title` and the open `blockedBy` numbers. It reads GitHub only through the REST API, taking the repository from the `origin` remote, so it works in cloud sessions where `gh` GraphQL commands are unavailable. When GitHub cannot be read it prints `ready_set_unavailable` and exits 1.
 
 ## Verification and terminal delivery
 
@@ -655,6 +686,10 @@ Normally execute runs these stages. Use standalone verification only on an alrea
 Verification records identity-bound deterministic results in `.nmg-sdlc/verification/42.json` and a committed `verification-report.md` in the issue spec. Missing, duplicate, unknown, failed, incomplete, stale, or improperly skipped required results cannot pass. A project that deliberately declares zero validations has complete zero-result coverage, not an invented test pass. `PR Evidence Pending` is permitted only when local obligations pass and explicitly declared PR-only evidence remains.
 
 Delivery rechecks immutable evidence at the exact head. It uses non-force pushes and retains both required and unfiltered checks. Missing, registering, queued, or pending required/declared checks—including `BLOCKED` attributable to that incomplete CI evidence—remain in an unbounded 30-second observation loop. Explicit check failure and proven human-review, mergeability, or non-CI policy blockers take their existing remediation or failure routes. Merge occurs only after a fresh exact-head snapshot has terminal-successful checks and `CLEAN` merge readiness. Unexpected PR/head identity is a reconciliation failure, not permission to open another PR or merge a different commit.
+
+**Delivery branches belong to the controller.** Nothing pushes to a delivery branch except the stage workers the controller starts: a session's own pull-request auto-fix, a reviewer bot's suggested commit, or a fix by hand would move the head under the controller and void the evidence the gate checked. In a Projects thread, pull-request activity on a delivery branch is information for the supervisor: the deliver stage still waits on checks with its 30-second loop, fixes bot review threads and CI failures through the controller's remediation, and stops for a person on a human review; the thread's own pull-request auto-fix never acts on it.
+
+**Gate commit status.** When shared state is on GitHub (every Claude Code cloud session, or `NMG_SDLC_SHARED_STATE=github`), the controller also posts the pre-merge gate's state on the head it ran at as the commit status `nmg-sdlc/gate` through the REST statuses API: `pending` when the gate starts, `success` or `failure` when it finishes, and `error` when it was cut off. A refused write prints `#N: warning: gate commit status not posted (<reasonCode>)` once and delivery continues. To make GitHub itself refuse a merge without a green gate, add a branch ruleset on the default branch that requires the `nmg-sdlc/gate` status. Every pull request into that branch then needs it, including spec-only and hand-made ones, so add it only where all merges go through `/sdlc-execute` or give those a bypass actor. Anyone with write access can post a commit status, so this guards against accidents and stray automation, the same bar as the hooks module's merge guard, which still runs in sessions where hooks do.
 
 **Done means:** the persisted PR is `MERGED` at the persisted expected head, the GitHub issue is `CLOSED`, the delivery handoff is passed, and local default-branch synchronization/cleanup completes. An open PR, green local tests, or a printed success sentence proves less than that.
 
@@ -737,8 +772,9 @@ Status is read-only: current branch/spec, verification, GitHub issue/PR state, a
 | `/sdlc-open-pr #N` | Deliver an already-verified issue branch through merge and closure |
 | `/sdlc-verify-full [REF]`, `/sdlc-verify-full check --action NAME --commit REF` | Run the full-tier validations against a ref (the remote default branch when omitted) and record the result per commit, or answer whether a commit is full-green for a steering-named action |
 | `/sdlc-run-retro` | Interactive retrospective from defect specs into project learnings |
+| `/sdlc-run <workflow> [arguments]` | Run `draft-issue`, `write-spec`, `execute`, `onboard-project`, `upgrade-project`, `steering` or `run-retro` from a session without plan mode, such as a Projects thread, with decision cards as its gates |
 
-`start-issue`, `write-code`, `simplify`, and `address-pr-comments` are internal workflow stages/guidance, not additional public slash commands. Interactive commands and `/sdlc-execute` are registered by the hooks module `hooks/register.ts`; the other automated commands are the plugin command files in `commands/`. Workflow bundles are rendered from the plugin's `workflows/` directory.
+`start-issue`, `write-code`, `simplify`, and `address-pr-comments` are internal workflow stages/guidance, not additional public slash commands. Interactive commands and `/sdlc-execute` are registered by the hooks module `hooks/register.ts`; the other automated commands and `/sdlc-run` are the plugin command files in `commands/`. Workflow bundles are rendered from the plugin's `workflows/` directory.
 
 ## Versioning and contribution gates
 

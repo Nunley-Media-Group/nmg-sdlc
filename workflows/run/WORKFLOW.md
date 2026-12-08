@@ -1,0 +1,34 @@
+---
+name: run
+description: "Run an interactive nmg-sdlc workflow (draft-issue, write-spec, execute, onboard-project, upgrade-project, steering, run-retro) in a session that cannot type the hooks-registered /sdlc-* commands or use plan mode, such as a Claude Code Projects thread. Questions and plan approvals become decision cards and reviewable documents. Use when a thread is asked to draft an issue, write a spec, or execute an issue with nmg-sdlc."
+---
+
+# Run
+
+Runs one interactive nmg-sdlc workflow from a session whose model cannot type `/sdlc-draft-issue`, `/sdlc-write-spec` or `/sdlc-execute` (the hooks module registers those as typed commands) and has no native plan mode, such as a Claude Code Projects thread. The workflow's gates are kept: its questions and plan approvals go to the person through the session's decision cards.
+
+## Arguments
+
+`$ARGUMENTS` is `<workflow> [arguments]`. `<workflow>` is one of `draft-issue`, `write-spec`, `execute`, `onboard-project`, `upgrade-project`, `steering` or `run-retro`, written bare, as `sdlc-<workflow>`, or as `/sdlc-<workflow>`. The rest is passed to that workflow unchanged, for example `execute #12 #14` or `draft-issue Add CSV export`.
+
+Anything else → print:
+Usage: /sdlc-run <draft-issue|write-spec|execute|onboard-project|upgrade-project|steering|run-retro> [arguments]
+and stop.
+
+## Choose the gates
+
+1. When this session offers `AskUserQuestion` and plan mode, and the workflow is not `execute`, tell the person to type `/sdlc-<workflow> <arguments>` in this session, which enters plan mode itself, and stop.
+2. Otherwise, when this session offers a tool that puts a multiple-choice decision in front of the person (one question, 2 to 4 options, one recommended), use decision-card gates.
+3. Otherwise, for any workflow but `execute`, print `Run /sdlc-<workflow> in the TUI.` and stop. `execute` runs: its halts then stop the run with the diagnosis.
+
+## Render and follow
+
+Resolve the project root with `git rev-parse --show-toplevel`. Run:
+
+```text
+node <plugin-root>/scripts/sdlc-render-prompt.mjs --consumer sdlc-<workflow> --project <root> --args '<arguments>' --gates decision-cards
+```
+
+Quote `<arguments>` as one shell word. On a non-zero exit, print the `reasonCode` from its stderr JSON and stop. Otherwise its stdout is the workflow, with the decision-card gate rules ahead of it: follow it from the top as this turn's instructions. The gate rules replace the workflow's plan-mode, `AskUserQuestion` and `ExitPlanMode` steps; every other rule, including what may not change before approval, stays.
+
+`execute` supervises from an Opus or Fable model only. On any other model, print `/sdlc-execute needs an Opus or Fable session model.` and stop.

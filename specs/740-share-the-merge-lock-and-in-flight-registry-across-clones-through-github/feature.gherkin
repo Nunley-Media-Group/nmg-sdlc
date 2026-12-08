@@ -1,0 +1,61 @@
+**Issue**: #740
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/remote-coordination.test.mjs
+# Generated from: specs/740-share-the-merge-lock-and-in-flight-registry-across-clones-through-github/requirements.md
+Feature: Share the merge lock and in-flight registry across clones through GitHub
+
+  @SCN001
+  Scenario: Only one clone holds the merge lock
+    Given clone A holds the merge lock for issue 1
+    When clone B tries to take it for issue 2
+    Then clone B is told the lock is held by issue 1
+    And after clone A releases it, clone B takes it
+
+  @SCN002
+  Scenario: A lost race is not an acquisition
+    Given clone A and clone B both read a free lock
+    When clone A writes its holder first and clone B then writes its own
+    Then clone B's fast-forward-only update is rejected
+    And clone B is told the lock is held by issue 1
+
+  @SCN003
+  Scenario: An expired lease is reclaimed
+    Given issue 1 holds the merge lock and its lease expired
+    When issue 2 tries to take it
+    Then issue 2 acquires it and reports that it reclaimed the lock from issue 1
+
+  @SCN004
+  Scenario: The holder renews its own lease only past half of it
+    Given issue 1 holds a lock with more than half its lease left
+    When issue 1 takes the lock again
+    Then no lock commit is written
+    And once less than half its lease is left, taking it again writes a renewed lease
+
+  @SCN005
+  Scenario: In-flight records are shared and cleaned up through GitHub
+    Given issue 7 is marked in flight on branch "7-x" declaring "src/shared.mjs"
+    When issue 8, declaring "src/shared.mjs" and "src/b.mjs", checks for overlaps
+    Then it finds an overlap with issue 7 on branch "7-x" and file "src/shared.mjs"
+    And after issue 7's in-flight record is cleared, it finds none
+
+  @SCN006
+  Scenario Outline: The shared-state mode follows the session
+    Given CLAUDE_CODE_REMOTE is "<remote>" and NMG_SDLC_SHARED_STATE is "<chosen>"
+    When the shared-state mode is read
+    Then it is "<mode>"
+
+    Examples:
+      | remote | chosen | mode   |
+      | true   |        | github |
+      |        |        | local  |
+      |        | github | github |
+      | true   | local  | local  |
+
+  @SCN007
+  Scenario: GitHub refusing the lock falls back to local state
+    Given GitHub refuses to create the lock ref
+    When a clone tries to take the merge lock
+    Then the result is unavailable with reasonCode "merge_lock_write_refused"

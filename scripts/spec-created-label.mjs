@@ -4,15 +4,18 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isCliEntry } from './plugin-controller-path.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const SPEC_CREATED_LABEL = 'spec-created';
 
 const LABEL_DESCRIPTION = 'Has an nmg-sdlc spec package';
 const REQUIRED_SPEC_FILES = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function commandError(message, result) {
   const error = new Error(message);

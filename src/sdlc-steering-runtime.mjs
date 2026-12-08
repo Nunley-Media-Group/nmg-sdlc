@@ -6,11 +6,13 @@ import { ALLOWED_CONSUMERS, ALLOWED_SLOTS } from "./sdlc-prompt-snippets.mjs";
 
 const TOP_KEYS = ["schemaVersion", "runtimeVersion", "managedFiles", "modules", "snippets", "extensions", "validations"];
 // Optional manifest keys: absent ones change nothing.
-export const OPTIONAL_TOP_KEYS = Object.freeze(["worktree", "changelog", "fullGreen", "selection", "surfaces"]);
+export const OPTIONAL_TOP_KEYS = Object.freeze(["worktree", "changelog", "fullGreen", "selection", "surfaces", "cloud", "capabilities"]);
+/** Host capabilities a validation may require without a steering probe (#746). */
+export const BUILTIN_CAPABILITIES = Object.freeze(["hooks", "tmux", "docker"]);
 const SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coveragePaths"]);
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9.-]*$/;
 export const SELECTION_TAKES_A_PROMPT = "selection takes a prompt: declare the top-level selection object and set selection: true on change-tier builtin.command validations";
-const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "afterCoverage", "fallbackPaths", "preparedBy"];
+const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "afterCoverage", "fallbackPaths", "preparedBy", "requires"];
 /** The only `preparedBy` value: the validation needs preparation only the verify worker performs, so implement leaves it. */
 export const PREPARED_BY_VERIFY = "verify";
 export const VALIDATION_TIERS = Object.freeze(["change", "full"]);
@@ -154,7 +156,27 @@ function optionalManifest(manifest) {
     if (!Array.isArray(value) || value.length === 0 || !value.every(valid)) fail("steering_manifest_invalid", "surfaces");
     surfaces = value.map((surface) => Object.freeze({ id: surface.id, sources: Object.freeze([...surface.sources]), validations: Object.freeze([...(surface.validations ?? [])]) }));
   }
-  return { worktree, changelogFragments, fullGreenActions: Object.freeze(fullGreenActions), selection, surfaces: Object.freeze(surfaces) };
+  // `cloud`: commands a cloud environment's setup script runs once (`setup`) and commands each cloud session runs at its
+  // start (`session`), in the same `{ program, args, cwd?, env? }` form, so no secret or environment value is stored (#748).
+  let cloud = null;
+  if (Object.hasOwn(manifest, "cloud")) {
+    const value = manifest.cloud;
+    const commands = (list) => Array.isArray(list) && list.length > 0 && list.every(validCommand);
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length === 0
+      || Object.keys(value).some((key) => !["setup", "session"].includes(key))
+      || ["setup", "session"].some((key) => Object.hasOwn(value, key) && !commands(value[key]))) fail("steering_manifest_invalid", "cloud");
+    cloud = Object.freeze({ setup: Object.freeze([...(value.setup ?? [])]), session: Object.freeze([...(value.session ?? [])]) });
+  }
+  // `capabilities`: project-named host capabilities a validation may require, each with the probe command that exits 0
+  // where the capability is present (#746). Built-in names cannot be redefined.
+  let capabilities = {};
+  if (Object.hasOwn(manifest, "capabilities")) {
+    const value = manifest.capabilities;
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length === 0
+      || Object.entries(value).some(([name, probe]) => !ID_RE.test(name) || BUILTIN_CAPABILITIES.includes(name) || !validCommand(probe))) fail("steering_manifest_invalid", "capabilities");
+    capabilities = Object.fromEntries(Object.entries(value).map(([name, probe]) => [name, Object.freeze({ ...probe })]));
+  }
+  return { worktree, changelogFragments, fullGreenActions: Object.freeze(fullGreenActions), selection, surfaces: Object.freeze(surfaces), cloud, capabilities: Object.freeze(capabilities) };
 }
 
 function validateWhen(when) {
@@ -280,6 +302,9 @@ export async function loadSteeringRuntime(projectRoot, { manifestPath = "steerin
     if (Object.hasOwn(record, "heavy") && typeof record.heavy !== "boolean") fail("steering_validation_invalid", "heavy");
     if (Object.hasOwn(record, "concurrent") && typeof record.concurrent !== "boolean") fail("steering_validation_invalid", "concurrent");
     if (Object.hasOwn(record, "preparedBy") && record.preparedBy !== PREPARED_BY_VERIFY) fail("steering_validation_invalid", "preparedBy");
+    if (Object.hasOwn(record, "requires") && (!Array.isArray(record.requires) || record.requires.length === 0
+      || new Set(record.requires).size !== record.requires.length
+      || !record.requires.every((name) => BUILTIN_CAPABILITIES.includes(name) || Object.hasOwn(optional.capabilities, name)))) fail("steering_validation_invalid", "requires");
     validateSelection(record, optional.selection);
     const { timeoutMs: _legacyTimeoutMs, ...validation } = record;
     validations.push(Object.freeze(validation));
@@ -308,7 +333,7 @@ export function validationTier(validation) {
 /** Reads only the optional manifest settings (worktree commands, changelog fragments, full-green actions), validated. */
 export function readManifestOptions(projectRoot) {
   const path = resolve(projectRoot, "steering/manifest.json");
-  if (!existsSync(path)) return { worktree: null, changelogFragments: null, fullGreenActions: Object.freeze([]), selection: null, surfaces: Object.freeze([]) };
+  if (!existsSync(path)) return { worktree: null, changelogFragments: null, fullGreenActions: Object.freeze([]), selection: null, surfaces: Object.freeze([]), cloud: null, capabilities: Object.freeze({}) };
   let manifest;
   try { manifest = JSON.parse(readFileSync(path, "utf8")); } catch { fail("steering_manifest_invalid"); }
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) fail("steering_manifest_invalid");

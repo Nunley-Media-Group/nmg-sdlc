@@ -42,6 +42,7 @@ import { TEST_LAYER_TYPES } from './test-layers.mjs';
 import { applyTestLayers, detectTestLayers, runTestLayersCli, TEST_LAYERS_COMMANDS } from './upgrade-test-layers.mjs';
 import { detectVerificationScope } from './verification-scope.mjs';
 import { detectTrustedGate } from './trusted-gate.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const VERIFICATION_SCOPE_SCRIPT = fileURLToPath(new URL('./verification-scope.mjs', import.meta.url));
 const TRUSTED_GATE_SCRIPT = fileURLToPath(new URL('./trusted-gate.mjs', import.meta.url));
@@ -1456,9 +1457,11 @@ function applyAgentsToClaudeMd(root, item) {
 // buffer at about two hundred issues; an overflow would read as an unreadable listing.
 const MAX_COMMAND_OUTPUT_BYTES = 256 * 1024 * 1024;
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', maxBuffer: MAX_COMMAND_OUTPUT_BYTES, ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function dependencyGraphDigest(graph) {
   const payload = {

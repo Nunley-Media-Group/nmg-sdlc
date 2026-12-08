@@ -166,7 +166,10 @@
           "CI"
         ]
       },
-      "tier": "change"
+      "tier": "change",
+      "requires": [
+        "hooks"
+      ]
     },
     {
       "id": "repository.nmg-sdlc-smoke",
@@ -182,7 +185,10 @@
           "need": "Add one small, new, self-contained capability to this project that no existing issue or spec covers. Keep it to a single issue.",
           "record": ".nmg-sdlc/smoke/provisioned.json"
         }
-      }
+      },
+      "requires": [
+        "tmux"
+      ]
     },
     {
       "id": "repository.tests.full",
@@ -224,7 +230,10 @@
           "CI"
         ]
       },
-      "tier": "full"
+      "tier": "full",
+      "requires": [
+        "hooks"
+      ]
     },
     {
       "id": "repository.nmg-sdlc-smoke.full",
@@ -241,7 +250,10 @@
           "record": ".nmg-sdlc/smoke/provisioned.json"
         }
       },
-      "tier": "full"
+      "tier": "full",
+      "requires": [
+        "tmux"
+      ]
     },
     {
       "id": "repository.contract-tests",
@@ -704,6 +716,13 @@
       "sources": [
         "workflows/verify-full/**",
         "commands/sdlc-verify-full.md"
+      ]
+    },
+    {
+      "id": "run",
+      "sources": [
+        "workflows/run/**",
+        "commands/sdlc-run.md"
       ]
     },
     {

@@ -12,6 +12,27 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.53.0] - 2026-12-08
+
+### Added
+
+- In a Claude Code cloud session, or with `NMG_SDLC_SHARED_STATE=github`, `/sdlc-execute` shares its merge lock (`refs/nmg-sdlc/merge-lock`, a compare-and-swap ref written through GitHub's REST API) and its in-flight records (the `sdlc:in-flight` label and a marked issue comment) through GitHub, so clones that share no disk, such as parallel Projects threads, merge one at a time and see each other's file overlaps (#740)
+- `node scripts/sdlc-ready-set.mjs --project .` lists the open issues that can get a spec now, the `spec-created` issues that can be executed now with their file overlaps, and the blocked ones, reading GitHub only through its REST API; `references/projects-orchestration.md` describes how a Claude Code Projects coordinator runs nmg-sdlc as one thread per issue per phase (#742)
+- `/sdlc-run <workflow> [arguments]` runs `draft-issue`, `write-spec`, `execute`, `onboard-project`, `upgrade-project`, `steering` or `run-retro` from a session whose model cannot type the hooks-registered commands, such as a Claude Code Projects thread; the README says how cloud sessions get the plugin from the claude.ai account (#738)
+- In a session with decision cards but no plan mode, interactive workflows ask each question as a decision card, post the plan for review and wait for an Approve, Revise or Stop card from the person before any change, and `/sdlc-execute` asks a card before it halts, keeps its turn alive with `wait --hold` and keeps its progress on the session checklist (#739)
+- With shared state on GitHub, the controller posts the pre-merge gate's state on the head it ran at as the commit status `nmg-sdlc/gate` (`pending`, `success`, `failure` or `error`), so a branch ruleset can require it; a refused write warns and never fails delivery (#747)
+- Steering's optional `cloud` key declares the commands a Claude Code cloud environment installs once (`setup`) and each session runs (`session`); `node scripts/sdlc-cloud-setup.mjs --project .` prints them as the environment's setup script, falling back to `worktree.setup`, and onboard and upgrade point to it (#748)
+- With shared state on GitHub, the controller keeps one evidence comment per passed stage on the issue (stage, status and head SHA only); a fresh clone, such as a new session after a reclaimed container, restores a passed review at the branch's current head from this account's evidence and goes straight to the gate, which always runs again (#741)
+- `node scripts/sdlc-stalled.mjs --project . [--idle-hours N]` lists the deliveries labeled `sdlc:in-flight` that have gone quiet (no in-flight update, stage evidence or branch commit for more than N hours, default 6, and no unexpired merge-lock lease) with a resume command, and the active and unreadable ones; it only reads (#750)
+- `references/scheduled-tasks.md` holds Claude Code scheduled-task templates: execute on `spec-created`, write-spec for a new issue up to its approval card, a stalled-delivery sweep every 6 hours, nightly `/sdlc-verify-full` and a weekly retrospective, each guarded against issues already in flight and none approving anything for the person (#749)
+- A validation can declare the host capabilities it needs with `requires` (`hooks`, `tmux`, `docker`, or a name the new top-level `capabilities` map gives a probe command). On a host that lacks one it runs nothing and is recorded incomplete as `unavailable_here`, so it never passes; `/sdlc-verify-full` lists such validations apart from failures, and this repository's plugin tests require `hooks` and its smoke requires `tmux` (#746)
+- Only the stage workers push to a delivery branch: the execute workflow, the deliver agent, the orchestration playbook and the README say so, and in a Projects thread pull-request activity on a delivery branch is information for the supervisor, a human review that asks for changes becomes a decision card, and the thread's own pull-request auto-fix never acts on it (#745)
+
+### Fixed
+
+- nmg-sdlc's scripts work in Claude Code cloud sessions, which refuse GitHub GraphQL: a `gh` command refused for GraphQL (`repo view`, `issue view`, `pr view`, `pr checks`, `pr list`, `pr ready`, the review-thread query and others) is answered again from GitHub's REST API in the same shape, and every other command runs exactly as before (#743)
+- The merge guard no longer reads the body of a here-document, such as a commit message that mentions `gh pr merge`, as a command (#738)
+
 ## [4.52.0] - 2026-12-08
 
 ### Added

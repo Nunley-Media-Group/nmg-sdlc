@@ -13,6 +13,7 @@ import { runSteeringValidations } from '../src/sdlc-verification-runtime.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { gitCommonDir } from './sdlc-shared-state.mjs';
 import { runWorktreeCommand } from './sdlc-worktree.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const USAGE = [
   'Usage: node scripts/sdlc-verify-full.mjs run [--ref REF] [--project DIR]',
@@ -21,9 +22,11 @@ const USAGE = [
 const SHA = /^[0-9a-f]{40}$/;
 export const FULL_RECORDS_ENV = 'NMG_SDLC_FULL_RECORDS_DIR';
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 function ok(result) { return result && !result.error && result.status === 0; }
 function fail(reasonCode, detail = '') {
   return Object.assign(new Error(detail ? `${reasonCode}: ${detail}` : reasonCode), { reasonCode });
@@ -104,13 +107,17 @@ export async function runFullVerification({ projectRoot = process.cwd(), ref, ru
     run('git', ['worktree', 'prune'], { cwd: root });
   }
   const ran = artifact.results.filter((result) => result.applicable);
-  const failing = ran.filter((result) => result.required && result.effectiveStatus !== 'passed');
+  // A validation this host cannot run is reported apart from failures, and as not run (#746); it still keeps the run from passing.
+  const unavailable = ran.filter((result) => Array.isArray(result.unavailableHere?.missing));
+  const failing = ran.filter((result) => result.required && result.effectiveStatus !== 'passed' && !unavailable.includes(result));
   const status = artifact.ceiling === null ? 'passed' : artifact.ceiling === 'Fail' ? 'failed' : 'incomplete';
   const since = status === 'passed' ? null : commitsSinceLastGreen(root, commit, { run, env });
   const record = {
     schemaVersion: 1, commit, ref: named, status, generatedAt: now().toISOString(),
     ...(artifact.runtimeError ? { runtimeError: artifact.runtimeError } : {}),
-    results: ran.map((result) => ({ id: result.id, required: result.required, status: result.effectiveStatus,
+    results: ran.map((result) => ({ id: result.id, required: result.required,
+      status: unavailable.includes(result) ? 'unavailable_here' : result.effectiveStatus,
+      ...(unavailable.includes(result) ? { missing: result.unavailableHere.missing } : {}),
       summary: String(result.result?.summary ?? '').slice(0, 2000), tier: result.tier ?? null, ...(result.heavy ? { heavy: result.heavy } : {}) })),
     ...(status === 'passed' ? {} : { lastGreen: since?.lastGreen ?? null, sinceLastGreen: since?.commits ?? null,
       ...(since ? {} : { reason: 'no_green_record' }) }),
@@ -122,6 +129,7 @@ export async function runFullVerification({ projectRoot = process.cwd(), ref, ru
   return {
     ok: status === 'passed', commit, ref: named, status, record: path, validations: record.results.length,
     failing: failing.map((result) => ({ id: result.id, status: result.effectiveStatus, summary: String(result.result?.summary ?? '').slice(0, 500) })),
+    ...(unavailable.length ? { unavailableHere: unavailable.map((result) => ({ id: result.id, missing: result.unavailableHere.missing })) } : {}),
     ...(artifact.runtimeError ? { runtimeError: artifact.runtimeError } : {}),
     ...(status === 'passed' ? {} : { lastGreen: record.lastGreen, sinceLastGreen: record.sinceLastGreen,
       ...(record.reason ? { reason: record.reason } : {}) }),

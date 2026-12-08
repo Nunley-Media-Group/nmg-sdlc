@@ -17,12 +17,15 @@ import { parseIssueBranch } from './sdlc-status.mjs';
 import { canonicalJson, resolveSteeringPath } from '../src/sdlc-steering-runtime.mjs';
 import { rejectionOf, rejectionSummary } from '../src/sdlc-test-selection.mjs';
 import { changedPaths, evaluateCondition, runsInTier, validationResultCoverage } from '../src/sdlc-verification-runtime.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const USAGE = 'Usage: node scripts/sdlc-finalize-verification.mjs --issue N --spec specs/N-SLUG [--queue-gate] [--controller-run-id ID]';
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function commandSucceeded(result) {
   return result && !result.error && result.status === 0;

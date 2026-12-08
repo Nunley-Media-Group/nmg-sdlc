@@ -1,0 +1,26 @@
+**Issue**: #750
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/stalled-sweep.test.mjs
+# Generated from: specs/750-resume-stalled-cloud-deliveries-on-a-schedule/requirements.md
+Feature: Resume stalled cloud deliveries on a schedule
+
+  @SCN001
+  Scenario: Quiet in-flight deliveries are stalled, with a resume command
+    Given an in-flight issue with no activity for longer than the threshold
+    When the sweep runs
+    Then it is listed as stalled with its evidence stages and resume command
+
+  @SCN002
+  Scenario: A lock holder or a recently active issue is never stalled
+    Given an in-flight issue that holds the merge lock, and one with a recent branch commit
+    When the sweep runs
+    Then both are active with their reasons
+
+  @SCN003
+  Scenario: Unreadable issues are reported and nothing is written
+    Given an in-flight issue whose comments cannot be read
+    When the sweep runs
+    Then it is listed as unreadable and the sweep made only GET requests

@@ -26,7 +26,7 @@ describe('@SCN020 Claude Code plugin commands', () => {
       'sdlc-upgrade-project', 'sdlc-steering', 'sdlc-run-retro', 'sdlc-execute',
     ]);
     expect(AUTOMATED_COMMANDS.map(([name]) => name)).toEqual([
-      'sdlc-status', 'sdlc-verify-code', 'sdlc-open-pr', 'sdlc-verify-full',
+      'sdlc-status', 'sdlc-verify-code', 'sdlc-open-pr', 'sdlc-verify-full', 'sdlc-run',
     ]);
     expect(DIRECT_COMMANDS).toEqual(['sdlc-execute']);
   });
@@ -71,7 +71,7 @@ describe('@SCN020 Claude Code plugin commands', () => {
     const models = Object.fromEntries(AUTOMATED_COMMANDS.map(([name]) => [
       name, read(`commands/${name}.md`).match(/^---\n[\s\S]*?^model: (\S+)$[\s\S]*?^---$/m)?.[1],
     ]));
-    expect(models).toEqual({ 'sdlc-status': 'haiku', 'sdlc-verify-code': 'opus', 'sdlc-open-pr': 'haiku', 'sdlc-verify-full': 'haiku' });
+    expect(models).toEqual({ 'sdlc-status': 'haiku', 'sdlc-verify-code': 'opus', 'sdlc-open-pr': 'haiku', 'sdlc-verify-full': 'haiku', 'sdlc-run': 'opus' });
   });
 
   it('declares effort only for the automated commands that set one', () => {

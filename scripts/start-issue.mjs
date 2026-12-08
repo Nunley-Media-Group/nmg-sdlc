@@ -12,6 +12,7 @@ import {
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { untrackNmgSdlcRuntime } from './nmg-sdlc-ignore.mjs';
 import { ensureWorktree } from './sdlc-worktree.mjs';
+import { withRestFallback } from '../src/gh-rest.mjs';
 
 const USAGE = 'Usage: node scripts/start-issue.mjs --issue N';
 
@@ -22,9 +23,11 @@ export function slugFromTitle(title) {
     .replace(/^-+|-+$/g, '') || 'issue';
 }
 
-function defaultRun(command, args, options = {}) {
+function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
 }
+// Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
+const defaultRun = withRestFallback(spawnDefaultRun);
 
 function handoffFor(issue, status, summary, reasonCode = null, branch = null, head = null, worktree = null) {
   const h = {

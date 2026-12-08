@@ -21,6 +21,7 @@ export const AUTOMATED_COMMANDS = [
   ["sdlc-verify-code", "verify-code", "Verify implementation against the approved spec"],
   ["sdlc-open-pr", "open-pr", "Deliver verified work through exact-head PR merge"],
   ["sdlc-verify-full", "verify-full", "Run full-tier validations against a named ref"],
+  ["sdlc-run", "run", "Run an interactive nmg-sdlc workflow from a Projects thread through decision cards"],
 ];
 
 // The Claude Code model alias each nmg-sdlc command runs on, except `/sdlc-execute`,
@@ -32,6 +33,7 @@ export const SDLC_MODELS = Object.freeze({
     "sdlc-status": "haiku",
     "sdlc-open-pr": "haiku",
     "sdlc-verify-full": "haiku",
+    "sdlc-run": "opus",
     "sdlc-verify-code": "opus",
     "sdlc-draft-issue": "opus",
     "sdlc-write-spec": "opus",
@@ -585,11 +587,36 @@ function mergeInvocation(words) {
  * Text inside quotes is never a separator, and a command that merges nothing, including the controller and
  * publication helper commands, yields `[]`.
  */
+const HEREDOC_RE = /<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/g;
+
+/**
+ * `command` with every here-document body removed: the lines after a `<<WORD`, `<<'WORD'`, `<<"WORD"` or `<<-WORD`
+ * operator up to its delimiter line. A body is data for the command, never a command, so text such as a commit
+ * message that mentions `gh pr merge` is not read as a merge (#738).
+ */
+export function stripHeredocBodies(command) {
+  if (typeof command !== "string" || !command.includes("<<")) return command;
+  const lines = command.split("\n");
+  const kept = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    kept.push(line);
+    const pending = [...line.matchAll(HEREDOC_RE)].filter((match) => line[match.index + 2] !== "<");
+    for (const match of pending) {
+      const stripTabs = match[1] === "-";
+      const delimiter = match[3];
+      index += 1;
+      while (index < lines.length && (stripTabs ? lines[index].replace(/^\t+/, "") : lines[index]) !== delimiter) index += 1;
+    }
+  }
+  return kept.join("\n");
+}
+
 export function mergeGuardInvocations(command) {
   if (typeof command !== "string") return [];
   const invocations = [];
   let cwd = null;
-  for (const words of commandWordLists(command)) {
+  for (const words of commandWordLists(stripHeredocBodies(command))) {
     const moved = changedDirectory(words, cwd);
     if (moved !== undefined) cwd = moved;
     const invocation = mergeInvocation(words);
