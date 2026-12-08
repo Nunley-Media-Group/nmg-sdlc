@@ -117,6 +117,43 @@ function identity(projectRoot, specDir, runtime, validation) {
   const headSha = headShaOf(projectRoot);
   return Object.freeze({ headSha, ...dirtyIdentity(projectRoot), specHash: specDir ? specHash(specDir) : null, steeringHash: runtime.steeringHash, validationConfigHash: hash(canonicalJson(validation)) });
 }
+// --- Host requirements (#746) -------------------------------------------------------------------------------------
+
+const BUILTIN_PROBES = Object.freeze({
+  // The nmg-sdlc hooks module sets NMG_SDLC_PLUGIN_ROOT at session start, so its presence means hooks modules run here.
+  hooks: (env) => typeof env.NMG_SDLC_PLUGIN_ROOT === "string" && env.NMG_SDLC_PLUGIN_ROOT !== "" ? { program: "claude", args: ["--version"] } : null,
+  tmux: () => ({ program: "tmux", args: ["-V"] }),
+  docker: () => ({ program: "docker", args: ["info"] }),
+});
+const capabilityCache = new Map();
+
+/**
+ * The capabilities in `requires` this host lacks. A built-in is probed by its fixed command; a project capability by
+ * the probe steering names, run from the project root. A probe that exits 0 within 20 s means present. Results are
+ * cached per process and project.
+ */
+export function missingCapabilities(runtime, requires, { env = process.env, probe = spawnSync } = {}) {
+  const missing = [];
+  for (const name of requires ?? []) {
+    const key = `${runtime?.projectRoot ?? ""}\0${name}`;
+    if (!capabilityCache.has(key)) {
+      const command = Object.hasOwn(BUILTIN_PROBES, name) ? BUILTIN_PROBES[name](env) : runtime?.capabilities?.[name] ?? null;
+      let present = false;
+      if (command) {
+        try {
+          const result = probe(command.program, command.args ?? [], {
+            cwd: resolve(runtime?.projectRoot ?? ".", command.cwd ?? "."), encoding: "utf8", timeout: 20_000, stdio: "ignore",
+          });
+          present = result?.status === 0;
+        } catch { present = false; }
+      }
+      capabilityCache.set(key, present);
+    }
+    if (!capabilityCache.get(key)) missing.push(name);
+  }
+  return missing;
+}
+
 function resultEnvelope(status, summary, requestIdentity, evidence = []) { return { schemaVersion: 1, status, summary, identity: requestIdentity, evidence }; }
 function validateProviderResult(result, requestIdentity) {
   if (!result || typeof result !== "object" || Array.isArray(result) || Object.keys(result).sort().join("\0") !== ["evidence", "identity", "schemaVersion", "status", "summary"].sort().join("\0") || result.schemaVersion !== 1 || !RESULT_STATUSES.has(result.status) || typeof result.summary !== "string" || !result.summary || !Array.isArray(result.evidence)) fail("steering_result_invalid");
@@ -775,6 +812,13 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
             && comparableRequest(earlier.entry.request) === comparableRequest(request)) {
             return { ...base(validation), applicable: true, effectiveStatus: "passed", ...recorded,
               reused: { generatedAt: earlier.generatedAt }, request, result: earlier.entry.result };
+          }
+          // A validation whose host requirement is missing runs nothing and is never passed: it stays incomplete.
+          const missing = missingCapabilities(runtime, validation.requires);
+          if (missing.length > 0) {
+            const summary = `unavailable_here: this host lacks ${missing.join(", ")}`;
+            return { ...base(validation), applicable: true, effectiveStatus: "incomplete", ...recorded, unavailableHere: { missing }, request,
+              result: resultEnvelope("incomplete", summary, request.identity, [{ kind: "host", summary }]) };
           }
           if (validation.heavy === true) {
             held = await acquireSlot({ label: whole ? `${validation.id} (full)` : `${validation.id} (#${issue})`, projectRoot: root, issue: whole ? null : Number(issue), signal });

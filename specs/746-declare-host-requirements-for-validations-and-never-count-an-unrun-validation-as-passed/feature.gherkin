@@ -1,0 +1,32 @@
+**Issue**: #746
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/host-requirements.test.mjs
+# Generated from: specs/746-declare-host-requirements-for-validations-and-never-count-an-unrun-validation-as-passed/requirements.md
+Feature: Declare host requirements for validations and never count an unrun validation as passed
+
+  @SCN001
+  Scenario: Steering accepts known requirements and rejects others
+    Given a steering manifest whose validations declare requires
+    When it is loaded
+    Then built-in and declared capabilities are accepted, and unknown, duplicate or redefined ones fail
+
+  @SCN002
+  Scenario: Missing capabilities are found by probing
+    Given built-in and project probes that succeed or fail
+    When the missing capabilities are computed
+    Then only those whose probe failed are missing
+
+  @SCN003
+  Scenario: An unavailable validation is never passed, and full verification lists it apart
+    Given the verification runner and the full verification command
+    When a required capability is missing
+    Then the validation is incomplete with unavailableHere, and full verification lists it under unavailableHere, not failing
+
+  @SCN004
+  Scenario: This repository declares its requirements and the docs describe them
+    Given this repository's steering and docs
+    When they are read
+    Then plugin-tests require hooks, smoke requires tmux, and the schema, README and gate rules describe requires
