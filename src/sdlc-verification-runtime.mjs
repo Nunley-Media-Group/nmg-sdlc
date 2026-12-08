@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { canonicalJson, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
@@ -50,16 +50,27 @@ function writeCommandLog(request, stdout, stderr, head = "") {
 }
 // The stderr bytes a failed coverage command keeps: the end of a test runner's output is where its failure is reported.
 const COVERAGE_STDERR_TAIL = 65536;
+const COVERAGE_LOG_ID = "coverage-command";
+// Terminal colour and cursor codes, left out of the stderr lines a summary quotes.
+const ANSI_CODE = /\x1b\[[0-9;?]*[A-Za-z]/g;
 // The failed result of a coverage command that did not pass. Its log is `<logDir>/coverage-command.log`: the status, the
 // stdout tail, then the stderr tail behind a line that counts the bytes cut before it. The summary names the log, then
-// up to the last 5 non-empty stderr lines, at most 1000 characters of them, keeping the end. The log and the stderr part
-// are left out when they are empty or unwritable.
+// up to the last 5 non-empty stderr lines (split at every line break or lone carriage return, without colour codes), at
+// most 1000 characters of them, keeping the end. The log and the stderr part are left out when they are empty or
+// unwritable. `failures` holds the test failure lines of its output, without colour codes, as a failed command's evidence does.
 function coverageFailure({ projectRoot, logDir, reason, status, stdout, stderr, stderrTruncated }) {
   const cut = stderrTruncated > 0 ? `[truncated ${stderrTruncated} bytes]\n` : "";
-  const artifact = writeCommandLog({ projectRoot, logDir, validationId: "coverage-command" }, tailBounded(stdout), `${cut}${stderr}`,
+  const artifact = writeCommandLog({ projectRoot, logDir, validationId: COVERAGE_LOG_ID }, tailBounded(stdout), `${cut}${stderr}`,
     `== status ==\n${status}\n`);
-  const tail = stderr.split(/\r?\n/).filter((line) => line.trim() !== "").slice(-5).join(" | ").slice(-1000);
-  return { status: "failed", summary: `coverage_failed: ${reason}${artifact ? `; log: ${artifact}` : ""}${tail ? `; stderr: ${tail}` : ""}`, artifact };
+  const plainErr = stderr.replace(ANSI_CODE, "");
+  const tail = plainErr.split(/\r\n|\r|\n/).filter((line) => line.trim() !== "").slice(-5).join(" | ").slice(-1000);
+  return { status: "failed", summary: `coverage_failed: ${reason}${artifact ? `; log: ${artifact}` : ""}${tail ? `; stderr: ${tail}` : ""}`, artifact,
+    failures: extractFailures(`${stdout.replace(ANSI_CODE, "")}\n${plainErr}`) };
+}
+// Removes the log an earlier failed coverage command left, once the command passes, so the directory holds no stale log.
+function removeCoverageLog(projectRoot, logDir) {
+  if (!logDir) return;
+  try { rmSync(resolve(projectRoot, `${logDir}/${COVERAGE_LOG_ID}.log`), { force: true }); } catch { /* a stale log is only noise */ }
 }
 function fail(reasonCode, detail = "") { throw new SteeringError(reasonCode, detail); }
 function git(projectRoot, args, allowFailure = false) {
@@ -571,6 +582,13 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
         errSize -= drop;
         errDropped += drop;
       }
+      // A cut never starts inside a UTF-8 character: its continuation bytes are cut with it.
+      while (errDropped > 0 && err.length && (err[0][0] & 0xc0) === 0x80) {
+        err[0] = err[0].subarray(1);
+        if (err[0].length === 0) err.shift();
+        errSize -= 1;
+        errDropped += 1;
+      }
     });
     child.on("error", (error) => finish({ status: null, signal: null, error }));
     child.on("close", (status, closeSignal) => finish({ status, signal: closeSignal }));
@@ -630,6 +648,7 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
       const exit = response?.status != null ? `exited ${response.status}` : response?.signal ? `ended by signal ${response.signal}` : "ended without an exit status";
       return failed(`coverage command failed: ${exit}`, exit);
     }
+    removeCoverageLog(projectRoot, logDir);
     report = readCoverageRun({ outputFile: output.file, stdout: String(response.stdout ?? "") });
   } catch (error) {
     if (signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
@@ -938,7 +957,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
             entry.effectiveStatus = checked.status;
             entry.selection = { ...entry.selection, reason: checked.status === "failed" ? "coverage_failed" : "coverage_cancelled" };
             entry.result = resultEnvelope(checked.status, checked.summary, entry.request.identity,
-              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, headSha: entry.request.identity.headSha }]);
+              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, failures: checked.failures ?? [], headSha: entry.request.identity.headSha }]);
           }
         } else if (checked.status === "skipped") {
           for (const entry of ran) entry.result.evidence.push({ kind: "selection", summary: checked.summary, headSha: entry.request.identity.headSha });
@@ -978,7 +997,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           entry = { ...base(validation), applicable: true, effectiveStatus: checked.status,
             selection: resultSelection(checked.status === "failed" ? "coverage_failed" : "coverage_cancelled"), request,
             result: resultEnvelope(checked.status, checked.summary, request.identity,
-              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, headSha: request.identity.headSha }]) };
+              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, failures: checked.failures ?? [], headSha: request.identity.headSha }]) };
         } else {
           entry = await execute(validation);
           if (!rejection && entry.selection?.reason === "selected" && entry.result) {

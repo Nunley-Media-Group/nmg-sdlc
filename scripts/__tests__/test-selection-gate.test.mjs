@@ -533,6 +533,15 @@ describe('@SCN001 a failed coverage command leaves a log (#759 AC1)', () => {
     expect(readCoverageLog(root)).toMatch(/^== status ==\nstart failed: spawn .*ENOENT\n== stdout ==\n\n== stderr ==\n$/);
     expect(selectionEvidence(artifact)).toMatchObject({ kind: 'selection', artifact: COVERAGE_LOG });
   }, TIMEOUT);
+
+  (process.platform === 'win32' ? it.skip : it)('keeps the signal in the status of a coverage command ended by a signal', async () => {
+    const root = await project();
+    coverageRun(root, process.execPath, ['-e', "process.stderr.write('killed\\n'); process.kill(process.pid, 'SIGTERM');"]);
+    const artifact = await verify(root);
+    expect(readCoverageLog(root)).toBe('== status ==\nended by signal SIGTERM\n== stdout ==\n\n== stderr ==\nkilled\n');
+    expect(byId(artifact)['unit.tests'].result.summary)
+      .toBe(`coverage_failed: coverage command failed: ended by signal SIGTERM; log: ${COVERAGE_LOG}; stderr: killed`);
+  }, TIMEOUT);
 });
 
 describe('@SCN002 the end of a long stderr is kept (#759 AC2)', () => {
@@ -542,6 +551,14 @@ describe('@SCN002 the end of a long stderr is kept (#759 AC2)', () => {
     coverageRun(root, process.execPath, ['-e', "process.stderr.write('a'.repeat(70000) + 'END-OF-STDERR'); process.exitCode = 1;"]);
     await verify(root);
     expect(readCoverageLog(root)).toBe(`== status ==\nexited 1\n== stdout ==\n\n== stderr ==\n[truncated 4477 bytes]\n${'a'.repeat(65536 - 13)}END-OF-STDERR`);
+  }, TIMEOUT);
+
+  it('never starts the kept stderr inside a UTF-8 character, counting its cut bytes as truncated', async () => {
+    const root = await project();
+    // 65540 bytes: the 4 oldest end inside the second two-byte character, so its last byte is cut too.
+    coverageRun(root, process.execPath, ['-e', "process.stderr.write('a' + '\\u00e9'.repeat(32768) + 'END'); process.exitCode = 1;"]);
+    await verify(root);
+    expect(readCoverageLog(root)).toBe(`== status ==\nexited 1\n== stdout ==\n\n== stderr ==\n[truncated 5 bytes]\n${'\u00e9'.repeat(32766)}END`);
   }, TIMEOUT);
 });
 
@@ -564,6 +581,26 @@ describe('@SCN003 the coverage_failed result points to the log (#759 AC3)', () =
     expect(byId(artifact)['unit.tests'].result.summary)
       .toBe(`coverage_failed: coverage command failed: exited 1; log: ${COVERAGE_LOG}; stderr: ${lines.join(' | ').slice(-1000)}`);
   }, TIMEOUT);
+
+  it('quotes stderr lines split at carriage returns and without colour codes, and records the test failure lines', async () => {
+    const root = await project();
+    coverageRun(root, process.execPath, ['-e', "process.stderr.write('progress 1\\rprogress 2\\n\\u001b[31mFAILED tests/app.test.js\\u001b[0m\\n'); process.exitCode = 1;"]);
+    const artifact = await verify(root);
+    expect(byId(artifact)['unit.tests'].result.summary)
+      .toBe(`coverage_failed: coverage command failed: exited 1; log: ${COVERAGE_LOG}; stderr: progress 1 | progress 2 | FAILED tests/app.test.js`);
+    expect(selectionEvidence(artifact).failures).toEqual(['FAILED tests/app.test.js']);
+  }, TIMEOUT);
+
+  it('leaves the log out of the summary and the evidence entry when it cannot be written', async () => {
+    const root = await project();
+    coverageRun(root, process.execPath, ['-e', "process.stderr.write('boom\\n'); process.exitCode = 1;"]);
+    // A file where the evidence directory belongs makes the log unwritable.
+    fs.mkdirSync(path.join(root, '.nmg-sdlc/verification'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.nmg-sdlc/verification/42'), 'not a directory\n');
+    const artifact = await verify(root);
+    expect(byId(artifact)['unit.tests'].result.summary).toBe('coverage_failed: coverage command failed: exited 1; stderr: boom');
+    expect(selectionEvidence(artifact).artifact).toBeNull();
+  }, TIMEOUT);
 });
 
 describe('@SCN004 a passing coverage run is unchanged (#759 AC4)', () => {
@@ -573,6 +610,9 @@ describe('@SCN004 a passing coverage run is unchanged (#759 AC4)', () => {
     answer = { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] };
     report(root, { version: 1, executableLines: ['src/app.js:1'],
       tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js', lines: ['src/app.js:1'], branches: [], outcomes: [] }] });
+    // A log an earlier failed run left is removed once the command passes.
+    fs.mkdirSync(path.dirname(path.join(root, COVERAGE_LOG)), { recursive: true });
+    fs.writeFileSync(path.join(root, COVERAGE_LOG), 'stale\n');
     const artifact = await verify(root);
     expect(fs.existsSync(path.join(root, COVERAGE_LOG))).toBe(false);
     expect(JSON.parse(fs.readFileSync(path.join(root, 'coverage-args.json'), 'utf8'))).toEqual(['tests/app.test.js']);

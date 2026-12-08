@@ -895,7 +895,7 @@ export function gatePreviewLines(issue, preview) {
 }
 
 // The gate's failing results: their ids, the test failure lines extracted from their command output (first ten
-// named), and the full-output log files that hold them.
+// named), and the full-output log files that hold them (a failed coverage command's log included).
 // Required results, and opted-in commands whose selected tests ran, that did not pass. A result an implement run left
 // for verify is not a failure: verify runs it at the merging head.
 function gateFailing(artifact) {
@@ -909,9 +909,11 @@ function gateFailures(artifact) {
   const evidence = failing.flatMap((item) => (Array.isArray(item.result?.evidence) ? item.result.evidence : []));
   return {
     ids: failing.map((item) => item.id),
-    failures: evidence.flatMap((entry) => (Array.isArray(entry?.failures) ? entry.failures : [])),
-    logs: evidence.filter((entry) => entry?.kind === 'command' && typeof entry.artifact === 'string')
-      .map((entry) => entry.artifact),
+    // Results that share one coverage failure carry the same lines and log once each.
+    failures: [...new Set(evidence.flatMap((entry) => (Array.isArray(entry?.failures) ? entry.failures : [])))],
+    // A failed command's log, and the log a failed coverage command leaves on its selection entry.
+    logs: [...new Set(evidence.filter((entry) => (entry?.kind === 'command' || entry?.kind === 'selection')
+      && typeof entry.artifact === 'string').map((entry) => entry.artifact))],
   };
 }
 function currentGateFailure(cwd, run, issue, head, report) {

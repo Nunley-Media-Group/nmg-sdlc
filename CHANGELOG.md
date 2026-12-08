@@ -14,7 +14,7 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ### Fixed
 
-- A failed `steering/test-coverage.json` coverage command leaves `coverage-command.log` in the gate's evidence directory, with its exit status, timeout or start error, stdout and the last 64 KiB of stderr; the `coverage_failed` result names that log and the last stderr lines (#759)
+- A failed `steering/test-coverage.json` coverage command leaves `coverage-command.log` in the gate's evidence directory, with its exit status, timeout or start error, the last 64 Ki characters of stdout and the last 64 KiB of stderr; the `coverage_failed` result names that log and the last stderr lines, and the log reaches the implement repair evidence (#759)
 
 ## [4.57.0] - 2026-12-08
 
