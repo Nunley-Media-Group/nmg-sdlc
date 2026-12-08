@@ -30,3 +30,9 @@ Feature: Don't ask for approval again after a spec is approved
     Given the scheduled-task templates
     When the execute template runs
     Then it treats the approved spec as approval to implement and merge
+
+  @SCN005
+  Scenario: No merge waits for the person
+    Given the orchestration guide
+    When a thread's pull request has green required checks and no change request
+    Then the thread merges it without asking the person

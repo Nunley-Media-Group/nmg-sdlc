@@ -54,3 +54,12 @@ describe('@SCN004 The scheduled execute task asks nothing before implementing or
     expect(read('references/scheduled-tasks.md')).toContain("The approved spec is the person's approval to implement and merge: ask nothing before either.");
   });
 });
+
+describe('@SCN005 No merge waits for the person', () => {
+  it('merges a thread\'s pull request once its checks are green, without asking', () => {
+    const guide = read('references/projects-orchestration.md');
+    expect(guide).toContain("**Merging is never the person's decision.** Do not ask the person to approve a merge.");
+    expect(guide).toContain('once its required checks are green, it has no merge conflict, and no human review requests changes');
+    expect(guide).not.toContain('merging a PR that nmg-sdlc did not open');
+  });
+});

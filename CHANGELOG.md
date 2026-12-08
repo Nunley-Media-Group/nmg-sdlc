@@ -22,6 +22,7 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 ### Changed
 
 - In a Projects thread, an approved spec is the person's standing approval for that issue's delivery: the coordinator starts the execute thread when the spec merges, and `/sdlc-run execute` asks no approval, plan or merge confirmation card, only a card before a halt or a steering escalation (#753)
+- Merging is never the person's decision in Projects: a thread merges any pull request it opened once its required checks are green, it is mergeable, and no human review requests changes (#753)
 
 ## [4.53.0] - 2026-12-08
 

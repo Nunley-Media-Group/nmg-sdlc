@@ -37,6 +37,12 @@
 **When** a reader looks for what the spec approval covers
 **Then** they state it is standing approval to implement and merge that issue
 
+### AC5: No merge waits for the person
+
+**Given** a pull request a thread opened, whether or not nmg-sdlc's delivery opened it
+**When** its required checks are green, it is mergeable, and no human review requests changes
+**Then** the thread merges it without asking the person; a human review that requests changes goes to the person as a decision
+
 ## Functional Requirements
 
 | ID | Requirement | Priority |

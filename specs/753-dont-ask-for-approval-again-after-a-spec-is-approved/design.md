@@ -12,6 +12,7 @@ The rules are prompt text, so the change is in the references `/sdlc-run` render
 - `references/projects-gates.md`: the execute section opens with "The approved spec is the go-ahead", which forbids Approve, Revise or Stop cards, plan reviews and confirmations before any delivery step, including the merge, and lets a session rule about irreversible steps be satisfied by the spec approval. The write-spec section says not to ask whether to execute.
 - `references/projects-orchestration.md`: the Execute row starts without asking, and "An approved spec is approval to deliver" states the standing approval.
 - `references/scheduled-tasks.md`: the execute template asks nothing before implementing or merging.
+- `references/projects-orchestration.md` also drops merging from the person's decisions and adds "Merging is never the person's decision" (AC5).
 - README Projects paragraph.
 
 ## Error and State Paths

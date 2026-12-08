@@ -50,12 +50,13 @@ A coordinator or another thread never approves on the person's behalf. These dec
 
 - the plan approval of `/sdlc-draft-issue`, `/sdlc-write-spec`, onboard, upgrade, steering and retro;
 - an `/sdlc-execute` `halt`: a credential or login, a product decision the spec cannot settle, spending money, or an action on shared or production systems;
-- a steering change, such as a new validation, surface or coverage command;
-- merging a PR that nmg-sdlc did not open.
+- a steering change, such as a new validation, surface or coverage command.
 
 Relay the decision to the person and attach their own answer when passing it back; a coordinator's paraphrase is not approval.
 
 **An approved spec is approval to deliver.** The person's Approve on an issue's spec plan is their standing approval for implementing that issue and merging its delivery pull request through the exact-head gate. Do not ask them again: when the spec publication merges and the issue reaches `ready.execute`, start its execute thread (blockers and overlaps still order it), and the execute thread asks nothing before it implements or merges. A changed spec gets a new approval through `/sdlc-write-spec`; a delivery that needs a decision the spec cannot settle reaches the person as a `halt`.
+
+**Merging is never the person's decision.** Do not ask the person to approve a merge. A delivery pull request merges through the exact-head gate. Any other pull request a thread opens, such as a steering or setup PR or a change outside nmg-sdlc's delivery, is merged by that thread once its required checks are green, it has no merge conflict, and no human review requests changes; a human review that requests changes goes to the person as a decision instead.
 
 ## Verification
 
