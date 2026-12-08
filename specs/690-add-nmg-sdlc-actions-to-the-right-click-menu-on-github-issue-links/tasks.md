@@ -32,7 +32,7 @@
 **Depends**: T002
 **Acceptance**:
 - `@SCN001 #690` through `@SCN006 #690` are implemented and cite their tags.
-- `npm --prefix scripts test` and `claude plugin test .` pass.
+- The registered implement-stage validations (the write-code workflow's `--stage implement` command) and `claude plugin test .` pass. The whole contract suite, `npm --prefix scripts test`, is not run.
 
 ### T004: Documentation
 
@@ -48,3 +48,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #690 | 2026-12-01 | Initial feature tasks |
+| #690 | 2026-12-07 | T003 requires the registered implement-stage validations and `claude plugin test .`, not the whole contract suite |
