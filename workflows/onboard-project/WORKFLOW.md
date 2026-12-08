@@ -87,3 +87,5 @@ Write the complete plan to the plan-mode plan file (its path is in plan mode's s
 ```
 
 Then call `ExitPlanMode`; the person approves, edits, or rejects it in the approval dialog. Plan approval starts execution; approval may clear context, so execution takes every file body and payload from the approved plan.
+
+After execution, end the reply with one line for Claude Code cloud sessions and Projects threads: `node <plugin-root>/scripts/sdlc-cloud-setup.mjs --project .` prints the cloud environment's setup script from steering (`cloud.setup`, else `worktree.setup`), to paste into the environment's setup script in Project settings.

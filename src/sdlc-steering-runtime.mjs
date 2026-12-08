@@ -6,7 +6,7 @@ import { ALLOWED_CONSUMERS, ALLOWED_SLOTS } from "./sdlc-prompt-snippets.mjs";
 
 const TOP_KEYS = ["schemaVersion", "runtimeVersion", "managedFiles", "modules", "snippets", "extensions", "validations"];
 // Optional manifest keys: absent ones change nothing.
-export const OPTIONAL_TOP_KEYS = Object.freeze(["worktree", "changelog", "fullGreen", "selection", "surfaces"]);
+export const OPTIONAL_TOP_KEYS = Object.freeze(["worktree", "changelog", "fullGreen", "selection", "surfaces", "cloud"]);
 const SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coveragePaths"]);
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9.-]*$/;
 export const SELECTION_TAKES_A_PROMPT = "selection takes a prompt: declare the top-level selection object and set selection: true on change-tier builtin.command validations";
@@ -154,7 +154,18 @@ function optionalManifest(manifest) {
     if (!Array.isArray(value) || value.length === 0 || !value.every(valid)) fail("steering_manifest_invalid", "surfaces");
     surfaces = value.map((surface) => Object.freeze({ id: surface.id, sources: Object.freeze([...surface.sources]), validations: Object.freeze([...(surface.validations ?? [])]) }));
   }
-  return { worktree, changelogFragments, fullGreenActions: Object.freeze(fullGreenActions), selection, surfaces: Object.freeze(surfaces) };
+  // `cloud`: commands a cloud environment's setup script runs once (`setup`) and commands each cloud session runs at its
+  // start (`session`), in the same `{ program, args, cwd?, env? }` form, so no secret or environment value is stored (#748).
+  let cloud = null;
+  if (Object.hasOwn(manifest, "cloud")) {
+    const value = manifest.cloud;
+    const commands = (list) => Array.isArray(list) && list.length > 0 && list.every(validCommand);
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length === 0
+      || Object.keys(value).some((key) => !["setup", "session"].includes(key))
+      || ["setup", "session"].some((key) => Object.hasOwn(value, key) && !commands(value[key]))) fail("steering_manifest_invalid", "cloud");
+    cloud = Object.freeze({ setup: Object.freeze([...(value.setup ?? [])]), session: Object.freeze([...(value.session ?? [])]) });
+  }
+  return { worktree, changelogFragments, fullGreenActions: Object.freeze(fullGreenActions), selection, surfaces: Object.freeze(surfaces), cloud };
 }
 
 function validateWhen(when) {
@@ -308,7 +319,7 @@ export function validationTier(validation) {
 /** Reads only the optional manifest settings (worktree commands, changelog fragments, full-green actions), validated. */
 export function readManifestOptions(projectRoot) {
   const path = resolve(projectRoot, "steering/manifest.json");
-  if (!existsSync(path)) return { worktree: null, changelogFragments: null, fullGreenActions: Object.freeze([]), selection: null, surfaces: Object.freeze([]) };
+  if (!existsSync(path)) return { worktree: null, changelogFragments: null, fullGreenActions: Object.freeze([]), selection: null, surfaces: Object.freeze([]), cloud: null };
   let manifest;
   try { manifest = JSON.parse(readFileSync(path, "utf8")); } catch { fail("steering_manifest_invalid"); }
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) fail("steering_manifest_invalid");

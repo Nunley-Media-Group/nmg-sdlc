@@ -18,7 +18,7 @@ Unknown files are preserved and are not loaded implicitly.
 
 ## Manifest v1
 
-The manifest has exactly `schemaVersion`, `runtimeVersion`, `managedFiles`, `modules`, `snippets`, `extensions`, and `validations`, plus the optional `worktree`, `changelog`, `fullGreen`, `selection`, and `surfaces` keys described under Optional Settings and Scoped Selection. Unknown keys fail. All registered paths are POSIX project-relative regular files under their allowed `steering/` subtree; traversal, absolute paths, and symlink escape fail.
+The manifest has exactly `schemaVersion`, `runtimeVersion`, `managedFiles`, `modules`, `snippets`, `extensions`, and `validations`, plus the optional `worktree`, `changelog`, `fullGreen`, `selection`, `surfaces`, and `cloud` keys described under Optional Settings and Scoped Selection. Unknown keys fail. All registered paths are POSIX project-relative regular files under their allowed `steering/` subtree; traversal, absolute paths, and symlink escape fail.
 
 - `managedFiles[]`: `{ path, template, sha256 }` for exactly the four module copies.
 - `modules[]`: `{ id, role, path }` for exactly `product`, `tech`, `structure`, and `verification`.
@@ -31,6 +31,7 @@ The manifest has exactly `schemaVersion`, `runtimeVersion`, `managedFiles`, `mod
 Every key in this section is optional. A manifest that declares none of them behaves exactly as before.
 
 - `worktree`: `{ setup?, teardown? }`. Each is a command `{ program, args, cwd?, env? }` run with `shell: false` (a shell is not an allowed program); `cwd` is project-relative and `env` names the environment keys passed through. `setup` runs when an issue worktree is created, for example to create a virtual environment and install dependencies; a failed setup fails the start with `worktree_setup_failed`. On a reused issue worktree, setup runs again when the recorded setup failed, ran no command while one is now declared, or ran a different command than the one now declared. `teardown` runs before a delivered worktree is removed. A spec worktree (`spec/{N}-{slug}`) holds only the spec's Markdown files, so neither command runs for it.
+- `cloud`: `{ setup?, session? }`, each a non-empty list of commands in the `worktree` command form. `setup` is what a Claude Code cloud environment installs once, and `session` what each cloud session runs at its start. `node <plugin-root>/scripts/sdlc-cloud-setup.mjs --project .` prints `setup` (or, without it, `worktree.setup`) as the environment's bash setup script, then `session` as a separate script. Commands name only the environment keys they pass through, so the printed script holds no secret or environment value.
 - `changelog`: `{ fragments: { dir } }`. Opts the project into changelog fragments: issue N writes one Markdown file `<dir>/<N>.md`, whose bullets end with `(#N)`, and `sdlc-deliver.mjs prepare-version` for issue N assembles only that file into `CHANGELOG.md` and deletes it in the version commit.
 - `fullGreen`: `{ actions: [id] }`. The downstream action names, such as `"deploy"`, that require a green `full`-tier record at or after the commit they act on. `sdlc-verify-full.mjs check --action NAME --commit REF` answers whether a commit satisfies one, and fails with `full_green_action_unknown` for an action that is not listed.
 
