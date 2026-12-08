@@ -643,6 +643,18 @@ Sessions for different issues do not share a checkout, do not revalidate against
 
 After delivery from a worktree the cleanup lines read `#N: worktree cleanup: removed <branch> and fast-forwarded <default>`, or `#N: worktree cleanup skipped: <reason>` (`worktree_dirty` keeps a worktree that has uncommitted changes; `run_inside_worktree` keeps a worktree the run itself was started in).
 
+### Projects orchestration
+
+In Claude Code Projects, a coordinator conversation starts parallel threads, each a cloud session with its own clone. [`references/projects-orchestration.md`](references/projects-orchestration.md) is the playbook: one thread per issue per phase, a GitHub artifact as every handoff, ordering by blocked-by relations and overlaps, and the decisions that wait for the person.
+
+The coordinator asks which issues are ready with:
+
+```text
+node <plugin-root>/scripts/sdlc-ready-set.mjs --project .
+```
+
+It prints JSON with `ready.spec` (open issues without `spec-created`), `ready.execute` (open `spec-created` issues with a spec directory and no open blocker, each with `specDir` and `overlaps`, the other ready issues whose specs declare the same files) and `blocked` (`spec-created` issues with `reasonCode` `dependency_blocked` or `spec_missing`). Every row carries `number`, `title` and the open `blockedBy` numbers. It reads GitHub only through the REST API, taking the repository from the `origin` remote, so it works in cloud sessions where `gh` GraphQL commands are unavailable. When GitHub cannot be read it prints `ready_set_unavailable` and exits 1.
+
 ## Verification and terminal delivery
 
 ```text

@@ -476,6 +476,24 @@ function isDeliveryOwnerOnly(note) {
   return note.trim().toLowerCase().replace(/[\s-]+/g, ' ') === 'delivery owner only';
 }
 
+/** The spec's declared files: its own directory plus every task `**File(s)**:` entry. `tasks.md` is read from the
+ * working tree, or, given a `ref`, as committed on that ref. */
+export function declaredSpecEntries(cwd, specPath, { ref = null, run = defaultRun } = {}) {
+  if (!specPath) return [];
+  const entries = [`${specPath}/`];
+  let tasks = '';
+  if (ref) {
+    const shown = run('git', ['show', `${ref}:${specPath}/tasks.md`], { cwd });
+    if (shown?.status !== undefined && shown.status !== 0) return entries;
+    tasks = String(shown.stdout ?? '');
+  } else {
+    try { tasks = readFileSync(join(cwd, specPath, 'tasks.md'), 'utf8'); } catch { return entries; }
+  }
+  for (const match of tasks.matchAll(/^\*\*File\(s\)\*\*:\s*(.+)$/gm)) {
+    try { entries.push(...publicationFileEntries(match[1])); } catch { /* an unparsable declaration declares nothing */ }
+  }
+  return entries;
+}
 export function publicationFileEntries(value) {
   const entries = [];
   for (const { path, note } of publicationFileDeclarations(value)) {

@@ -18,7 +18,7 @@ import { ACTIVE_AGENT_STATUSES, activityRecord, STAGE_AGENTS, WORKER_PERMISSION_
 import { loadStageModels, STAGE_MODEL_DEFAULTS, stageModelsWarning } from './sdlc-models.mjs';
 import { loadTestLayers, TEST_LAYER_TYPES } from './test-layers.mjs';
 import { collectEvidence, parseIssueBranch } from './sdlc-status.mjs';
-import { inspectPublicationScope, publicationFileEntries } from './sdlc-safe-recoveries.mjs';
+import { declaredSpecEntries, inspectPublicationScope } from './sdlc-safe-recoveries.mjs';
 import { inspectVerificationArtifactRepair, inspectVerificationReadiness, MAX_VERIFICATION_REPORT_BYTES, SELECTION_CHECKED_REASONS } from './verification-readiness.mjs';
 import { matchesRegisteredResults } from './sdlc-finalize-verification.mjs';
 import { resolveSpecDir, specStatus, specStatusOnRef } from './issue-spec-scope.mjs';
@@ -665,24 +665,6 @@ function headOf(cwd, run) {
   const head = run('git', ['rev-parse', 'HEAD'], { cwd });
   const value = String(head?.stdout ?? '').trim();
   return succeeded(head) && SHA.test(value) ? value : null;
-}
-/** The spec's declared files: its own directory plus every task `**File(s)**:` entry. `tasks.md` is read from the
- * working tree, or, given a `ref`, as committed on that ref. */
-function declaredSpecEntries(cwd, specPath, { ref = null, run = defaultRun } = {}) {
-  if (!specPath) return [];
-  const entries = [`${specPath}/`];
-  let tasks = '';
-  if (ref) {
-    const shown = run('git', ['show', `${ref}:${specPath}/tasks.md`], { cwd });
-    if (!succeeded(shown)) return entries;
-    tasks = String(shown.stdout ?? '');
-  } else {
-    try { tasks = readFileSync(join(cwd, specPath, 'tasks.md'), 'utf8'); } catch { return entries; }
-  }
-  for (const match of tasks.matchAll(/^\*\*File\(s\)\*\*:\s*(.+)$/gm)) {
-    try { entries.push(...publicationFileEntries(match[1])); } catch { /* an unparsable declaration declares nothing */ }
-  }
-  return entries;
 }
 function matchesEntry(path, entry) {
   if (entry.endsWith('/')) return path.startsWith(entry);

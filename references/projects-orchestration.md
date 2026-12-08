@@ -1,0 +1,56 @@
+# Projects Orchestration
+
+**Consumed by**: a Claude Code Projects coordinator, or any session that delegates nmg-sdlc work to parallel sessions.
+
+A Claude Code project has one coordinator conversation that starts threads. Each thread is its own cloud session with a fresh clone, its own branch and its own context. This reference describes how to split nmg-sdlc work across those threads so that every gate still belongs to the person and every handoff survives the thread.
+
+## One thread per issue per phase
+
+Start one thread for one issue in one phase. A thread never picks a second issue, and never runs two phases of the same issue unless the person asks.
+
+| Phase | Thread runs | Starts when | Hands back |
+|-------|-------------|-------------|------------|
+| Draft | `/sdlc-draft-issue "<need>"` | The person states a need | The created issue numbers and their blocked-by edges |
+| Spec | `/sdlc-write-spec #N` | The issue is in `ready.spec` | The merged spec PR and the `spec-created` label |
+| Execute | `/sdlc-execute #N` | The issue is in `ready.execute` | `#N: MERGED and CLOSED` with the closing report, or `/sdlc-execute stopped: <diagnosis>` |
+| Project setup | `/sdlc-onboard-project`, `/sdlc-upgrade-project`, `/sdlc-steering`, `/sdlc-run-retro` | The person asks | The merged steering or setup PR |
+
+A thread's handoff is always a GitHub artifact (an issue, a label, a merged PR, a PR comment) plus its final reply. Nothing a later thread needs may live only in the thread's container: the container can be reclaimed, and `.nmg-sdlc/` is git-ignored.
+
+## The ready set
+
+Before starting spec or execute threads, run from a clone of the repository:
+
+```text
+node <plugin-root>/scripts/sdlc-ready-set.mjs --project .
+```
+
+It reads GitHub through its REST API only and prints:
+
+- `ready.spec`: open issues without `spec-created`. Each can get a spec thread now.
+- `ready.execute`: open `spec-created` issues with a spec directory and no open blocker. Each row lists `overlaps`, the other ready issues whose specs declare the same files.
+- `blocked`: `spec-created` issues that cannot run yet, with `reasonCode` `dependency_blocked` (with the open `blockedBy` numbers) or `spec_missing`.
+
+A non-zero exit with `ready_set_unavailable` means GitHub could not be read. Do not guess a ready set; report the failure.
+
+## Ordering
+
+- **Blockers.** GitHub's official blocked-by relation is the only sequencing authority. Start an execute thread only for an issue in `ready.execute`. When a thread reports `MERGED and CLOSED`, run the ready set again: issues it blocked may now be ready.
+- **Overlaps.** Two ready issues that overlap would edit the same files. Run the lower-numbered one first and start the other after it merges, unless the person asks for both at once.
+- **Specs in parallel.** Spec threads publish only inside `specs/{N}-{slug}/`, so any number can run at once.
+- **Merges.** Each execute thread merges through its own controller. Keep at most one execute thread per set of overlapping issues.
+
+## Decisions only the person makes
+
+A coordinator or another thread never approves on the person's behalf. These decisions wait for the person, in the thread that raised them:
+
+- the plan approval of `/sdlc-draft-issue`, `/sdlc-write-spec`, onboard, upgrade, steering and retro;
+- an `/sdlc-execute` `halt`: a credential or login, a product decision the spec cannot settle, spending money, or an action on shared or production systems;
+- a steering change, such as a new validation, surface or coverage command;
+- merging a PR that nmg-sdlc did not open.
+
+Relay the decision to the person and attach their own answer when passing it back; a coordinator's paraphrase is not approval.
+
+## What to remember
+
+Save to project memory only what a later thread would otherwise ask the person again, such as where long runs go or a standing preference about overlaps. Issue state, spec content and delivery results stay on GitHub.
