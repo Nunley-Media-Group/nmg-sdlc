@@ -214,3 +214,25 @@ export function remoteInFlightOverlaps(cwd, { issue, declaredFiles, run = defaul
     .map((record) => ({ issue: record.issue, branch: record.branch, files: declaredOverlap(declaredFiles, record.declaredFiles) }))
     .filter((overlap) => overlap.files.length > 0);
 }
+
+/** The commit status context the pre-merge gate posts (#747). A branch ruleset may require it. */
+export const GATE_STATUS_CONTEXT = 'nmg-sdlc/gate';
+const GATE_STATES = new Set(['pending', 'success', 'failure', 'error']);
+
+/**
+ * Posts the gate's state on commit `sha` through the REST statuses API: `pending` when the gate starts, `success` or
+ * `failure` when it finishes, `error` when it was cut off. Returns `{ ok: true }`, or `{ ok: false, reasonCode }`;
+ * a refused write never throws, so it can never fail a delivery.
+ */
+export function postGateStatus(cwd, { sha, state, description = '', run = defaultRun } = {}) {
+  if (!/^[0-9a-f]{40}$/.test(String(sha ?? '')) || !GATE_STATES.has(state)) return { ok: false, reasonCode: 'gate_status_invalid' };
+  try {
+    const repo = repository(cwd, run);
+    if (!repo) return { ok: false, reasonCode: 'gate_status_repository_unknown' };
+    const written = api(cwd, run, 'POST', `repos/${repo}/statuses/${sha}`,
+      { state, context: GATE_STATUS_CONTEXT, description: String(description).slice(0, 140) });
+    return written.ok ? { ok: true } : { ok: false, reasonCode: 'gate_status_write_refused' };
+  } catch {
+    return { ok: false, reasonCode: 'gate_status_write_refused' };
+  }
+}

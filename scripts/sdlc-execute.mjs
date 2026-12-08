@@ -30,7 +30,7 @@ import { readReview, repairPathsSince, repairScope, reviewFindings } from './sdl
 import { closingReport } from './sdlc-closing-report.mjs';
 import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
-import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode } from './sdlc-remote-coordination.mjs';
+import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode, postGateStatus } from './sdlc-remote-coordination.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
 import { withRestFallback } from '../src/gh-rest.mjs';
 
@@ -1280,6 +1280,20 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       // In a cloud session the merge lock and in-flight records are also shared through GitHub (#740), so clones that
       // share no disk still merge one at a time and see each other's overlaps.
       let remote = sharedStateMode(env) === 'github';
+      // The gate's state on each head it reaches, as the nmg-sdlc/gate commit status (#747), posted once per head and state.
+      const gateStates = new Set();
+      let gateStatusWarned = false;
+      const postGateState = (at, sha, state) => {
+        if (sharedStateMode(env) !== 'github' || gateStates.has(`${sha}:${state}`)) return;
+        gateStates.add(`${sha}:${state}`);
+        const description = { pending: 'pre-merge gate running', success: 'pre-merge gate passed at this head',
+          failure: 'pre-merge gate failed at this head', error: 'pre-merge gate cut off before it finished' }[state];
+        const posted = postGateStatus(at, { sha, state, description: `#${issue}: ${description}`, run });
+        if (!posted.ok && !gateStatusWarned) {
+          gateStatusWarned = true;
+          output.push(`#${issue}: warning: gate commit status not posted (${posted.reasonCode})`);
+        }
+      };
       let lockWaitReported = false;
       const leaveQueue = () => {
         try { leaveMergeQueue(cwd, issue, { run }); } catch { /* an unreadable queue holds no entry to remove */ }
@@ -1448,8 +1462,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
               && evidence.pullRequest.headRefOid === current.head));
           // A verify dispatched at this head whose gate result has not landed yet answers the older result.
           const intentLive = liveGateIntent(at, run, issue, current.head, evidence.verification?.path);
+          let gateCommitState = green ? 'success' : null;
           if (!failure && !forced && !dirty && published && !intentLive) {
             const liveFailure = currentGateFailure(at, run, issue, current.head, evidence.verification?.path);
+            if (liveFailure) gateCommitState = liveFailure.rerunGate ? 'error' : 'failure';
             // A cut-off gate records no failure and routes to verify, which reruns the gate at this head.
             if (liveFailure && !liveFailure.rerunGate) {
               recordFailure(liveFailure);
@@ -1467,6 +1483,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           const base = evidence.project?.defaultBranch;
           const noOpenPr = evidence.pullRequest?.state !== 'OPEN';
           if (step === 'verify') phase = reviewCurrent(at, run, issue, current.head) ? 'gate' : 'review';
+          if (phase === 'gate') gateCommitState = 'pending';
+          if (gateCommitState && published) postGateState(at, current.head, gateCommitState);
           if (phase === 'gate' && !minorReported && readReview(at, issue)?.status === 'findings') {
             minorReported = true;
             output.push(`#${issue}: minor review findings repaired inside their files; review not repeated`);

@@ -1,0 +1,32 @@
+**Issue**: #747
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/gate-status.test.mjs
+# Generated from: specs/747-post-the-exact-head-gate-result-as-a-github-commit-status/requirements.md
+Feature: Post the exact-head gate result as a GitHub commit status
+
+  @SCN001
+  Scenario: Each gate state is posted on the exact head
+    Given a repository on GitHub
+    When the gate state is pending, success, failure or error at head H
+    Then the REST statuses API receives that state for H with context nmg-sdlc/gate
+
+  @SCN002
+  Scenario: A refused or invalid write never throws
+    Given GitHub refuses the write, or the head or state is invalid
+    When the status is posted
+    Then the result names the reason and nothing throws
+
+  @SCN003
+  Scenario: The controller posts once per head and state, only with GitHub shared state
+    Given the execute controller
+    When it routes a published head
+    Then it posts the gate state through postGateStatus once per head and state, only when shared state is on GitHub, and warns once on a refused write
+
+  @SCN004
+  Scenario: The README explains the opt-in ruleset and its limit
+    Given the README
+    When it is read
+    Then it names the nmg-sdlc/gate status, the ruleset, its cost to other pull requests, and that anyone with write access can post a status
