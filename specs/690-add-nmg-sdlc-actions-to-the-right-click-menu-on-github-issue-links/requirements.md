@@ -13,7 +13,7 @@
 
 ## Background
 
-Issue links appear throughout nmg-sdlc output, but acting on one means typing the command and number. The hooks module adds no rows to the transcript's context menu.
+Issue links appear throughout nmg-sdlc output, but acting on one means typing the command and number. `#` autocomplete (#685) shortens the typing once a command is in the prompt box; it does not start from a link. The hooks module adds no rows to the transcript's context menu.
 
 ## Acceptance Criteria
 
@@ -47,9 +47,11 @@ Issue links appear throughout nmg-sdlc output, but acting on one means typing th
 
 - Menu rows for pull request links
 - Submitting the filled command
+- Showing only the rows an issue is eligible for, from the #685 issue lists
 
 ## Change History
 
 | Issue | Date | Summary |
 |-------|------|---------|
 | #690 | 2026-12-01 | Initial feature spec |
+| #690 | 2026-12-07 | Background notes the `#` autocomplete (#685); Out of Scope adds eligibility-filtered rows |
