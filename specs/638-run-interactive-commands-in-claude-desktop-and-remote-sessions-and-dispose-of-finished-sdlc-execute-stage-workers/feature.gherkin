@@ -74,7 +74,7 @@ Feature: Run interactive commands in Claude Desktop and remote sessions, and dis
     Given a hooks-module path that shows a toast
     When the session's roster is "terminal" only
     Then the command reaches the same outcome as on a "desktop" roster without an error
-    And the hooks module calls no "$.ui" member other than "toast" and "log"
+    And the hooks module calls no "$.ui" member other than "toast" and "log" without a terminal fallback
 
   @SCN009
   Scenario: The project states the dual-surface rule

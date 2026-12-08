@@ -28,6 +28,7 @@ import {
   ACTIVE_AGENT_STATUSES,
   agentBody,
   backgroundTaskOf,
+  boardLines,
   checkInNotice,
   deliverySnapshot,
   deliveryStatusText,
@@ -1313,6 +1314,85 @@ async function startIssueLists($: Engine): Promise<void> {
   }
 }
 
+// The delivery board pane (#687): `/sdlc-board` draws the rows of `sdlc-board.mjs --json` in a pane that is redrawn every
+// 3 seconds while it is open, or prints the same rows when the surface cannot place it. It starts no model turn.
+const BOARD_COMMAND = 'sdlc-board'
+const BOARD_PANE = 'sdlc-board'
+const BOARD_REFRESH_MS = 3000
+const BOARD_UNAVAILABLE = 'NMG SDLC: delivery board unavailable.'
+// The rows the pane draws, and the refresh timer that runs while it is open.
+let boardRows: string[] | null = null
+let boardTimer: { cancel: () => void } | null = null
+// The number of the latest read started and of the read the rows came from, so a late older read never overwrites
+// newer rows; and whether a refresh tick's read still runs.
+let boardReadsStarted = 0
+let boardReadApplied = 0
+let boardRefreshPending = false
+
+// The board command and its plugin-prefixed name (#687, FR6).
+function isBoardCommandName(name: unknown): boolean {
+  return name === BOARD_COMMAND || name === `nmg-sdlc:${BOARD_COMMAND}`
+}
+
+// The board's rows at the current time, from `sdlc-board.mjs --json`; null when the script fails or prints anything but
+// a version 1 board. A failure is silent: the pane keeps the rows it drew.
+async function readBoardRows($: Engine): Promise<string[] | null> {
+  try {
+    const { exitCode, stdout } = await $.process.run(
+      ['node', `${$.plugin.root}/scripts/sdlc-board.mjs`, '--json'],
+      { cwd: await $.session.cwd(), timeoutMs: STATUS_TIMEOUT_MS },
+    )
+    if (exitCode !== 0) return null
+    const board = JSON.parse(stdout) as { schemaVersion?: unknown; issues?: unknown; leftoverWorktrees?: unknown } | null
+    if (board?.schemaVersion !== 1 || !Array.isArray(board.issues) || !Array.isArray(board.leftoverWorktrees)) return null
+    return boardLines(board, await $.clock.now())
+  } catch {
+    return null
+  }
+}
+
+// Stores the rows a read gives unless a later read has already stored its own; a failed read keeps the last good rows,
+// or the unavailable line when there are none.
+async function updateBoardRows($: Engine): Promise<void> {
+  const read = ++boardReadsStarted
+  const rows = await readBoardRows($)
+  if (read < boardReadApplied) return
+  boardReadApplied = read
+  boardRows = rows ?? boardRows ?? [BOARD_UNAVAILABLE]
+}
+
+// One refresh tick: a tick that comes while the previous tick's read still runs is skipped, so a slow script never
+// piles up reads (#687, DP2).
+async function refreshBoard($: Engine): Promise<void> {
+  if (boardRefreshPending) return
+  boardRefreshPending = true
+  try {
+    await updateBoardRows($)
+  } finally {
+    boardRefreshPending = false
+  }
+  await $.ui.invalidate('ui.render')
+}
+
+// `/sdlc-board` (#687, FR5): opens the pane, or redraws the open one from a fresh read at once, and starts its refresh
+// unless one runs already, so a second run starts no second timer. A surface that cannot place the pane closes it and
+// gets the same rows as the command's text.
+async function openBoard($: Engine): Promise<CommandRunResult> {
+  await updateBoardRows($)
+  const opened = await $.ui.open({ id: BOARD_PANE, title: 'Delivery board' })
+  if (opened.isPlaced) {
+    if (boardTimer === null) boardTimer = $.clock.every(BOARD_REFRESH_MS, () => { void refreshBoard($) })
+    else await $.ui.invalidate('ui.render')
+    return {}
+  }
+  try {
+    await $.ui.close({ id: BOARD_PANE })
+  } catch {
+    // A pane that did not open has nothing to close.
+  }
+  return { text: (boardRows ?? [BOARD_UNAVAILABLE]).join('\n') }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -1325,6 +1405,8 @@ export const register: Register = on => {
     for (const [name, , description] of INTERACTIVE_COMMANDS) {
       await $.command.register({ name, description, argumentHint: ARGUMENT_HINTS[name] || undefined })
     }
+    // The board is not an interactive command: it enters no plan mode and has no model gate (#687).
+    await $.command.register({ name: BOARD_COMMAND, description: 'Show in-flight delivery in a pane' })
     // The abandoned-run check runs after this handler returns, so session.start does not wait for the status script (#684).
     $.clock.after(1, () => { void offerAbandonedRuns($) })
     // The issue lists load after this handler returns too, so startup does not wait for their helpers (#685).
@@ -1336,6 +1418,21 @@ export const register: Register = on => {
     on('command.run', { command: name }, ($, e) => runInteractive($, name, e.args))
   }
 
+  on('command.run', { command: BOARD_COMMAND }, $ => openBoard($))
+
+  // The pane draws the board rows as a column of text lines (#687, AC1).
+  on('ui.render', { component: 'Pane', requestId: BOARD_PANE }, ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    return Box({ flexDirection: 'column', children: (boardRows ?? [BOARD_UNAVAILABLE]).map(line => Text({ children: line })) })
+  })
+
+  // Closing the pane, by the person or by the plugin, stops its refresh (#687, FR5).
+  on('ui.close', { id: BOARD_PANE }, (_, e, next) => {
+    boardTimer?.cancel()
+    boardTimer = null
+    return next(e)
+  })
+
   // The person's own prompt or slash command ends the running command's model
   // override; a command it runs starts a fresh one from its `command.run`.
   // Plugin-submitted turns (the workflow, Continue, the Finished nudge) keep it.
@@ -1345,6 +1442,9 @@ export const register: Register = on => {
   // `command.run`, so it passes through.
   on('prompt.submit', async ($, e, next) => {
     if ((e.origin.kind !== 'composer' && e.origin.kind !== 'bridge') || e.isMeta === true) return next(e)
+    // The board starts no turn of its own, so its prompt leaves the running command's model override and the nmg-sdlc
+    // turn flag as they are (#687, FR6).
+    if (isBoardCommandName(e.command?.name)) return next(e)
     modelOverride = null
     // The turn this prompt starts is an nmg-sdlc turn when the prompt is one of its commands; a plain prompt clears it (#683).
     sdlcTurn = isSdlcCommandName(e.command?.name)

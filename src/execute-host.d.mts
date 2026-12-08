@@ -93,6 +93,9 @@ export type DeliveryEntry = {
   startedAt: number | null;
   stageStartedAt: number | null;
   controller: "supervised" | "unsupervised";
+  // The in-flight record's last update and its controller's liveness; null when the record gives neither (#687).
+  updatedAt: number | null;
+  controllerAlive: boolean | null;
 };
 export function deliverySnapshot(input: {
   inFlight?: unknown;
@@ -101,3 +104,8 @@ export function deliverySnapshot(input: {
   session?: string | null;
 } | null | undefined): DeliveryEntry[];
 export function deliveryStatusText(snapshot: DeliveryEntry[] | null | undefined, now: number): string | undefined;
+export type BoardInput = {
+  issues?: unknown;
+  leftoverWorktrees?: unknown;
+} | null | undefined;
+export function boardLines(board: BoardInput, now: number): string[];

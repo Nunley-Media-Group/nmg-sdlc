@@ -309,6 +309,9 @@ export function deliverySnapshot(input) {
       startedAt: Number.isSafeInteger(record?.startedAt) ? record.startedAt : null,
       stageStartedAt: Number.isSafeInteger(worker?.startedAt) ? worker.startedAt : null,
       controller: supervised ? 'supervised' : 'unsupervised',
+      // The record's last update and its controller's liveness, for the delivery board (#687); the status line reads neither.
+      updatedAt: Number.isSafeInteger(record?.updatedAt) ? record.updatedAt : null,
+      controllerAlive: typeof record?.alive === 'boolean' ? record.alive : null,
     };
   });
 }
@@ -321,4 +324,30 @@ export function deliveryStatusText(snapshot, now) {
     .map((entry) => `nmg-sdlc #${entry.issue} ${entry.stage} · ${formatElapsed(now - entry.stageStartedAt)}`
       + (Number.isSafeInteger(entry.queuePosition) ? ` · queue ${entry.queuePosition}` : ''));
   return parts.length > 0 ? parts.join(' | ') : undefined;
+}
+
+/** The delivery board's rows at `now` (#687), from `board` = `{ issues, leftoverWorktrees }`: each issue is a delivery
+ * snapshot entry with `heavySlots: [{ slot, label }]`, each leftover worktree a `{ path, branch }`. One row per issue in
+ * snapshot order (`#N <stage> · <queue> · updated <elapsed> ago · controller <running|not running>`, then a
+ * ` · heavy slot <S> (<label>)` for each holder), then one `Leftover worktree: <path> (<branch>)` row per worktree in
+ * input order; `No in-flight delivery.` when both are empty. Invalid input yields fewer rows, never a throw. */
+export function boardLines(board, now) {
+  const issues = Array.isArray(board?.issues) ? board.issues.filter((entry) => isPositiveInteger(entry?.issue)) : [];
+  const worktrees = Array.isArray(board?.leftoverWorktrees)
+    ? board.leftoverWorktrees.filter((worktree) => nonEmpty(worktree?.path))
+    : [];
+  const rows = [
+    ...issues.map((entry) => {
+      const stage = nonEmpty(entry.stage) ? entry.stage : 'unknown';
+      const queue = isPositiveInteger(entry.queuePosition) ? `queue ${entry.queuePosition}` : 'not queued';
+      const elapsed = Number.isSafeInteger(entry.updatedAt) ? formatElapsed(now - entry.updatedAt) : 'unknown';
+      const controller = entry.controllerAlive === true ? 'running' : 'not running';
+      const slots = (Array.isArray(entry.heavySlots) ? entry.heavySlots : [])
+        .filter((holder) => Number.isSafeInteger(holder?.slot) && typeof holder?.label === 'string')
+        .map((holder) => ` · heavy slot ${holder.slot} (${holder.label})`);
+      return `#${entry.issue} ${stage} · ${queue} · updated ${elapsed} ago · controller ${controller}${slots.join('')}`;
+    }),
+    ...worktrees.map((worktree) => `Leftover worktree: ${worktree.path} (${worktree.branch})`),
+  ];
+  return rows.length > 0 ? rows : ['No in-flight delivery.'];
 }

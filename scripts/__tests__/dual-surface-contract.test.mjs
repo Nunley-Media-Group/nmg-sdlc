@@ -63,12 +63,23 @@ describe('@SCN009 the Desktop-and-CLI rule is stated in project instructions and
 // `$.ui.status`, the execute status line, which only a session with an attached surface shows: each call that sets a
 // line reads the surface roster earlier in its own function, the roster-aware fallback for a headless session. A call
 // that clears the line (`$.ui.status(undefined)`) draws nothing, so it needs no roster.
-describe('@SCN008 the hooks module calls no $.ui member other than toast and log (#638 AC8)', () => {
-  it('finds only toast, log, notify and status among the $.ui members the hooks module calls, notify only beside its toast fallback, and status set only after a surface roster read in the same function', () => {
+// #687 adds the delivery board pane: `$.ui.open` opens it, `$.ui.close` closes it on the text fallback and when the person
+// closes it, `$.ui.invalidate` redraws it on each refresh, and `$.ui.resolve` gives its render hook the element table. The
+// pane's fallback is the placement answer, not the roster: a surface that cannot place it answers `isPlaced: false`, and
+// the command then prints the same rows as text, so each `$.ui.open` call must read `isPlaced` and return its text in the
+// same function.
+describe('@SCN008 the hooks module calls no $.ui member other than toast and log without a terminal fallback (#638 AC8)', () => {
+  it('finds only toast, log, notify, status and the #687 pane members among the $.ui members the hooks module calls, notify only beside its toast fallback, status set only after a surface roster read in the same function, and open read for placement with a text fallback in the same function', () => {
     const source = read('hooks/register.ts');
     const members = new Set([...source.matchAll(/\$\.ui\.(\w+)/g)].map((match) => match[1]));
     expect(members.size).toBeGreaterThan(0);
-    expect([...members].filter((member) => !['toast', 'log', 'notify', 'status'].includes(member))).toEqual([]);
+    expect([...members].filter((member) => !['toast', 'log', 'notify', 'status', 'open', 'close', 'invalidate', 'resolve'].includes(member))).toEqual([]);
+    if (members.has('open')) {
+      const opened = source.indexOf('$.ui.open(');
+      const body = source.slice(opened, source.indexOf('\n}\n', opened));
+      expect(body).toContain('.isPlaced');
+      expect(body).toContain('text:');
+    }
     if (members.has('notify')) {
       const notified = source.indexOf('$.ui.notify(');
       expect(source.indexOf('$.ui.toast(', notified)).toBeGreaterThan(notified);

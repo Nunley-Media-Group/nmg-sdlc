@@ -836,8 +836,8 @@ describe('@SCN006 #686 deliverySnapshot', () => {
       session: 'S',
     });
     expect(snapshot).toEqual([
-      { issue: 686, stage: 'verify', queuePosition: 2, startedAt: 500, stageStartedAt: 1_000, controller: 'supervised' },
-      { issue: 690, stage: 'implement', queuePosition: 1, startedAt: 600, stageStartedAt: null, controller: 'unsupervised' },
+      { issue: 686, stage: 'verify', queuePosition: 2, startedAt: 500, stageStartedAt: 1_000, controller: 'supervised', updatedAt: null, controllerAlive: null },
+      { issue: 690, stage: 'implement', queuePosition: 1, startedAt: 600, stageStartedAt: null, controller: 'unsupervised', updatedAt: null, controllerAlive: null },
     ]);
   });
 
@@ -865,9 +865,9 @@ describe('@SCN006 #686 deliverySnapshot', () => {
       session: null,
     });
     expect(snapshot).toEqual([
-      { issue: 701, stage: 'implement', queuePosition: null, startedAt: null, stageStartedAt: 9, controller: 'supervised' },
-      { issue: 702, stage: null, queuePosition: 2, startedAt: null, stageStartedAt: null, controller: 'unsupervised' },
-      { issue: 703, stage: 'deliver', queuePosition: null, startedAt: null, stageStartedAt: 4, controller: 'supervised' },
+      { issue: 701, stage: 'implement', queuePosition: null, startedAt: null, stageStartedAt: 9, controller: 'supervised', updatedAt: null, controllerAlive: null },
+      { issue: 702, stage: null, queuePosition: 2, startedAt: null, stageStartedAt: null, controller: 'unsupervised', updatedAt: null, controllerAlive: null },
+      { issue: 703, stage: 'deliver', queuePosition: null, startedAt: null, stageStartedAt: 4, controller: 'supervised', updatedAt: null, controllerAlive: null },
     ]);
   });
 
@@ -882,7 +882,7 @@ describe('@SCN006 #686 deliverySnapshot', () => {
       session: 'S',
     });
     expect(snapshot).toEqual([
-      { issue: 710, stage: 'deliver', queuePosition: null, startedAt: 3, stageStartedAt: 90, controller: 'supervised' },
+      { issue: 710, stage: 'deliver', queuePosition: null, startedAt: 3, stageStartedAt: 90, controller: 'supervised', updatedAt: null, controllerAlive: null },
     ]);
     expect(deliverySnapshot({ inFlight: [{ schemaVersion: 1, issue: 711, session: 'S' }], session: '' })[0].controller)
       .toBe('unsupervised');
