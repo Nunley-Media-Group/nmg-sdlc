@@ -8,7 +8,10 @@ import { loadSteeringRuntime, readManifestOptions, validationTier } from '../../
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { matchesRegisteredResults } from '../sdlc-finalize-verification.mjs';
 import { fileURLToPath } from 'node:url';
-import { acquireHeavySlot, heavyPoolHolders, heavyPoolSize, HOST_STATE_ENV } from '../../src/heavy-pool.mjs';
+import { acquireHeavySlot, heavyPoolConfig, heavyPoolHolders, HOST_STATE_ENV } from '../../src/heavy-pool.mjs';
+
+// A legacy `heavyJobSlots` count, read through the weighted pool (#762) on a one-CPU host: its capacity.
+const heavyPoolSize = (env) => heavyPoolConfig(env, { cpuCount: () => 1 }).capacity;
 import { heavyPoolList, parseHeavyPoolCli, runHeavy } from '../sdlc-heavy-pool.mjs';
 
 const VERIFY_STEERING = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sdlc-verify-steering.mjs');
@@ -483,6 +486,8 @@ describe('concurrent Phase 2 validations (#580)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-host-'));
     roots.push(dir);
     const env = { [HOST_STATE_ENV]: dir };
+    // One job at a time: the weighted pool's default capacity is the CPU count (#762).
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ heavyJobCapacity: 1 }));
     const root = await project([timed('heavy', { delay: 50 }, { concurrent: true, heavy: true }), timed('light', { delay: 50 }, { concurrent: true })]);
     const held = await acquireHeavySlot({ label: 'held', env });
     // The held slot frees 300ms after the member that is not heavy starts.
@@ -548,8 +553,8 @@ describe('host-wide heavy-job pool (#551 AC7)', () => {
     const env = host();
     const clock = { now: 1_000_000 };
     const first = await acquireHeavySlot({ label: 'suite A', projectRoot: '/a', issue: 7, env, now: () => clock.now });
-    expect(first).toMatchObject({ slot: 1, slots: 1, waitedMs: 0 });
-    expect(heavyPoolHolders({ env })).toEqual([{ slot: 1, pid: process.pid, label: 'suite A', projectRoot: '/a', startedAt: 1_000_000, alive: true, issue: 7 }]);
+    expect(first).toMatchObject({ slot: 1, capacity: 1, waitedMs: 0 });
+    expect(heavyPoolHolders({ env, now: () => 1_000_000 })).toEqual([{ slot: 1, pid: process.pid, label: 'suite A', projectRoot: '/a', startedAt: 1_000_000, alive: true, issue: 7, cost: 1, overrun: false }]);
     let polls = 0;
     const second = await acquireHeavySlot({ label: 'suite B', projectRoot: '/b', env, now: () => clock.now, pollMs: 1000,
       sleep: async (ms) => { polls += 1; clock.now += ms; if (polls === 3) expect(first.release()).toBe(true); } });
@@ -576,7 +581,7 @@ describe('host-wide heavy-job pool (#551 AC7)', () => {
     const one = await acquireHeavySlot({ label: 'one', env });
     const two = await acquireHeavySlot({ label: 'two', env });
     expect([one.slot, two.slot]).toEqual([1, 2]);
-    expect(heavyPoolList({ env })).toMatchObject({ slots: 2, holders: [{ slot: 1, label: 'one' }, { slot: 2, label: 'two' }] });
+    expect(heavyPoolList({ env })).toMatchObject({ capacity: 2, holders: [{ slot: 1, label: 'one' }, { slot: 2, label: 'two' }] });
     one.release();
     two.release();
   });
@@ -634,7 +639,7 @@ describe('host-wide heavy-job pool (#551 AC7)', () => {
     const status = await runHeavy({ label: 'suite', program: process.execPath, args: ['-e', 'process.exit(3)'], env: { ...process.env, ...env },
       stderr: { write: (text) => { written.push(text); during = heavyPoolHolders({ env }); } } });
     expect(status).toBe(3);
-    expect(written.join('')).toBe('NMG_SDLC_HEAVY_SLOT: {"slot":1,"slots":1,"waitedMs":0,"label":"suite"}\n');
+    expect(written.join('')).toBe('NMG_SDLC_HEAVY_SLOT: {"slot":1,"cost":1,"capacity":1,"waitedMs":0,"label":"suite"}\n');
     expect(during).toMatchObject([{ slot: 1, label: 'suite', projectRoot: process.cwd(), alive: true }]);
     expect(heavyPoolHolders({ env })).toEqual([]);
   });

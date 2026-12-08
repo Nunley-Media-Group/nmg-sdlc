@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isCliEntry } from './plugin-controller-path.mjs';
-import { heavyPoolHolders, heavyPoolSize } from '../src/heavy-pool.mjs';
+import { heavyPoolConfig, heavyPoolHolders, heavyPoolWaiters } from '../src/heavy-pool.mjs';
 import { gitCommonDir, listHostInFlight, listInFlight, listMergeQueue, readStageDurations, stageBudget } from './sdlc-shared-state.mjs';
 import { listWorktrees, worktreesRoot } from './sdlc-worktree.mjs';
 
@@ -596,8 +596,8 @@ export function inferLifecycle(evidence) {
 
 /**
  * Parallel-delivery state, read without changing anything: this repository's in-flight issues with their stage and
- * merge-queue position, the queue, every project's in-flight issues on this host, the host's heavy-job slot
- * holders, and worktrees left by crashed or abandoned runs. Null outside a git repository.
+ * merge-queue position, the queue, every project's in-flight issues on this host, the host's heavy-job capacity,
+ * holders and waiters, and worktrees left by crashed or abandoned runs. Null outside a git repository.
  */
 export function collectParallelState(projectRoot, { env = process.env, run, now = Date.now } = {}) {
   const options = run ? { run } : {};
@@ -608,6 +608,7 @@ export function collectParallelState(projectRoot, { env = process.env, run, now 
   const position = (issue) => queue.find((entry) => entry.issue === issue)?.position ?? null;
   const records = attempt(() => listInFlight(projectRoot, options), []);
   const durations = attempt(() => readStageDurations(projectRoot, options), {});
+  const pool = attempt(() => heavyPoolConfig(env), { capacity: 1, defaultCost: 1 });
   // The budget of an in-flight stage whose controller is running, from the stage the record holds (not the queue
   // position shown); elapsed time runs from the record's last update.
   const budgetOf = ({ alive, stage, updatedAt }) => {
@@ -640,10 +641,13 @@ export function collectParallelState(projectRoot, { env = process.env, run, now 
         .map(({ path: location, branch, head }) => ({ path: location, issue: issueOf(branch), kind: kindOf(branch), branch, head })),
     },
     host: {
-      heavyJobSlots: attempt(() => heavyPoolSize(env), 1),
-      holders: attempt(() => heavyPoolHolders({ env }), []).map((holder) => ({
+      heavyCapacity: pool.capacity,
+      heavyDefaultCost: pool.defaultCost,
+      holders: attempt(() => heavyPoolHolders({ env, config: pool }), []).map((holder) => ({
         slot: holder.slot, pid: holder.pid, label: holder.label, projectRoot: holder.projectRoot ?? null,
-        startedAt: holder.startedAt ?? null, alive: holder.alive !== false })),
+        startedAt: holder.startedAt ?? null, alive: holder.alive !== false, cost: holder.cost, overrun: holder.overrun === true })),
+      waiters: attempt(() => heavyPoolWaiters({ env, config: pool }), []).map(({ position, pid, label, projectRoot, cost, enqueuedAt }) => ({
+        position, pid, label, projectRoot, cost, enqueuedAt })),
       inFlight: attempt(() => listHostInFlight({ env, prune: false }), []).map(({ issue, branch, worktree, stage, commonDir: repository, pid }) => ({
         repository, thisRepository: real(repository) === real(commonDir), issue, branch, worktree, stage: stage ?? null, pid })),
     },
@@ -663,9 +667,14 @@ function renderParallel(parallel) {
     lines.push(`  In flight on this host: #${item.issue} ${item.stage ?? 'unknown stage'}, ${item.worktree}`);
   }
   const held = host.holders.filter((holder) => holder.alive);
+  const minutes = (ms) => `${Math.max(0, Math.floor(ms / 60_000))}m`;
   if (held.length) {
-    lines.push(`  Heavy jobs: ${held.length} of ${host.heavyJobSlots} slot(s) held: ${held
-      .map((holder) => `slot ${holder.slot} ${holder.label} (pid ${holder.pid}${holder.projectRoot ? `, ${holder.projectRoot}` : ''})`).join('; ')}`);
+    const used = held.reduce((total, holder) => total + (holder.cost ?? 0), 0);
+    lines.push(`  Heavy jobs: ${used} of ${host.heavyCapacity} capacity in use: ${held
+      .map((holder) => `${holder.label} (cost ${holder.cost}, pid ${holder.pid}${holder.projectRoot ? `, ${holder.projectRoot}` : ''}${holder.overrun ? ', overrun' : ''})`).join('; ')}`);
+  }
+  for (const waiter of host.waiters ?? []) {
+    lines.push(`  Heavy job waiting: ${waiter.position}. ${waiter.label} (cost ${waiter.cost}, waiting ${minutes(Date.now() - waiter.enqueuedAt)}${waiter.projectRoot ? `, ${waiter.projectRoot}` : ''})`);
   }
   for (const worktree of repository.leftoverWorktrees) lines.push(`  Leftover worktree: ${worktree.path} (${worktree.branch})`);
   return lines.length ? ['Parallel:', ...lines] : [];

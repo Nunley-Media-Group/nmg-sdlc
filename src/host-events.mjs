@@ -844,14 +844,14 @@ function normalizedPath(path) {
   return `${root}${parts.join("/")}`;
 }
 
-// The argv without the heavy-job pool wrapper `node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label <x> --`.
+// The argv without the heavy-job pool wrapper `node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label <x> [--cost <n>] --`.
 function withoutHeavyPool(argv, pluginRoot) {
   const root = String(pluginRoot ?? "").replace(/[\\/]+$/, "");
   if (root === "" || argv.length < 6) return argv;
   const pool = normalizedPath(`${root}/scripts/sdlc-heavy-pool.mjs`);
-  return argv[0] === "node" && normalizedPath(argv[1]) === pool && argv[2] === "run" && argv[3] === "--label" && argv[5] === "--"
-    ? argv.slice(6)
-    : argv;
+  if (!(argv[0] === "node" && normalizedPath(argv[1]) === pool && argv[2] === "run" && argv[3] === "--label")) return argv;
+  if (argv[5] === "--") return argv.slice(6);
+  return argv[5] === "--cost" && /^[1-9]\d*$/.test(argv[6] ?? "") && argv[7] === "--" ? argv.slice(8) : argv;
 }
 
 // A test path a selection validation may take: non-empty, relative, with no backslash and no `..` segment.
