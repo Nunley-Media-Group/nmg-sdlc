@@ -13,7 +13,7 @@
 **Type**: Create
 **Depends**: none
 **Acceptance**:
-- `parseExecuteOutput` and `isExecuteReportCommand` behave as described in design.md (FR2, FR3, FR4, FR5).
+- `parseExecuteOutput` and `isExecuteReportCommand` behave as described in design.md (FR2, FR3, FR4, FR5, FR6, AC4).
 - `CLOSING_REPORT_LINE` is defined once in the new module and `sdlc-closing-report.mjs` re-exports that object (FR2).
 
 ### T002: Tool-row cards
@@ -22,8 +22,8 @@
 **Type**: Modify
 **Depends**: T001
 **Acceptance**:
-- A matching Bash row draws the original row followed by its report and closing cards (AC1, AC2, FR1, FR4).
-- Every other row, a running call, and output that does not parse return `next(e)` unchanged (AC3).
+- A matching Bash row draws the original row followed by its report and closing cards, with any auto-decision lines left in the original row (AC1, AC2, AC4, FR1, FR4).
+- Every other row, a running call, output that does not parse, and output with only auto-decision lines return `next(e)` unchanged (AC3, AC4).
 
 ### T003: Implement the `feature.gherkin` scenarios
 
@@ -31,8 +31,8 @@
 **Type**: Modify
 **Depends**: T002
 **Acceptance**:
-- `@SCN001 #689` through `@SCN007 #689` are implemented in the files their scenarios name and cite their tags.
-- `npm --prefix scripts test` and `claude plugin test .` pass.
+- `@SCN001 #689` through `@SCN010 #689` are implemented in the files their scenarios name and cite their tags.
+- The registered implement-stage validations (the write-code workflow's `--stage implement` command) and `claude plugin test .` pass. The whole contract suite, `npm --prefix scripts test`, is not run.
 
 ### T004: Documentation
 
@@ -48,3 +48,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #689 | 2026-12-01 | Initial feature tasks |
+| #689 | 2026-12-07 | T001 and T002 cover FR6 and AC4; T003 cites SCN001–SCN010 and requires the registered implement-stage validations in place of the whole suite |

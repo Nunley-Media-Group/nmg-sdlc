@@ -18,6 +18,8 @@ Feature: Render execute reports and closing reports as cards on their tool rows
     Examples:
       | subcommand | kind    | fields                                                             | rows                                                                             |
       | wait       | stage   | gate "green", 2 verification issues, decisions accept and guide    | "gate: green", "findings: 2" and "decisions: accept, guide"                      |
+      | wait       | stage   | gate "not_green", 1 verification issue, 3 non-passing validations, decisions accept and guide | "gate: not_green", "findings: 1", "non-passing validations: 3" and "decisions: accept, guide" |
+      | wait       | checkin | reason "over_budget", budget elapsedSeconds 5400 and thresholdSeconds 3600, decisions continue and stop | "check-in reason: over_budget", "budget: 5400s elapsed, threshold 3600s" and "decisions: continue, stop" |
       | supervise  | checkin | reason "stage over budget", decisions continue and stop            | "check-in reason: stage over budget", "decisions: continue, stop" and no gate row |
       | decide     | stage   | no gate, no verification, decisions accept                         | "decisions: accept" and no gate or findings row                                  |
 
@@ -85,3 +87,39 @@ Feature: Render execute reports and closing reports as cards on their tool rows
       | an empty string                                   |
       | NMG_SDLC_EXECUTE_RUNNING output                   |
       | closing-report lines with no MERGED and CLOSED line |
+
+  # File: hooks/register.test.ts
+  @SCN008
+  Scenario: Auto-decision lines before a report block or closing report stay in the original row
+    Given a finished Bash row whose command runs sdlc-execute.mjs wait
+    And its output has "#686: auto-accepted implement report seq 1 (routine)" and "#686: auto-continued verify check-in seq 2 (routine)", then an NMG_SDLC_EXECUTE_REPORT block for a stage report on issue 686 at stage "verify", then "#685: MERGED and CLOSED" with its closing-report lines
+    When the row renders
+    Then the original row is the first child of the drawn tree
+    And one report card for #686 and one closing card for #685 follow it
+    And no card shows "auto-accepted" or "auto-continued"
+
+  # File: hooks/register.test.ts
+  @SCN009
+  Scenario: Auto-decision lines alone get no card
+    Given a finished Bash row whose command runs sdlc-execute.mjs wait
+    And its output has "#686: auto-accepted implement report seq 1 (routine)" followed by NMG_SDLC_EXECUTE_RUNNING output
+    When the row renders
+    Then the hook returns next(e) unchanged
+
+  # File: scripts/__tests__/execute-report-cards.test.mjs
+  @SCN010
+  Scenario Outline: The non-passing count and the budget are read only from their own fields
+    Given output with one report block whose JSON has <fields>
+    When parseExecuteOutput runs
+    Then the report entry has nonPassing <nonPassing> and budget <budget>
+
+    Examples:
+      | fields                                                                                                  | nonPassing | budget                                        |
+      | verification.nonPassing with 2 entries                                                                  | 2          | null                                          |
+      | verification.nonPassing an empty array                                                                  | 0          | null                                          |
+      | verification.nonPassing null                                                                            | null       | null                                          |
+      | no verification                                                                                         | null       | null                                          |
+      | reason "over_budget" and budget with expectedSeconds 1800, thresholdSeconds 3600 and elapsedSeconds 5400 | null       | elapsedSeconds 5400 and thresholdSeconds 3600 |
+      | reason "interval", overBudget true and no budget                                                        | null       | null                                          |
+      | reason "long_running" and budget with thresholdSeconds 3600 and elapsedSeconds 5400                     | null       | null                                          |
+      | reason "over_budget" and no budget                                                                      | null       | null                                          |
