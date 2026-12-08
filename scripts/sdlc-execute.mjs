@@ -727,9 +727,11 @@ function issueSections(content) {
   }
   return sections;
 }
-/** The gate artifact's results that did not pass, as `{ id, effectiveStatus }`. An other-tier skip (not applicable,
- * skipped, and of a tier other than the gate's) belongs to another kind of run, so it is left out; an artifact with no
- * tier has none. Unreadable or malformed evidence gives null. */
+/** The gate artifact's results that did not pass, as `{ id, effectiveStatus }`. Left out: an other-tier skip (not
+ * applicable, skipped, and of a tier other than the gate's), which belongs to another kind of run, and an optional
+ * validation that does not apply to this change (`required: false`, `applicable: false`, recorded as `skipped` or
+ * `not_applicable`). A required validation skipped by its `when` condition is still listed. Unreadable or malformed
+ * evidence gives null. */
 export function nonPassingResults(cwd, issue) {
   try {
     const snapshot = readRegularEvidence(cwd, join(cwd, '.nmg-sdlc/verification', `${issue}.json`), MAX_GATE_ARTIFACT_BYTES);
@@ -741,7 +743,9 @@ export function nonPassingResults(cwd, issue) {
     const gateTier = artifact.tier === 'full' ? 'full' : 'change';
     const otherTierSkip = (result) => artifact.tier != null && result.applicable === false
       && result.effectiveStatus === 'skipped' && result.tier != null && result.tier !== gateTier;
-    return artifact.results.filter((result) => result.effectiveStatus !== 'passed' && !otherTierSkip(result))
+    const optionalNotApplicable = (result) => result.required === false && result.applicable === false
+      && (result.effectiveStatus === 'skipped' || result.effectiveStatus === 'not_applicable');
+    return artifact.results.filter((result) => result.effectiveStatus !== 'passed' && !otherTierSkip(result) && !optionalNotApplicable(result))
       .map((result) => ({ id: result.id, effectiveStatus: result.effectiveStatus }));
   } catch { return null; }
 }
@@ -1395,7 +1399,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         if (!workdir || !existsSync(workdir)) workdir = issueWorkdir(cwd, run, issue);
         const at = workdir ?? cwd;
         if (workdir) holdLease(workdir);
-        const current = checkout(at, run);
+        const current = checkout(at, run, { detachedOk: !workdir });
         const branchIssue = workdir ? parseIssueBranch(current.branch) : null;
         if (workdir && branchIssue?.issueNumber !== issue) throw new Error('worker_branch_mismatch');
         const evidence = branchIssue ? statusEvidence(at, run, sleep) : null;

@@ -2,7 +2,7 @@
 
 **Consumed by**: `verify-code` Step 7 (generate report) and Step 8 (post GitHub issue comment).
 
-The verification report is two artifacts produced from the same underlying data: a local report built from `checklists/report-template.md`, and a GitHub issue comment posted via `gh issue comment`. Both follow the same section structure so reviewers see the same shape in both places.
+The verification report is two artifacts produced from the same underlying data: a local report built from `checklists/report-template.md`, and a GitHub issue comment posted through the REST API with `gh api` (never `gh issue comment`, which cloud sessions refuse). Both follow the same section structure so reviewers see the same shape in both places.
 
 ## Step 7: Local report structure
 
@@ -29,7 +29,7 @@ Refer to `references/verification-gates.md` → "Gate-status aggregation" for ho
 Post the verification results as an issue comment:
 
 ```bash
-gh issue comment #N --body "[verification summary]"
+gh api repos/{owner}/{repo}/issues/N/comments --method POST -f body="[verification summary]"
 ```
 
 Use this Markdown structure:
