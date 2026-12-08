@@ -85,7 +85,8 @@ type World = {
   statuses: (string | undefined)[]
   // How the `sdlc-board.mjs --json` run answers, and the runs made (#687); whether `ui.open` places the pane, the panes
   // opened and the panes closed.
-  board: { exitCode: number; stdout: string } | { throws: string }
+  // `'pending'` is a run that has not answered yet.
+  board: { exitCode: number; stdout: string } | { throws: string } | 'pending'
   boardRuns: string[][]
   paneSeat: boolean
   opens: string[]
@@ -245,6 +246,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     if (e.argv[1]?.endsWith('/scripts/sdlc-board.mjs')) {
       world.boardRuns.push([...e.argv])
       const answer = world.board
+      if (answer === 'pending') return new Promise(() => {}) as never
       if ('throws' in answer) return { deny: answer.throws } as never
       return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
     }
@@ -2830,6 +2832,57 @@ describe('#687 the delivery board', () => {
     await ui.unmount()
   })
 
+  // @SCN002 (FR5): running /sdlc-board while the pane is open redraws it at once from a fresh read, and starts no second
+  // refresh timer, so one tick later the script has run exactly once more.
+  test('@SCN002 #687 a rerun of /sdlc-board refreshes the open pane at once and starts no second timer', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    await run($, world, 'sdlc-board')
+    const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
+    const now = world.clock.now()
+    world.board = { exitCode: 0, stdout: boardJson([
+      { issue: 686, stage: 'deliver', queuePosition: null, updatedAt: now, controllerAlive: true, heavySlots: [] },
+    ]) }
+    await run($, world, 'sdlc-board')
+    expect((await ui.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['#686 deliver · not queued · updated 0s ago · controller running'])
+    const runsAfterRerun = world.boardRuns.length
+    await world.clock.advance(3_000)
+    expect(world.boardRuns).toHaveLength(runsAfterRerun + 1)
+    await ui.unmount()
+  })
+
+  // @SCN002 (DP2): a failed refresh read keeps the rows the pane drew, and a tick is skipped while the previous tick's
+  // read still runs, so a slow script never piles up reads.
+  test('@SCN002 #687 a failed refresh read keeps the last good rows, and a slow read skips later ticks', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 0, stdout: sampleBoard(world) }
+    await run($, world, 'sdlc-board')
+    const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
+    world.board = { exitCode: 1, stdout: '' }
+    await world.clock.advance(3_000)
+    world.board = { exitCode: 0, stdout: 'not json' }
+    await world.clock.advance(3_000)
+    expect((await ui.findAll({ type: 'Text' })).map(found => found.text)).toEqual(ROWS)
+    world.board = 'pending'
+    const runsBeforeSlowRead = world.boardRuns.length
+    await world.clock.advance(12_000)
+    expect(world.boardRuns).toHaveLength(runsBeforeSlowRead + 1)
+    await ui.unmount()
+  })
+
+  // @SCN002 (DP2): a first read that fails leaves the pane with the unavailable line.
+  test('@SCN002 #687 a board whose first read fails reads NMG SDLC: delivery board unavailable.', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    world.board = { exitCode: 2, stdout: '' }
+    await run($, world, 'sdlc-board')
+    const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
+    expect((await ui.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['NMG SDLC: delivery board unavailable.'])
+    await ui.unmount()
+  })
+
   // @SCN003 (AC2): a surface that cannot place the pane closes it and prints the same rows as the command's text.
   test('@SCN003 #687 a surface that cannot place the pane gets the rows as text', async ($, on) => {
     const world = engine(on)
@@ -2900,6 +2953,8 @@ describe('#687 the delivery board', () => {
     await run($, world, 'sdlc-draft-issue', 'a parser bug')
     await typedCommand($, world, 'sdlc-board')
     await run($, world, 'sdlc-board')
+    // The running command keeps its model override: its next step still goes out on the command's model.
+    expect(await step($, world)).toEqual({ model: 'opus', effort: 'high' })
     await sdlcTurnEnd($, world)
     expect(statusRuns(world)).toHaveLength(1)
     expect(world.suggestions).toEqual(['/sdlc-execute #683'])

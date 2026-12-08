@@ -1323,6 +1323,11 @@ const BOARD_UNAVAILABLE = 'NMG SDLC: delivery board unavailable.'
 // The rows the pane draws, and the refresh timer that runs while it is open.
 let boardRows: string[] | null = null
 let boardTimer: { cancel: () => void } | null = null
+// The number of the latest read started and of the read the rows came from, so a late older read never overwrites
+// newer rows; and whether a refresh tick's read still runs.
+let boardReadsStarted = 0
+let boardReadApplied = 0
+let boardRefreshPending = false
 
 // The board command and its plugin-prefixed name (#687, FR6).
 function isBoardCommandName(name: unknown): boolean {
@@ -1346,22 +1351,38 @@ async function readBoardRows($: Engine): Promise<string[] | null> {
   }
 }
 
-// Stores the rows a read gives; a failed read keeps the last good rows, or the unavailable line when there are none.
+// Stores the rows a read gives unless a later read has already stored its own; a failed read keeps the last good rows,
+// or the unavailable line when there are none.
 async function updateBoardRows($: Engine): Promise<void> {
-  boardRows = (await readBoardRows($)) ?? boardRows ?? [BOARD_UNAVAILABLE]
+  const read = ++boardReadsStarted
+  const rows = await readBoardRows($)
+  if (read < boardReadApplied) return
+  boardReadApplied = read
+  boardRows = rows ?? boardRows ?? [BOARD_UNAVAILABLE]
 }
 
-// `/sdlc-board` (#687, FR5): opens the pane and starts its refresh unless one runs already, so a second run starts no
-// second timer. A surface that cannot place the pane closes it and gets the same rows as the command's text.
+// One refresh tick: a tick that comes while the previous tick's read still runs is skipped, so a slow script never
+// piles up reads (#687, DP2).
+async function refreshBoard($: Engine): Promise<void> {
+  if (boardRefreshPending) return
+  boardRefreshPending = true
+  try {
+    await updateBoardRows($)
+  } finally {
+    boardRefreshPending = false
+  }
+  await $.ui.invalidate('ui.render')
+}
+
+// `/sdlc-board` (#687, FR5): opens the pane, or redraws the open one from a fresh read at once, and starts its refresh
+// unless one runs already, so a second run starts no second timer. A surface that cannot place the pane closes it and
+// gets the same rows as the command's text.
 async function openBoard($: Engine): Promise<CommandRunResult> {
   await updateBoardRows($)
   const opened = await $.ui.open({ id: BOARD_PANE, title: 'Delivery board' })
   if (opened.isPlaced) {
-    if (boardTimer === null) {
-      boardTimer = $.clock.every(BOARD_REFRESH_MS, () => {
-        void updateBoardRows($).then(() => $.ui.invalidate('ui.render'))
-      })
-    }
+    if (boardTimer === null) boardTimer = $.clock.every(BOARD_REFRESH_MS, () => { void refreshBoard($) })
+    else await $.ui.invalidate('ui.render')
     return {}
   }
   try {
@@ -1421,10 +1442,12 @@ export const register: Register = on => {
   // `command.run`, so it passes through.
   on('prompt.submit', async ($, e, next) => {
     if ((e.origin.kind !== 'composer' && e.origin.kind !== 'bridge') || e.isMeta === true) return next(e)
+    // The board starts no turn of its own, so its prompt leaves the running command's model override and the nmg-sdlc
+    // turn flag as they are (#687, FR6).
+    if (isBoardCommandName(e.command?.name)) return next(e)
     modelOverride = null
     // The turn this prompt starts is an nmg-sdlc turn when the prompt is one of its commands; a plain prompt clears it (#683).
-    // The board starts no turn of its own, so its prompt neither sets nor clears the flag (#687, FR6).
-    if (!isBoardCommandName(e.command?.name)) sdlcTurn = isSdlcCommandName(e.command?.name)
+    sdlcTurn = isSdlcCommandName(e.command?.name)
     const match = e.command === undefined ? parseInteractiveSlash(e.text) : null
     if (match === null) return next(e)
     const result = await runInteractive($, match.command, match.args)

@@ -68,7 +68,7 @@ describe('@SCN009 the Desktop-and-CLI rule is stated in project instructions and
 // pane's fallback is the placement answer, not the roster: a surface that cannot place it answers `isPlaced: false`, and
 // the command then prints the same rows as text, so each `$.ui.open` call must read `isPlaced` and return its text in the
 // same function.
-describe('@SCN008 the hooks module calls no $.ui member other than toast and log (#638 AC8)', () => {
+describe('@SCN008 the hooks module calls no $.ui member other than toast and log without a terminal fallback (#638 AC8)', () => {
   it('finds only toast, log, notify, status and the #687 pane members among the $.ui members the hooks module calls, notify only beside its toast fallback, status set only after a surface roster read in the same function, and open read for placement with a text fallback in the same function', () => {
     const source = read('hooks/register.ts');
     const members = new Set([...source.matchAll(/\$\.ui\.(\w+)/g)].map((match) => match[1]));
