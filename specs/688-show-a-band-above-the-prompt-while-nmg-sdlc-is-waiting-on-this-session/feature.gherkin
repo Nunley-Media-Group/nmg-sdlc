@@ -65,3 +65,10 @@ Feature: Show a band above the prompt while nmg-sdlc is waiting on this session
     And a survey holds the band
     When the band renders
     Then the hook returns next(e)
+
+  @SCN008
+  Scenario: An auto-decided report draws no row
+    Given this session's execute bridge sees report 3 with a decision that has auto: true
+    And the main loop is busy
+    When the bridge ticks and the band renders
+    Then the hook returns next(e) and no row is shown
