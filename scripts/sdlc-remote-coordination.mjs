@@ -300,3 +300,15 @@ export function readStageEvidence(cwd, { issue, run = defaultRun } = {}) {
     return Object.fromEntries(comments.map((comment) => [comment.data.stage, comment.data]));
   } catch { return null; }
 }
+
+/** The issue whose unexpired lease holds the merge lock, `null` when none does, or `undefined` when unreadable. */
+export function mergeLockHolder(cwd, { run = defaultRun, now = Date.now } = {}) {
+  try {
+    const repo = repository(cwd, run);
+    if (!repo) return undefined;
+    const lock = readLock(cwd, run, repo);
+    if (lock === null) return undefined;
+    const holder = lock.holder;
+    return holder && !holder.released && holder.expiresAt > now() ? holder.issue : null;
+  } catch { return undefined; }
+}
