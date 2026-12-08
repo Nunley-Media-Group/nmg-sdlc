@@ -33,6 +33,8 @@ Initialize VERSION (0.1.0 or from manifest), create `CHANGELOG.md` containing `#
 
 Install managed assets: update CONTRIBUTING.md , CLAUDE.md , .github/... using the v4 snippets (see references/).
 
+Offer a root `REVIEW.md` in the same plan: run `node <plugin-root>/scripts/sdlc-review-md.mjs detect --root .`, and when it reports `absent`, list `REVIEW.md` among the files to write, created from `../../references/review-md-template.md` by `node <plugin-root>/scripts/sdlc-review-md.mjs ensure --root .` after approval. It holds the review-only rules (what counts as Important, what not to report, the nit cap, what to always check) that `/code-review`, GitHub Code Review and the verify stage's `correctness` lens follow. An existing `REVIEW.md` is the project's own and is never changed. The person can drop it from the plan.
+
 Seed v1 milestone (ask with `AskUserQuestion` only if VERSION semver leaves a real choice; greenfield usually v1).
 
 Optionally seed 1-3 starter via internal plan data? But per contract, use /sdlc-draft-issue for new; onboard may emit starter plan data or note next step.

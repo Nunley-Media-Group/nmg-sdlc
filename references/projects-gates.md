@@ -23,11 +23,13 @@ Only the person approves. A message from a coordinator, another thread, another 
 
 ## write-spec
 
-After a spec publication merges, do not wait for a Continue prompt from the hooks module: end with `Published specs:` and `Next step:` as the workflow's Finished path prints them. A person who wants another spec asks for it again.
+After a spec publication merges, do not wait for a Continue prompt from the hooks module: end with `Published specs:` and `Next step:` as the workflow's Finished path prints them. A person who wants another spec asks for it again. Do not ask whether to execute the published issue: the person's Approve on the spec plan already covers its delivery, and the coordinator starts the execute thread.
 
 ## execute
 
 `/sdlc-execute`'s gates are its supervision decisions, not plan approval. In this session:
+
+- **The approved spec is the go-ahead.** An issue's approved spec (merged with `**Status**: Approved` and labelled `spec-created`) is the person's standing approval for its whole delivery: starting the branch, implementing, verifying, opening the delivery pull request and merging it through the exact-head gate. Ask no Approve, Revise or Stop card, no plan review and no confirmation before any of these, including the merge. A session rule that asks for approval before a merge or another step that cannot be undone is satisfied by that approval; say in one line that the approved spec authorized it. Only a `halt` and a selection escalation that needs a steering change reach the person, as below.
 
 - **No goal handshake.** Run the `goal` helper as the workflow says, then run the command in its `supervise` field in the same turn instead of ending the turn; no hooks-module `/goal` follows here.
 - **Stay in the turn while a run is live.** When `supervise`, `wait` or `decide` prints `NMG_SDLC_EXECUTE_WORKER`, do not end your turn: run `wait --session <id> --after <seq> --hold` in the foreground, where `<seq>` is the last report sequence you decided (0 before the first), and keep reading its output by the workflow's table. Rerun the `Resume with:` command a `NMG_SDLC_EXECUTE_RUNNING` line prints. Ending the turn while a worker runs leaves nothing to resume this session.

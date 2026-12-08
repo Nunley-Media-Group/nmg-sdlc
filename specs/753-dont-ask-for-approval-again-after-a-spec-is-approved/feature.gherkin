@@ -1,0 +1,38 @@
+**Issue**: #753
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/spec-approval-go-ahead.test.mjs
+# Generated from: specs/753-dont-ask-for-approval-again-after-a-spec-is-approved/requirements.md
+Feature: Don't ask for approval again after a spec is approved
+
+  @SCN001
+  Scenario: Execute with decision-card gates asks nothing before implementing or merging
+    Given the decision-card gates rendered for execute
+    When an issue with an approved spec is executed
+    Then no approval, plan or merge confirmation card is asked, and halts still reach the person
+
+  @SCN002
+  Scenario: The coordinator starts execute without asking
+    Given the orchestration guide
+    When a spec publication merges and the issue is ready
+    Then the execute thread starts without asking the person
+
+  @SCN003
+  Scenario: write-spec does not ask whether to execute
+    Given the decision-card gates rendered for write-spec
+    When the spec publication merges
+    Then the thread does not ask whether to execute the issue
+
+  @SCN004
+  Scenario: The scheduled execute task asks nothing before implementing or merging
+    Given the scheduled-task templates
+    When the execute template runs
+    Then it treats the approved spec as approval to implement and merge
+
+  @SCN005
+  Scenario: No merge waits for the person
+    Given the orchestration guide
+    When a thread's pull request has green required checks and no change request
+    Then the thread merges it without asking the person
