@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.49.0] - 2026-12-08
+
 ### Added
 
 - `/sdlc-board` opens a delivery board pane beside the chat: each in-flight issue with its stage, queue position, time since its last update, whether its controller is running and any heavy-job slot it holds, then the leftover worktrees. The pane is redrawn every 3 seconds while it is open, closing it stops the redraw, and a second `/sdlc-board` does not start a second timer. A surface that cannot place the pane prints the same rows as text, and the command starts no model turn and no next-command suggestion (#687)
