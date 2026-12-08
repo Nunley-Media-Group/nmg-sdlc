@@ -46,8 +46,9 @@ describe('sdlc-board', () => {
     // Two alive heavy-pool holders: one labelled for #686, one for #6860, which names another issue.
     fs.writeFileSync(path.join(f.host, 'config.json'), JSON.stringify({ heavyJobSlots: 2 }));
     fs.mkdirSync(path.join(f.host, 'heavy-jobs'));
-    const holder = (label) => ({ schemaVersion: 1, pid: alive, label, projectRoot: null, startedAt: 1_700_000_000_000 });
-    fs.writeFileSync(path.join(f.host, 'heavy-jobs', 'slot-1.lock'), `${JSON.stringify(holder('implement #686'))}\n`);
+    const holder = (label, projectRoot = null) => ({ schemaVersion: 1, pid: alive, label, projectRoot, startedAt: 1_700_000_000_000 });
+    // The #686 holder runs in its worktree, so its project root is compared with the issue's worktree by realpath.
+    fs.writeFileSync(path.join(f.host, 'heavy-jobs', 'slot-1.lock'), `${JSON.stringify(holder('implement #686', f.trees[686]))}\n`);
     fs.writeFileSync(path.join(f.host, 'heavy-jobs', 'slot-2.lock'), `${JSON.stringify(holder('implement #6860'))}\n`);
 
     const run = spawnSync(process.execPath, [SCRIPT, '--json'], { cwd: f.project, encoding: 'utf8', env: f.env });
