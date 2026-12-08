@@ -9,6 +9,7 @@ import {
   executeModelRefusal,
   interactiveHeadlessMessage,
   isExecuteSuperviseCommand,
+  issueLinkNumber,
   materializePluginRootCommand,
   materializePluginRootPath,
   materializePluginRootToolInput,
@@ -16,7 +17,9 @@ import {
   mergeChecksCwd,
   mergeChecksVerdict,
   mergeGuardInvocations,
+  parseGitHubRemote,
   parseInteractiveSlash,
+  type GitHubRepository,
   registeredCommandValidations,
   registeredValidationMatch,
   waitingBandLines,
@@ -1482,11 +1485,31 @@ async function openBoard($: Engine): Promise<CommandRunResult> {
   return { text: (boardRows ?? [BOARD_UNAVAILABLE]).join('\n') }
 }
 
+// The session's repository, read from its origin remote by the first menu opened on an issue link. That result, a
+// failure included, is kept for the rest of the session (#690, FR1).
+let repository: Promise<GitHubRepository | null> | undefined
+
+async function resolveRepository($: Engine): Promise<GitHubRepository | null> {
+  try {
+    const { exitCode, stdout } = await $.process.run(['git', 'remote', 'get-url', 'origin'], { cwd: await $.session.cwd() })
+    return exitCode === 0 ? parseGitHubRemote(stdout) : null
+  } catch {
+    return null
+  }
+}
+
+function sessionRepository($: Engine): Promise<GitHubRepository | null> {
+  if (repository === undefined) repository = resolveRepository($)
+  return repository
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     interactive = e.isInteractive
     resetIssueLists()
+    // The repository is read again for this session's first issue-link menu (#690, FR1).
+    repository = undefined
     // Plugin scripts and their children resolve the installed plugin from it.
     await $.env.set('NMG_SDLC_PLUGIN_ROOT', $.plugin.root)
     // The controller records its terminal result under this Claude session id.
@@ -1522,6 +1545,27 @@ export const register: Register = on => {
     if ((e as { plugin?: unknown }).plugin !== PLUGIN_NAME || hasSurvey || bandLines.length === 0) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     return Box({ flexDirection: 'column', children: bandLines.map(line => Text({ children: line })) })
+  })
+
+  // A menu opened on an issue link of this session's repository adds three rows, each filling the prompt box with its
+  // command without submitting it (#690, AC1). Another plugin's menu, a menu with no link and any other link pass on, and
+  // an issue link of another repository adds no rows (AC2). The menu is raised on the desktop surface only, so a terminal
+  // session never reads the remote (AC3).
+  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
+    const href = (e as { props?: { link?: { href?: unknown } } }).props?.link?.href
+    if ((e as { plugin?: unknown }).plugin !== PLUGIN_NAME || typeof href !== 'string') return next(e)
+    const number = issueLinkNumber(href, await sessionRepository($))
+    if (number === null) return next(e)
+    const { Box, Button } = $.ui.resolve(e)
+    const fill = (text: string) => () => $.prompt.fill({ text })
+    return Box({
+      flexDirection: 'column',
+      children: [
+        Button({ key: 'execute', label: `Execute #${number}`, onPress: fill(`/sdlc-execute #${number}`) }),
+        Button({ key: 'write-spec', label: `Write spec #${number}`, onPress: fill(`/sdlc-write-spec #${number}`) }),
+        Button({ key: 'status', label: 'Status', onPress: fill('/sdlc-status') }),
+      ],
+    })
   })
 
   // A finished controller command (`sdlc-execute.mjs` supervise, wait or decide) draws its report and closing-report

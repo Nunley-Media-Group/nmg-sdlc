@@ -60,3 +60,6 @@ export function registeredValidationMatch(input: {
   worktree: unknown;
   validations: readonly RegisteredValidation[];
 }): string | null;
+export type GitHubRepository = { owner: string; repo: string };
+export function parseGitHubRemote(url: unknown): GitHubRepository | null;
+export function issueLinkNumber(href: unknown, repository: GitHubRepository | null): number | null;

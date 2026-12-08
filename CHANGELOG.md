@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Added
+
+- Right-clicking a link to an issue of this repository in Claude Desktop adds `Execute #N`, `Write spec #N` and `Status` rows to the menu. Each row fills the prompt box with its command without submitting it, and the terminal keeps the typed commands (#690)
+
 ## [4.51.0] - 2026-12-08
 
 ### Added

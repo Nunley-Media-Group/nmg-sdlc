@@ -866,3 +866,28 @@ export function registeredValidationMatch({ command, pluginRoot, worktree, valid
     && directoryMatches(split.dir, worktree, validation.cwd));
   return match?.id ?? null;
 }
+
+// The owner and repository of a GitHub remote, from its https, scp-style ssh or ssh URL, each with an optional
+// trailing `.git` or `/`. Any other value, or no string, is null (#690, FR2).
+const GITHUB_REMOTE_RE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/;
+export function parseGitHubRemote(url) {
+  if (typeof url !== "string") return null;
+  const match = GITHUB_REMOTE_RE.exec(url.trim());
+  return match === null ? null : { owner: match[1], repo: match[2] };
+}
+
+// The issue number an issue link of `repository` names, or null (#690, FR3). The link is
+// `https://github.com/<owner>/<repo>/issues/<N>` at the start of `href`, followed by the end or `/`, `?` or `#`; the
+// owner and repository match without regard to case. A number with a leading zero, or one that is not a positive
+// safe integer, is null, as is a null repository.
+const ISSUE_LINK_RE = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)\/issues\/([1-9]\d*)(?=[/?#]|$)/;
+export function issueLinkNumber(href, repository) {
+  if (typeof href !== "string" || repository === null || typeof repository !== "object") return null;
+  const match = ISSUE_LINK_RE.exec(href);
+  if (match === null) return null;
+  const sameRepository = match[1].toLowerCase() === String(repository.owner).toLowerCase()
+    && match[2].toLowerCase() === String(repository.repo).toLowerCase();
+  if (!sameRepository) return null;
+  const number = Number(match[3]);
+  return Number.isSafeInteger(number) ? number : null;
+}
