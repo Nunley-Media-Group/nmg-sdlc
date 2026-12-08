@@ -12,6 +12,13 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.54.1] - 2026-12-08
+
+### Fixed
+
+- `/sdlc-execute` checks GitHub authentication with `gh api user` instead of `gh auth status`, which calls a working token invalid in Claude Code cloud sessions and stopped every Projects execute run before its first stage, and draft-issue creates issues through `gh api repos/{owner}/{repo}/issues` instead of the refused `gh issue create` (#757)
+- `REVIEW.md` is a documentation path: this repository's `docPaths` lists it, and `references/verification-scope.md` tells onboard and upgrade to account for it so verification-scope detection does not flag it once created (#757)
+
 ## [4.54.0] - 2026-12-08
 
 ### Added

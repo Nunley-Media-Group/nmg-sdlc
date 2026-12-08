@@ -1,0 +1,27 @@
+**Issue**: #757
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/743-use-only-githubs-rest-api-so-nmg-sdlc-works-in-cloud-threads/
+
+# File: scripts/__tests__/rest-auth-preflight.test.mjs
+# Generated from: specs/757-use-rest-for-the-execute-auth-preflight-and-draft-issue-creation-in-cloud-sessions/requirements.md
+Feature: Use REST for the execute auth preflight and draft-issue creation
+
+  @SCN001 @regression
+  Scenario: The execute preflight passes where gh auth status fails but REST works
+    Given gh auth status fails and gh api user succeeds
+    When runExecute starts
+    Then it never runs gh auth status and does not stop on authentication
+
+  @SCN002 @regression
+  Scenario: A real auth failure still stops the run
+    Given gh api user fails
+    When runExecute starts
+    Then it stops with GitHub authentication failed (gh api user) before any worker starts
+
+  @SCN003 @regression
+  Scenario: draft-issue creates issues over REST
+    Given the draft-issue workflow
+    When it describes ghCreateArgs
+    Then it uses gh api repos/{owner}/{repo}/issues --method POST and forbids gh issue create

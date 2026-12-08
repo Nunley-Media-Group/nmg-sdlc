@@ -352,8 +352,8 @@ describe('@SCN007 execute result answers', () => {
 
   it('answers a valid record with its lines joined and its exit status', () => {
     expect(executeResultText(record())).toEqual({ text: '#42: MERGED and CLOSED', exitCode: 0 });
-    expect(executeResultText(record({ status: 1, lines: ['/sdlc-execute stopped: gh auth status failed', 'more'] })))
-      .toEqual({ text: '/sdlc-execute stopped: gh auth status failed\nmore', exitCode: 1 });
+    expect(executeResultText(record({ status: 1, lines: ['/sdlc-execute stopped: GitHub authentication failed (gh api user)', 'more'] })))
+      .toEqual({ text: '/sdlc-execute stopped: GitHub authentication failed (gh api user)\nmore', exitCode: 1 });
   });
 
   it('answers null for a record that is missing, from another schema, or malformed', () => {

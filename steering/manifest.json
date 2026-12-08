@@ -582,6 +582,7 @@
       "CHANGELOG.md",
       "CONTRIBUTING.md",
       "CLAUDE.md",
+      "REVIEW.md",
       "LICENSE",
       "VERSION",
       "docs/**",

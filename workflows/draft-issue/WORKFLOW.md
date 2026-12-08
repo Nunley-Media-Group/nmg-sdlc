@@ -57,7 +57,7 @@ Read `../../references/interactive-gates.md` when applying the native plan-mode,
    - `labels`: `["enhancement"] | ["bug"]`
    - `body`: complete markdown from the selected template without generated dependency fields
    - `blockedBy`: `{ "planId": "..." }` or `{ "issue": 123 }` rows; existing issues only when the eligible need explicitly names or clearly sequences them
-   - `ghCreateArgs`: exact argv array, for example `["gh","issue","create","--title",t,"--body",b,"--label",l,...]`
+   - `ghCreateArgs`: exact argv array for the REST API, for example `["gh","api","repos/{owner}/{repo}/issues","--method","POST","-f","title=<title>","-f","body=<body>","-f","labels[]=<label>","-F","milestone=<milestone number>"]` (omit `milestone` when it is `null`; the number comes from the milestone that approved execution ensures). Never `gh issue create`: cloud sessions, such as Projects threads, refuse `gh` porcelain and GraphQL, and `gh api` REST calls work everywhere. Read the created issue's `number` and `id` from the JSON it returns
    - an `Execute Feasibility` table with exact columns `Item`, `Behavior or task`, `Owning stage`, `Mutation/artifact`, `Evidence kind and identity`, `External prerequisite`, and `Disposition`
 
    Cover every proposed AC and FR in the table. Use only the dispositions and value grammar defined by the rendered execute contract. Omitted and control-plane rows remain solely in this plan audit and never enter `body` or `ghCreateArgs.body`.
