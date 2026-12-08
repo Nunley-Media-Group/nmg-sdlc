@@ -12,6 +12,16 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.56.1] - 2026-12-08
+
+### Fixed
+
+- Start reverts a branch's own prepared version before merging a moved default branch, and start and the merge queue resolve conflicts confined to `VERSION`, `CHANGELOG.md` and the steering-declared version mirrors to the default side while keeping the branch's `[Unreleased]` bullets (#767)
+- Safe-recovery reconcile no longer takes the controller's own commits, such as `Revert "feat: deliver issue #N"`, as the implementation commit (#767)
+- A redispatched start runs start again instead of routing onward (#767)
+- Commit-status, merge-lock and branch-delete writes that a cloud session refuses are named as such, the gate status is not retried, and branch cleanup says how to have GitHub delete the branch (#767)
+- Validations diff against `origin/<base>` when the local base branch is behind it (#767)
+
 ## [4.56.0] - 2026-12-08
 
 ### Changed

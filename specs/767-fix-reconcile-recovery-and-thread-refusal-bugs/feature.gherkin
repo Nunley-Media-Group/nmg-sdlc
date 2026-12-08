@@ -1,0 +1,39 @@
+**Issue**: #767
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/764-fix-deliver-and-execute-bugs-from-the-first-projects-thread-run/
+
+# File: scripts/__tests__/thread-reconcile-fixes.test.mjs
+# Generated from: specs/767-fix-reconcile-recovery-and-thread-refusal-bugs/requirements.md
+Feature: Fix reconcile, recovery and thread-refusal bugs from the #755 resume run
+
+  @SCN001 @regression
+  Scenario: Version-only conflicts resolve to the default side
+    Given an issue branch that prepared its version and a default branch that released another
+    When start or the merge queue merges the default branch
+    Then VERSION and declared mirrors take the default side and the branch's changelog bullets are kept
+
+  @SCN002 @regression
+  Scenario: The controller's own commits are not the implementation commit
+    Given an integration merge after a revert of the prepared version
+    When the publication is reconciled
+    Then the newest non-controller commit carries the stage subject
+
+  @SCN003 @regression
+  Scenario: A redispatched start runs start again
+    Given a failed start that left an issue branch
+    When the supervisor redispatches it
+    Then start runs again
+
+  @SCN004 @regression
+  Scenario: Writes the cloud session refuses are named
+    Given a session proxy that refuses commit-status, git-data and other-branch writes
+    When the gate status, merge lock or branch delete is refused
+    Then the reason names the session refusal and the gate status is not retried
+
+  @SCN005 @regression
+  Scenario: Validations diff against a fresh default branch
+    Given a local default branch behind origin
+    When a validation run diffs the change
+    Then it diffs against origin's default branch

@@ -47,10 +47,10 @@ describe('@SCN002 A refused or invalid write never throws', () => {
 describe('@SCN003 The controller posts once per head and state, only with GitHub shared state', () => {
   it('wires the gate states into routing', () => {
     const source = read('scripts/sdlc-execute.mjs');
-    expect(source).toContain("if (sharedStateMode(env) !== 'github' || gateStates.has(`${sha}:${state}`)) return;");
+    expect(source).toContain("if (sharedStateMode(env) !== 'github' || gateStatusRefused || gateStates.has(`${sha}:${state}`)) return;");
     expect(source).toContain("if (liveFailure) gateCommitState = liveFailure.rerunGate ? 'error' : 'failure';");
     expect(source).toContain("if (phase === 'gate') gateCommitState = 'pending';");
-    expect(source).toContain('output.push(`#${issue}: warning: gate commit status not posted (${posted.reasonCode})`);');
+    expect(source).toContain('output.push(`#${issue}: warning: gate commit status not posted (${posted.reasonCode})${gateStatusRefused');
   });
 });
 

@@ -71,6 +71,11 @@ function hasStagedNonRuntimeEntry(output) {
     /[MADRCUT]/.test(status[0]) && paths.some(nonRuntimePath));
 }
 
+/** Subjects of the commits the execute controller itself makes for `issue`, reverts included. */
+export function controllerSubject(issue) {
+  return new RegExp(`^(?:Revert "?)?(?:(?:feat|fix): deliver issue #${issue}|docs: record (?:verification|PR evidence) for #${issue})(?!\\d)`);
+}
+
 function getExpectedSubject(step, issue) {
   if (step === 'verify') return `docs: record verification for #${issue}`;
   if (step === 'deliver') return `docs: record PR evidence for #${issue}`;
@@ -385,7 +390,11 @@ export function reconcileStagePublication({
       }
       if (!stageCommits) {
         const mergeBase = git(['merge-base', 'HEAD', baseRef]).trim();
-        const latest = git(['rev-list', '--first-parent', '--no-merges', '-n', '1', `${mergeBase}..HEAD`]).trim();
+        // The controller's own commits (version preparation, its revert, verification and PR records) are not the
+        // implementation commit, so the newest commit that is not one of them carries the stage subject.
+        const controller = controllerSubject(issueNumber);
+        const latest = git(['log', '--first-parent', '--no-merges', '--format=%H%x09%s', `${mergeBase}..HEAD`])
+          .split('\n').map((line) => line.split('\t')).find(([sha, subject = '']) => SHA.test(sha) && !controller.test(subject))?.[0] ?? '';
         if (!SHA.test(latest) || git(['log', '-1', '--format=%s', latest]).trim() !== expectedSubject
           || !validImplementationSubject(expectedSubject, issueNumber)) {
           return fail('Publication commit subject is not the expected stage subject');

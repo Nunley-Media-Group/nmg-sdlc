@@ -615,6 +615,12 @@ function updatedVersionMirror(content, artifact, current, version) {
   return textVersionMirror(content, artifact.field, current, version, artifact.relative);
 }
 
+/** The repository's version artifacts: `VERSION`, `CHANGELOG.md` and the mirrors its registered technical steering
+ * declares. Only those two when the steering is unreadable or declares none. */
+export function declaredVersionArtifactPaths(cwd, fs = fsDefault) {
+  try { return deliveryVersionArtifacts(registeredTechnicalSteering(fs, cwd), cwd, fs).paths; } catch { return ['VERSION', 'CHANGELOG.md']; }
+}
+
 function deliveryVersionArtifacts(tech, cwd, fs) {
   const declared = versionedArtifacts(tech);
   for (const { relative } of declared) safeVersionArtifactPath(cwd, relative, fs);

@@ -65,6 +65,20 @@ function porcelainPaths(output) {
   }
   return paths;
 }
+/**
+ * The ref a change is diffed against: `origin/<baseRef>` when `baseRef` names a local branch that is an ancestor of its
+ * remote-tracking ref (the local branch is stale), otherwise `baseRef` itself. A local branch that is ahead or
+ * diverged is kept. No fetch is made here.
+ */
+export function freshestBaseRef(projectRoot, baseRef) {
+  if (!/^[A-Za-z0-9._/-]+$/.test(String(baseRef)) || String(baseRef).startsWith("origin/") || String(baseRef).startsWith("refs/")) return baseRef;
+  const remote = `refs/remotes/origin/${baseRef}`;
+  const local = `refs/heads/${baseRef}`;
+  const exists = (ref) => git(projectRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], true).status === 0;
+  if (!exists(remote)) return baseRef;
+  if (!exists(local)) return remote;
+  return git(projectRoot, ["merge-base", "--is-ancestor", local, remote], true).status === 0 ? remote : baseRef;
+}
 export function changedPaths(projectRoot, baseRef) {
   // Without rename detection a committed rename lists its source as well as its target, so a moved file still counts.
   const committed = git(projectRoot, ["diff", "--name-only", "--no-renames", "-z", `${baseRef}...HEAD`]).stdout.split("\0");
@@ -645,11 +659,13 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     // A passed result recorded at an ancestor head is carried forward when nothing it depends on changed since.
     const carry = prior.size ? carryContext(root, key, runtime, specDir) : null;
     const startedAt = Date.now();
-    const paths = whole ? [] : changedPaths(root, baseRef);
+    // A stale local default branch would count the default branch's newer commits as this change (#767).
+    const diffBase = whole ? baseRef : freshestBaseRef(root, baseRef);
+    const paths = whole ? [] : changedPaths(root, diffBase);
     // A fallback path whose only change is the project version step is no change for the selection: it needs no
     // test, surface or coverage. Conditions and the recorded changed paths still see it.
     const versionOnly = whole || !runtime.selection ? []
-      : versionOnlyChanges(root, baseRef, paths.filter((path) => matches(path, fallbackPathsOf(runtime))));
+      : versionOnlyChanges(root, diffBase, paths.filter((path) => matches(path, fallbackPathsOf(runtime))));
     const selectionPaths = versionOnly.length ? paths.filter((path) => !versionOnly.includes(path)) : paths;
     const applies = (validation) => runsInTier(runtime.tiered, validation, tier)
       && ((whole && validation.when.kind === "changed_paths") || evaluateCondition(validation.when, { projectRoot: root, paths }));
@@ -720,7 +736,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     let rejection = null;
     let docsOnly = false;
     if (tier === "change" && !whole && runtime.selection) {
-      selection = await resolveChangeSelection({ projectRoot: root, issue, baseRef, paths: selectionPaths, runtime, signal, limits: limits.selection,
+      selection = await resolveChangeSelection({ projectRoot: root, issue, baseRef: diffBase, paths: selectionPaths, runtime, signal, limits: limits.selection,
         models: models ?? selectionModels(root), ...(runSelection ? { runSelection } : {}) });
       // A failed selection selects nothing and is rejected: no failure runs every test in its place.
       if (selection.mode === "failed") rejection = rejectionOf("selection_failed");
@@ -882,7 +898,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       let checked = null;
       if (checks && (ran.length || (waiting.length && selection.tests.length))) {
         const envKeys = [...new Set([...opted, ...waiting].flatMap((validation) => validation.config?.env ?? []))];
-        checked = await coverageCheck({ projectRoot: root, issue, baseRef, paths, tests: selection.tests, envKeys, runCoverage, acquireSlot, signal,
+        checked = await coverageCheck({ projectRoot: root, issue, baseRef: diffBase, paths, tests: selection.tests, envKeys, runCoverage, acquireSlot, signal,
           limits: limits.coverage });
         if (checked.status === "failed" || checked.status === "incomplete") {
           checks = false;
