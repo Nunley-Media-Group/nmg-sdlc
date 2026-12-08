@@ -653,6 +653,14 @@ After delivery from a worktree the cleanup lines read `#N: worktree cleanup: rem
 
 In Claude Code Projects, a coordinator conversation starts parallel threads, each a cloud session with its own clone. [`references/projects-orchestration.md`](references/projects-orchestration.md) is the playbook: one thread per issue per phase, a GitHub artifact as every handoff, ordering by blocked-by relations and overlaps, and the decisions that wait for the person.
 
+**Scheduled tasks.** [`references/scheduled-tasks.md`](references/scheduled-tasks.md) holds prompts and triggers for Claude Code scheduled tasks: execute an issue when it is labeled `spec-created`, write the spec of a new issue up to its approval card, resume stalled deliveries every 6 hours, run `/sdlc-verify-full` nightly and the retrospective weekly. None of them approves anything on the person's behalf, and each first checks that the issue is not already in flight. The sweep uses:
+
+```text
+node <plugin-root>/scripts/sdlc-stalled.mjs --project . [--idle-hours N]
+```
+
+It lists the issues labeled `sdlc:in-flight` as `stalled` (no in-flight update, stage evidence or branch commit for more than `N` hours, default 6, and no unexpired merge-lock lease) with a `resume` command, or `active`, or `unreadable`. It only reads.
+
 **Cloud environment setup.** A thread's container installs the project's tools from the cloud environment's setup script. Declare those commands once in steering (`cloud.setup`, and `cloud.session` for commands each session runs at its start; see `references/steering-schema.md`), and print the script with `node <plugin-root>/scripts/sdlc-cloud-setup.mjs --project .`. Without `cloud`, it uses `worktree.setup`. Paste the first script into the environment's setup script in Project settings. Repository hooks do not run in cloud sessions, so a thread runs the per-session script first itself.
 
 A thread runs a workflow with `/sdlc-run <workflow> [arguments]`, for example `/sdlc-run draft-issue Add CSV export`, `/sdlc-run write-spec #12` or `/sdlc-run execute #12`. It renders the same workflow the typed command would, with the decision-card gate rules of [`references/projects-gates.md`](references/projects-gates.md) ahead of it: each question becomes one decision card, each plan is posted as a document and approved with one Approve, Revise or Stop card before anything is written, and only the person's own pick counts as approval. Execute keeps its turn alive with `wait --hold` instead of relying on the hooks module to resume it, asks a decision card before any halt, and keeps the thread's progress checklist at one line per stage. In a session that has plan mode and `AskUserQuestion`, `/sdlc-run` sends you to the typed command instead; in a session with no decision tool, only `execute` runs.

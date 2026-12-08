@@ -21,6 +21,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 - With shared state on GitHub, the controller posts the pre-merge gate's state on the head it ran at as the commit status `nmg-sdlc/gate` (`pending`, `success`, `failure` or `error`), so a branch ruleset can require it; a refused write warns and never fails delivery (#747)
 - Steering's optional `cloud` key declares the commands a Claude Code cloud environment installs once (`setup`) and each session runs (`session`); `node scripts/sdlc-cloud-setup.mjs --project .` prints them as the environment's setup script, falling back to `worktree.setup`, and onboard and upgrade point to it (#748)
 - With shared state on GitHub, the controller keeps one evidence comment per passed stage on the issue (stage, status and head SHA only); a fresh clone, such as a new session after a reclaimed container, restores a passed review at the branch's current head from this account's evidence and goes straight to the gate, which always runs again (#741)
+- `node scripts/sdlc-stalled.mjs --project . [--idle-hours N]` lists the deliveries labeled `sdlc:in-flight` that have gone quiet (no in-flight update, stage evidence or branch commit for more than N hours, default 6, and no unexpired merge-lock lease) with a resume command, and the active and unreadable ones; it only reads (#750)
+- `references/scheduled-tasks.md` holds Claude Code scheduled-task templates: execute on `spec-created`, write-spec for a new issue up to its approval card, a stalled-delivery sweep every 6 hours, nightly `/sdlc-verify-full` and a weekly retrospective, each guarded against issues already in flight and none approving anything for the person (#749)
 
 ### Fixed
 
