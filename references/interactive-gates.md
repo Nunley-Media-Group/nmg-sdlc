@@ -23,6 +23,10 @@ Either write-spec Finished choice (`Finished — stop writing specs` or `Finishe
 
 Apart from that one write-spec Finished approval, the hooks module never approves an `ExitPlanMode` plan or answers an `AskUserQuestion` itself. Every other plan and question waits for the person, because these gates exist so the person decides scope; no environment variable changes that. A session with neither an attached surface nor the `AskUserQuestion` tool has no question tool, which is why interactive commands refuse to run there; a terminal, Claude Desktop, or remote-attached surface, or an SDK-hosted session that offers `AskUserQuestion`, provides the questions and the plan mode they need.
 
+## Sessions without plan mode
+
+A session whose model cannot type the hooks-registered commands and that has no plan mode, such as a Claude Code Projects thread, runs these workflows through the `/sdlc-run <workflow> [arguments]` command file. It renders the workflow with `--gates decision-cards`, which puts `references/projects-gates.md` ahead of it: questions become decision cards, the plan is posted for review and approved with an Approve, Revise or Stop card, and only the person's own pick approves. The no-UI refusal stays for a session with no decision tool either.
+
 ## Interview
 
 Use `AskUserQuestion` only:

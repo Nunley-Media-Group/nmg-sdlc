@@ -3,8 +3,9 @@
 /** Renders an interactive /sdlc-* workflow prompt for the Claude Code hooks module,
  * which has no Node of its own. Prints the prompt on stdout, or one JSON error line
  * on stderr with exit 2. */
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   isInteractiveCommand,
   renderInteractiveWorkflow,
@@ -15,7 +16,7 @@ import { packageRoot } from '../src/sdlc-workflows.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 
 function usage() {
-  return 'Usage: sdlc-render-prompt.mjs --consumer <sdlc-command> --project <dir> [--args <text>] [--published <json>]';
+  return 'Usage: sdlc-render-prompt.mjs --consumer <sdlc-command> --project <dir> [--args <text>] [--published <json>] [--gates decision-cards]';
 }
 
 function parsePublished(value) {
@@ -38,6 +39,7 @@ export function renderPromptCli(argv, { root = packageRoot } = {}) {
         project: { type: 'string' },
         args: { type: 'string', default: '' },
         published: { type: 'string' },
+        gates: { type: 'string' },
       },
       strict: true,
     }));
@@ -45,7 +47,7 @@ export function renderPromptCli(argv, { root = packageRoot } = {}) {
     return { status: 2, stdout: '', stderr: `${JSON.stringify({ ok: false, reasonCode: 'usage', message: usage() })}\n` };
   }
   const { consumer, project } = values;
-  if (!isInteractiveCommand(consumer) || !project) {
+  if (!isInteractiveCommand(consumer) || !project || (values.gates !== undefined && values.gates !== 'decision-cards')) {
     return { status: 2, stdout: '', stderr: `${JSON.stringify({ ok: false, reasonCode: 'usage', message: usage() })}\n` };
   }
   const projectRoot = resolve(project);
@@ -54,7 +56,10 @@ export function renderPromptCli(argv, { root = packageRoot } = {}) {
       if (consumer !== 'sdlc-write-spec') throw new Error('published_invalid');
       return { status: 0, stdout: renderWriteSpecContinuation(root, projectRoot, parsePublished(values.published)), stderr: '' };
     }
-    return { status: 0, stdout: withArguments(renderInteractiveWorkflow(consumer, root, projectRoot), values.args), stderr: '' };
+    const workflow = withArguments(renderInteractiveWorkflow(consumer, root, projectRoot), values.args);
+    // A session with decision cards but no plan mode (a Projects thread) gets the card gate rules ahead of the workflow.
+    const gates = values.gates === 'decision-cards' ? `${readFileSync(join(root, 'references', 'projects-gates.md'), 'utf8').trimEnd()}\n\n---\n\n` : '';
+    return { status: 0, stdout: `${gates}${workflow}`, stderr: '' };
   } catch (error) {
     const reasonCode = typeof error?.reasonCode === 'string' ? error.reasonCode
       : /^[a-z_]+$/.test(error?.message ?? '') ? error.message : 'render_failed';

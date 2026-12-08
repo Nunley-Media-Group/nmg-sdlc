@@ -36,6 +36,8 @@ For development, load a local checkout directly instead of the installed copy:
 claude --plugin-dir /absolute/path/to/nmg-sdlc
 ```
 
+**Cloud sessions and Projects threads.** Claude Code cloud sessions, including Projects threads, load plugins only from your claude.ai account: add the `Nunley-Media-Group/nmg-plugins` marketplace and enable `nmg-sdlc` at claude.ai/customize/plugins. A local `/plugin install` and a repository's `.claude/settings.json` (marketplaces, hooks, permissions, environment) do not reach them. The hooks module does run there, but a thread's model cannot type the hooks-registered commands, so a thread runs them through `/sdlc-run` (see [Projects orchestration](#projects-orchestration)). Cloud sessions refuse GitHub GraphQL; nmg-sdlc's scripts then answer each refused `gh` command from the REST API.
+
 Stage subagents started by `/sdlc-execute` run with the supervising session's own plugins, so a controller and its stages always run the same plugin version. Before verifying a development candidate against a consumer project, start the controller session from that exact candidate; check `/plugin` to see which installation is active and avoid having an older installed copy and the checkout enabled at once.
 
 Then, in every existing consumer project, run `/sdlc-upgrade-project` and approve the relevant migrations before further SDLC work (see [Upgrading from 3.x](#upgrading-from-3x)). For a project not yet using nmg-sdlc, use `/sdlc-onboard-project` first.
@@ -649,6 +651,8 @@ After delivery from a worktree the cleanup lines read `#N: worktree cleanup: rem
 
 In Claude Code Projects, a coordinator conversation starts parallel threads, each a cloud session with its own clone. [`references/projects-orchestration.md`](references/projects-orchestration.md) is the playbook: one thread per issue per phase, a GitHub artifact as every handoff, ordering by blocked-by relations and overlaps, and the decisions that wait for the person.
 
+A thread runs a workflow with `/sdlc-run <workflow> [arguments]`, for example `/sdlc-run draft-issue Add CSV export`, `/sdlc-run write-spec #12` or `/sdlc-run execute #12`. It renders the same workflow the typed command would, with the decision-card gate rules of [`references/projects-gates.md`](references/projects-gates.md) ahead of it: each question becomes one decision card, each plan is posted as a document and approved with one Approve, Revise or Stop card before anything is written, and only the person's own pick counts as approval. Execute keeps its turn alive with `wait --hold` instead of relying on the hooks module to resume it, asks a decision card before any halt, and keeps the thread's progress checklist at one line per stage. In a session that has plan mode and `AskUserQuestion`, `/sdlc-run` sends you to the typed command instead; in a session with no decision tool, only `execute` runs.
+
 The coordinator asks which issues are ready with:
 
 ```text
@@ -751,8 +755,9 @@ Status is read-only: current branch/spec, verification, GitHub issue/PR state, a
 | `/sdlc-open-pr #N` | Deliver an already-verified issue branch through merge and closure |
 | `/sdlc-verify-full [REF]`, `/sdlc-verify-full check --action NAME --commit REF` | Run the full-tier validations against a ref (the remote default branch when omitted) and record the result per commit, or answer whether a commit is full-green for a steering-named action |
 | `/sdlc-run-retro` | Interactive retrospective from defect specs into project learnings |
+| `/sdlc-run <workflow> [arguments]` | Run `draft-issue`, `write-spec`, `execute`, `onboard-project`, `upgrade-project`, `steering` or `run-retro` from a session without plan mode, such as a Projects thread, with decision cards as its gates |
 
-`start-issue`, `write-code`, `simplify`, and `address-pr-comments` are internal workflow stages/guidance, not additional public slash commands. Interactive commands and `/sdlc-execute` are registered by the hooks module `hooks/register.ts`; the other automated commands are the plugin command files in `commands/`. Workflow bundles are rendered from the plugin's `workflows/` directory.
+`start-issue`, `write-code`, `simplify`, and `address-pr-comments` are internal workflow stages/guidance, not additional public slash commands. Interactive commands and `/sdlc-execute` are registered by the hooks module `hooks/register.ts`; the other automated commands and `/sdlc-run` are the plugin command files in `commands/`. Workflow bundles are rendered from the plugin's `workflows/` directory.
 
 ## Versioning and contribution gates
 
