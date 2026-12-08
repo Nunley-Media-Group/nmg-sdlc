@@ -63,15 +63,18 @@ This writes `.nmg-sdlc/verification/N-review.json` for the current HEAD and prin
 
 To see the scope without opening a checklist, run `node "<plugin-root>/scripts/sdlc-review-scope.mjs" --issue N`. It is read-only and prints `{ "mode": "scoped", "priorHead", "findings", "repairPaths" }`, or `{ "mode": "full" }` with `outsidePaths` when the repair reached outside the findings' files.
 
-### Run the three lenses
+### Run the four lenses
 
-The review is three lenses over the same change. Run them in parallel as subagents where a subagent tool is available, each given the spec, the diff against the base and its lens; otherwise run them one after the other. Merge their results into the one review record.
+The review is four lenses over the same change. Run them in parallel as subagents where a subagent tool is available, each given the spec, the diff against the base and its lens; otherwise run them one after the other. Merge their results into the one review record.
 
 | Lens | It answers |
 |------|-----------|
 | `acceptance` | Walk every acceptance criterion and functional requirement from the entry point a user or caller actually uses to the observable result. Does the change do what each one says? Did every task produce what it lists? |
 | `failure-paths` | For every error and state path the design names, and every consumer: what happens on failure, on empty or malformed input, on a retry, on a crash between two steps, on concurrent use? Apply the security, performance and error-handling checklists. |
 | `test-quality` | Does each criterion's test exercise the path the criterion is about, or a mock of it? Would the tests fail if the behaviour were wrong? Apply the testability and SOLID checklists. |
+| `correctness` | Apart from the spec, is the changed code correct: logic errors, wrong conditions, off-by-one, unhandled values, races, resource leaks, broken contracts with callers? |
+
+**The correctness lens uses `/code-review` where it exists.** When this session can invoke Claude Code's `code-review` skill (it is in the skill list the `Skill` tool offers), invoke it with the arguments `medium <diff target>`: the issue branch against `baseRef` in a `full` review, or the files in `repairPaths` in a `scoped` one. Never pass `--fix` or `--comment`: this lens reads and records, and never edits code, posts to the pull request or starts a test. Treat each finding it returns as a lead, not a verdict: read the code it names, and record only the findings you confirm, each with `lens: "correctness"`, the files a repair would touch, and a severity (`blocking` for a defect that breaks behaviour, otherwise `major`, `minor` or `info`). When the skill is not available here, review the diff for correctness yourself; only when you cannot review it at all, record the lens `status: "not_run"` with a `summary` that says why. `correctness` is the only lens that may be `not_run`. When the project root has a `REVIEW.md`, `/code-review` reads it; when you review by hand, follow its rules too (what not to report, what counts as a behaviour-breaking defect, the nit cap). It never relaxes the spec rows or the other lenses.
 
 ### Read; do not run
 
@@ -96,7 +99,7 @@ Edit `.nmg-sdlc/verification/N-review.json`:
 
 - Every row gets a `verdict` (`pass`, `fail`, `partial`, `not_applicable`) and `evidence` naming what was read (file and line, or the recorded validation result and its head).
 - Every acceptance row also gets `exercised`: `real_entry_point` when its test drives the real entry point, `mocked` when its tests mock the path the criterion is about, `not_exercisable` when the project cannot exercise it. Exercise each criterion through the real entry point where the project allows it.
-- Every lens gets `status: "complete"` and a one-line `summary`.
+- Every lens gets `status: "complete"` and a one-line `summary`; only `correctness` may instead be `status: "not_run"`, with a `summary` saying why. A record opened before the fourth lens existed gets a `correctness` entry added.
 - Every defect is one entry in `findings`: `{ "id", "lens", "severity", "rows", "files", "summary" }`. `severity` is `blocking`, `major`, `minor` or `info`; `rows` names the checklist rows it breaks; `files` names every file a repair would touch. Record all of them — do not stop at the first, and do not hold minor ones back for a later pass.
 
 Under `/sdlc-execute`, do not edit source in this phase: findings go back to implement. Standalone, a safe and local fix may be applied (invoke the `skill-creator` skill with the `Skill` tool before any skill-bundled edit); a fix moves HEAD, so run `init` again afterwards.

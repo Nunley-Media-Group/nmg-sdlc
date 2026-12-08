@@ -16,7 +16,7 @@ Before anything else, run `node <plugin-root>/scripts/sdlc-stalled.mjs --project
 - **Prompt:**
 
 ```text
-Issue #N was labeled spec-created. Apply the in-flight guard. If `node <plugin-root>/scripts/sdlc-ready-set.mjs --project .` does not list #N under ready.execute, reply with its blocked reason and stop. Otherwise run `/sdlc-run execute #N` and follow it to its end. Ask the person with a decision card before any halt; never approve one yourself.
+Issue #N was labeled spec-created. Apply the in-flight guard. If `node <plugin-root>/scripts/sdlc-ready-set.mjs --project .` does not list #N under ready.execute, reply with its blocked reason and stop. Otherwise run `/sdlc-run execute #N` and follow it to its end. The approved spec is the person's approval to implement and merge: ask nothing before either. Ask the person with a decision card before any halt; never approve one yourself.
 ```
 
 ## Write the spec for a new issue

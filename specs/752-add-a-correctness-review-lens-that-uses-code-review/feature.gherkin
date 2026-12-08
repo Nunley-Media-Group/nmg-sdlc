@@ -1,0 +1,44 @@
+**Issue**: #752
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/correctness-lens.test.mjs
+# Generated from: specs/752-add-a-correctness-review-lens-that-uses-code-review/requirements.md
+Feature: Add a correctness review lens that uses /code-review
+
+  @SCN001
+  Scenario: A new review record has the correctness lens and needs it evaluated
+    Given a new review record
+    When it is finalized before the correctness lens is evaluated
+    Then finalize names the correctness lens as not complete
+
+  @SCN002
+  Scenario: The correctness lens may be not run only with a reason
+    Given a review whose other rows and lenses are complete
+    When the correctness lens is recorded not_run with and without a summary
+    Then it passes with a summary and is refused without one, and no other lens may be not_run
+
+  @SCN003
+  Scenario: A blocking correctness finding goes back to implement
+    Given a complete review with a blocking correctness finding
+    When it is finalized
+    Then the handoff fails back to implement
+
+  @SCN004
+  Scenario: The verify workflow runs /code-review read-only
+    Given the verify-code workflow
+    When the reviewer reads the correctness lens instructions
+    Then they invoke code-review at medium, never with --fix or --comment, and follow REVIEW.md
+
+  @SCN005
+  Scenario: REVIEW.md is created when absent and never overwritten
+    Given a project with and without a root REVIEW.md
+    When sdlc-review-md detect and ensure run
+    Then the absent file is created from a language-agnostic template and an existing file is left unchanged
+
+  @SCN006
+  Scenario: Onboard and upgrade offer REVIEW.md
+    Given the onboard and upgrade workflows
+    When they plan their changes
+    Then both run sdlc-review-md and never overwrite an existing REVIEW.md

@@ -12,6 +12,17 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.54.0] - 2026-12-08
+
+### Added
+
+- The verify review has a fourth lens, `correctness`, for defects the spec does not mention: it runs Claude Code's `/code-review` read-only at medium effort over the diff where the skill is available, records only the findings it confirms, and is recorded `not_run` with a reason only where no correctness review was possible (#752)
+- `/sdlc-onboard-project` and `/sdlc-upgrade-project` offer a root `REVIEW.md` from a language-agnostic template when the project has none (never overwriting one it has), which `/code-review`, GitHub Code Review and the `correctness` lens follow; `node scripts/sdlc-review-md.mjs detect|ensure` checks for it and creates it (#752)
+
+### Changed
+
+- In a Projects thread, an approved spec is the person's standing approval for that issue's delivery: the coordinator starts the execute thread when the spec merges, and `/sdlc-run execute` asks no approval, plan or merge confirmation card, only a card before a halt or a steering escalation (#753)
+
 ## [4.53.0] - 2026-12-08
 
 ### Added

@@ -228,6 +228,7 @@ describe('@SCN032 initReview', () => {
         { id: 'acceptance', status: 'pending', summary: '' },
         { id: 'failure-paths', status: 'pending', summary: '' },
         { id: 'test-quality', status: 'pending', summary: '' },
+        { id: 'correctness', status: 'pending', summary: '' },
       ],
       rows: checklistRows(cwd, 42, SPEC), findings: [], status: 'pending', createdAt: '2026-03-04T05:06:07.000Z',
     });
@@ -311,7 +312,7 @@ describe('@SCN032 finalizeReview refuses an incomplete checklist (#551 AC15)', (
 
     expect(refused.unevaluated).toEqual([
       ...ROW_IDS.map((id) => `${id} (no verdict)`),
-      'lens:acceptance (not complete)', 'lens:failure-paths (not complete)', 'lens:test-quality (not complete)',
+      'lens:acceptance (not complete)', 'lens:failure-paths (not complete)', 'lens:test-quality (not complete)', 'lens:correctness (not complete)',
     ]);
     expect(readJson(cwd, RECORD).status).toBe('pending');
   });
@@ -326,6 +327,9 @@ describe('@SCN032 finalizeReview refuses an incomplete checklist (#551 AC15)', (
     ['an acceptance row names an unknown way of being exercised', (record) => { rowOf(record, 'AC1').exercised = 'by eye'; }, ['AC1 (exercised not recorded)']],
     ['a lens is still pending', (record) => { record.lenses[2].status = 'pending'; }, ['lens:test-quality (not complete)']],
     ['a lens was removed', (record) => { record.lenses.splice(1, 1); }, ['lens:failure-paths (not complete)']],
+    ['the correctness lens was not run without saying why', (record) => { Object.assign(record.lenses[3], { status: 'not_run', summary: ' ' }); }, ['lens:correctness (not_run needs a summary saying why)']],
+    ['a required lens was marked not run', (record) => { Object.assign(record.lenses[1], { status: 'not_run', summary: 'skipped' }); }, ['lens:failure-paths (not complete)']],
+    ['a record from before the correctness lens lacks it', (record) => { record.lenses.splice(3, 1); }, ['lens:correctness (not complete)']],
     ['a required acceptance row was deleted', (record) => { record.rows = record.rows.filter((row) => row.id !== 'AC2'); }, ['AC2 (row removed)']],
     ['a required requirement row was deleted', (record) => { record.rows = record.rows.filter((row) => row.id !== 'FR1'); }, ['FR1 (row removed)']],
     ['an added row has an unknown kind', (record) => { record.rows.push({ id: 'X1', kind: 'note', verdict: 'pass', evidence: 'x' }); }, ['X1 (invalid row)']],
@@ -576,7 +580,7 @@ describe('@SCN032 finalizeReview passes a clean review (#551 FR24)', () => {
   });
 
   it('declares the vocabularies a reviewer may use', () => {
-    expect(REVIEW_LENSES).toEqual(['acceptance', 'failure-paths', 'test-quality']);
+    expect(REVIEW_LENSES).toEqual(['acceptance', 'failure-paths', 'test-quality', 'correctness']);
     expect(REVIEW_VERDICTS).toEqual(['pass', 'fail', 'partial', 'not_applicable']);
     expect(REVIEW_SEVERITIES).toEqual(['blocking', 'major', 'minor', 'info']);
     expect(EXERCISED).toEqual(['real_entry_point', 'mocked', 'not_exercisable']);
@@ -630,7 +634,7 @@ describe('@SCN032 scoped re-review after a repair (#551 AC16, FR27)', () => {
     // Only the reopened rows and the repair row stand between the reviewer and a handoff.
     expect(refusal(finalize(cwd)).unevaluated).toEqual([
       'AC2 (no verdict)', 'DP2 (no verdict)', 'REPAIR (no verdict)',
-      'lens:acceptance (not complete)', 'lens:failure-paths (not complete)', 'lens:test-quality (not complete)',
+      'lens:acceptance (not complete)', 'lens:failure-paths (not complete)', 'lens:test-quality (not complete)', 'lens:correctness (not complete)',
     ]);
     complete(cwd);
     const outcome = finalize(cwd);
@@ -801,7 +805,7 @@ describe('@SCN032 command line', () => {
     expect(JSON.parse(started.stdout)).toEqual({
       ok: true, resumed: false, record: RECORD, mode: 'full', headSha: head,
       rows: checklistRows(cwd, 42, SPEC).map(({ id, kind }) => ({ id, kind, verdict: null })),
-      lenses: ['acceptance', 'failure-paths', 'test-quality'], repairPaths: [], previousFindings: [],
+      lenses: ['acceptance', 'failure-paths', 'test-quality', 'correctness'], repairPaths: [], previousFindings: [],
     });
     expect(JSON.parse(cli(cwd, 'init', ...scoped).stdout)).toMatchObject({ ok: true, resumed: true, headSha: head });
 

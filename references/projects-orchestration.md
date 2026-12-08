@@ -12,7 +12,7 @@ Start one thread for one issue in one phase. A thread never picks a second issue
 |-------|-------------|-------------|------------|
 | Draft | `/sdlc-run draft-issue <need>` | The person states a need | The created issue numbers and their blocked-by edges |
 | Spec | `/sdlc-run write-spec #N` | The issue is in `ready.spec` | The merged spec PR and the `spec-created` label |
-| Execute | `/sdlc-run execute #N` | The issue is in `ready.execute` | `#N: MERGED and CLOSED` with the closing report, or `/sdlc-execute stopped: <diagnosis>` |
+| Execute | `/sdlc-run execute #N` | The issue is in `ready.execute`; start it without asking the person | `#N: MERGED and CLOSED` with the closing report, or `/sdlc-execute stopped: <diagnosis>` |
 | Project setup | `/sdlc-run onboard-project`, `upgrade-project`, `steering` or `run-retro` | The person asks | The merged steering or setup PR |
 
 A thread's model cannot type the hooks-registered `/sdlc-*` commands, so the coordinator tells each thread to run the `/sdlc-run` form above. Its gates are decision cards (`references/projects-gates.md`).
@@ -54,6 +54,8 @@ A coordinator or another thread never approves on the person's behalf. These dec
 - merging a PR that nmg-sdlc did not open.
 
 Relay the decision to the person and attach their own answer when passing it back; a coordinator's paraphrase is not approval.
+
+**An approved spec is approval to deliver.** The person's Approve on an issue's spec plan is their standing approval for implementing that issue and merging its delivery pull request through the exact-head gate. Do not ask them again: when the spec publication merges and the issue reaches `ready.execute`, start its execute thread (blockers and overlaps still order it), and the execute thread asks nothing before it implements or merges. A changed spec gets a new approval through `/sdlc-write-spec`; a delivery that needs a decision the spec cannot settle reaches the person as a `halt`.
 
 ## Verification
 

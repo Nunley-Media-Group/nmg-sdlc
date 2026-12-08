@@ -16,7 +16,10 @@ import { declaredOverlap } from './sdlc-shared-state.mjs';
 
 const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--controller-run-id ID]';
 const SHA = /^[0-9a-f]{40}$/;
-export const REVIEW_LENSES = Object.freeze(['acceptance', 'failure-paths', 'test-quality']);
+export const REVIEW_LENSES = Object.freeze(['acceptance', 'failure-paths', 'test-quality', 'correctness']);
+/** Lenses a host may lack the tool for: `correctness` runs Claude Code's `/code-review` skill, so where that skill is
+ * missing it is recorded `not_run` with a summary saying why (#752). Every other lens must be `complete`. */
+export const OPTIONAL_LENSES = Object.freeze(['correctness']);
 export const REVIEW_VERDICTS = Object.freeze(['pass', 'fail', 'partial', 'not_applicable']);
 export const REVIEW_SEVERITIES = Object.freeze(['blocking', 'major', 'minor', 'info']);
 export const EXERCISED = Object.freeze(['real_entry_point', 'mocked', 'not_exercisable']);
@@ -218,7 +221,10 @@ function unevaluated(record, required) {
   }
   if (!record.rows.some((row) => row?.kind === 'design-path')) gaps.push('design-path (no row)');
   for (const id of REVIEW_LENSES) {
-    if (record.lenses.find((lens) => lens?.id === id)?.status !== 'complete') gaps.push(`lens:${id} (not complete)`);
+    const lens = record.lenses.find((entry) => entry?.id === id);
+    if (lens?.status === 'complete') continue;
+    if (OPTIONAL_LENSES.includes(id) && lens?.status === 'not_run' && typeof lens.summary === 'string' && lens.summary.trim()) continue;
+    gaps.push(`lens:${id} (${OPTIONAL_LENSES.includes(id) && lens?.status === 'not_run' ? 'not_run needs a summary saying why' : 'not complete'})`);
   }
   record.findings.forEach((finding, index) => {
     if (!finding || typeof finding.summary !== 'string' || !finding.summary.trim() || !REVIEW_SEVERITIES.includes(finding.severity)
