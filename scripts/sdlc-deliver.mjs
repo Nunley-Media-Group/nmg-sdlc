@@ -80,11 +80,14 @@ const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: In
   }
 }`;
 
-function spawnDefaultRun(command, args, options = {}) {
+export function spawnDefaultRun(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    // A REST body (`gh api --input -`, #743) arrives on stdin, so stdin is a pipe when there is input to send; an
+    // ignored stdin would drop it and GitHub would answer the empty body with 422.
+    stdio: [options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    ...(options.input !== undefined ? { input: options.input } : {}),
   });
   return {
     status: result.status ?? 1,

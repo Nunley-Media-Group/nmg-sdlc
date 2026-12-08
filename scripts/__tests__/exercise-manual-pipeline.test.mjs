@@ -35,7 +35,11 @@ describe('@SCN012 v4 SDLC pipeline surface', () => {
   });
 
   test('empty execute uses issue-only multi-select Continue semantics', () => {
-    const selection = read('workflows/execute/references/selection.md');
+    // The section lives in the workflow; the stale duplicate reference file was removed (#764).
+    const workflow = read('workflows/execute/WORKFLOW.md');
+    const selection = workflow.slice(workflow.indexOf('## Select specified issues'));
+    expect(fs.existsSync(path.join(repoRoot, 'workflows', 'execute', 'references', 'selection.md'))).toBe(false);
+    expect(selection).not.toContain('--retain-worker');
 
     expect(selection).toContain('one `AskUserQuestion` call with one question that sets `multiSelect: true`');
     expect(selection).toContain('Do not mark any option ` (Recommended)`');
