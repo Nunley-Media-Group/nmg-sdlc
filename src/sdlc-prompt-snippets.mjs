@@ -233,7 +233,6 @@ const CATALOG = [
   ["plugin.workflow.start-issue", "workflows/start-issue/WORKFLOW.md", ["worker:start"], "body", 100],
   ["plugin.workflow.write-code", "workflows/write-code/WORKFLOW.md", ["worker:implement"], "body", 100],
   ["plugin.workflow.simplify", "workflows/simplify/WORKFLOW.md", ["worker:implement"], "extra", 200],
-  ["plugin.execute.selection", "workflows/execute/references/selection.md", ["sdlc-execute"], "extra", 200],
   ["plugin.gate.selection", "workflows/verify-code/references/selection-prompt.md", ["gate:selection"], "body", 100],
 ].map(([id, source, consumers, slot, order]) => Object.freeze({
   id,

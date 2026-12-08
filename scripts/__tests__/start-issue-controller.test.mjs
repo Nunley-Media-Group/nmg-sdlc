@@ -818,3 +818,47 @@ describe('startIssue worktrees', () => {
     expect(calls.some((call) => call[0] === 'git' && call[1] === 'merge' && !call.includes('--ff-only'))).toBe(false);
   });
 });
+
+describe('startIssue after a spec published from spec/<branch> (#764)', () => {
+  const specDir = 'specs/42-ship-it';
+  const specFiles = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
+  /** main holds the approved spec; the issue branch forks from it with an implementation commit; main then moves on. */
+  function forkedAfterSpec({ editSpecOnBranch = false } = {}) {
+    const files = Object.fromEntries(specFiles.map((file) => [`${specDir}/${file}`, `**Issue**: #42\n**Status**: Approved\n${file}\n`]));
+    const repo = seedRemote({ files });
+    git(repo.seed, 'checkout', '-b', '42-ship-it');
+    commitFile(repo.seed, 'src/feature.txt', 'implemented\n', 'feat: implement');
+    if (editSpecOnBranch) commitFile(repo.seed, `${specDir}/tasks.md`, '**Issue**: #42\n**Status**: Approved\nedited\n', 'edit spec');
+    const branchHead = git(repo.seed, 'rev-parse', 'HEAD');
+    git(repo.seed, 'push', '-u', 'origin', '42-ship-it');
+    git(repo.seed, 'checkout', 'main');
+    commitFile(repo.seed, 'other.txt', 'another delivery\n', 'feat: another issue');
+    git(repo.seed, 'push', 'origin', 'main');
+    const defaultHead = git(repo.seed, 'rev-parse', 'HEAD');
+    cloneRepo(repo);
+    return { repo, branchHead, defaultHead };
+  }
+
+  it('merges the moved default branch when the fork point already holds the unchanged approved spec', () => {
+    const { repo, branchHead, defaultHead } = forkedAfterSpec();
+    const { run } = realRun(repo);
+
+    const result = startIssue({ issue: 42, cwd: repo.cwd, run });
+
+    expect(result.handoff).toMatchObject({ status: 'passed', branch: '42-ship-it' });
+    const worktree = result.handoff.worktree;
+    const parents = git(worktree, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ');
+    expect(parents.slice(1)).toEqual([branchHead, defaultHead]);
+    expect(fs.readFileSync(path.join(worktree, 'src/feature.txt'), 'utf8')).toBe('implemented\n');
+    expect(fs.readFileSync(path.join(worktree, 'other.txt'), 'utf8')).toBe('another delivery\n');
+  });
+
+  it('stays unproven when the issue branch changed the approved spec', () => {
+    const { repo } = forkedAfterSpec({ editSpecOnBranch: true });
+    // No pull request was ever merged from the issue branch itself.
+    const { run } = realRun(repo, { extra: (command, args) => (command === 'gh' && args[0] === 'pr' && args[1] === 'list'
+      ? { status: 0, stdout: '[]', stderr: '' } : undefined) });
+
+    expect(startIssue({ issue: 42, cwd: repo.cwd, run }).handoff).toMatchObject({ status: 'failed', reasonCode: 'divergent_unproven' });
+  });
+});

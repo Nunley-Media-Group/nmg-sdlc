@@ -166,9 +166,9 @@ With sections: executive summary, deterministic steering artifact and ceiling, A
 
 Write the file using write tool or node cat.
 
-Then:
+Then post it through the REST API (cloud sessions refuse GraphQL, so never `gh issue comment`; `gh api` fills in `{owner}` and `{repo}`):
 ```bash
-gh issue comment N --body "$(cat specs/N-SLUG/verification-report.md | head -c 20000)"
+gh api repos/{owner}/{repo}/issues/N/comments --method POST -f body="$(head -c 20000 specs/N-SLUG/verification-report.md)"
 ```
 
 ### Finalize verification

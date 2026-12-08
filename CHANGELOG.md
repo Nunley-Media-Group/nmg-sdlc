@@ -16,6 +16,19 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 - The README Prerequisites run-surface paragraph says that a session without plan mode that offers decision cards, such as a Claude Code Projects thread, runs the interactive commands and `/sdlc-execute` through `/sdlc-run` with decision-card gates, and links to Projects orchestration (#755)
 
+## [4.55.1] - 2026-12-08
+
+### Fixed
+
+- Deliver in Projects threads: REST request bodies (`gh api --input -`) now reach `gh` from every default runner, so creating, editing and merging pull requests no longer fails with 422 (#764)
+- `/sdlc-execute` in Projects threads (#764):
+  - The per-issue loop accepts a detached primary checkout.
+  - Start integrates an issue branch that forked after its spec merged from `spec/<branch>`.
+  - A second supervise of a session numbers its reports on from the existing ones.
+  - A green gate is auto-accepted even when optional validations that don't apply were skipped.
+  - The stale duplicate selection section is gone from the execute prompt.
+  - The verify report comment is posted with `gh api`.
+
 ## [4.55.0] - 2026-12-08
 
 ### Changed

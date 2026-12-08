@@ -39,12 +39,14 @@ export const REQUIRED_SPEC_FILES = [
   'feature.gherkin',
 ];
 
-function spawnDefaultRun(command, args, options = {}) {
+export function spawnDefaultRun(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
     encoding: 'utf8',
     stdio: 'pipe',
     env: process.env,
+    // A REST body (`gh api --input -`, #743) arrives on stdin.
+    ...(options.input !== undefined ? { input: options.input } : {}),
   });
   return {
     ok: !result.error && result.status === 0,

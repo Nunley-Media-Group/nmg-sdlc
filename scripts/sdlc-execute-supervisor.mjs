@@ -2,7 +2,7 @@
 
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,7 +122,9 @@ export function fileSupervisor({ dir, session, now = Date.now, sleep = pause,
   pollMs = DECISION_POLL_MS, hostCheckMs = HOST_CHECK_MS }) {
   // One view of the heartbeat for every report: a check that finds it absent or unparseable goes by the last one read.
   const heartbeat = heartbeatMonitor(() => hostText(dir), now, sleep);
-  let seq = 0;
+  // A second supervise of the same session numbers on from the reports already written, so `wait --after N` and the
+  // earlier decisions keep pointing at the reports they were given for.
+  let seq = Math.max(0, ...reportFiles(dir).filter((n) => { try { return statSync(join(dir, `report-${n}.json`)).isFile(); } catch { return false; } }));
   return (report) => {
     seq += 1;
     const routine = routineDecision(report);
