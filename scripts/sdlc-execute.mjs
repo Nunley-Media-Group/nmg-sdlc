@@ -1008,7 +1008,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
   } catch (error) { return { status: 2, stdout: '', stderr: `${error.message}\n` }; }
   const stageWarning = stageModelsWarning(stageModels);
   const warned = (result) => (stageWarning ? { ...result, stdout: `${stageWarning}\n${result.stdout}` } : result);
-  if (!succeeded(run('gh', ['auth', 'status'], { cwd }))) return warned(fail('gh auth status failed'));
+  // `gh auth status` calls the token invalid in cloud sessions whose REST access works (#757), so the preflight asks the
+  // REST API who the token belongs to instead.
+  if (!succeeded(run('gh', ['api', 'user'], { cwd }))) return warned(fail('GitHub authentication failed (gh api user)'));
 
   const invocationId = randomUUID();
   // The lease is held on the checkout an issue is worked in, so runs for different issues never contend for the

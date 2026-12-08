@@ -237,13 +237,13 @@ describe('stage subagent dispatch (#538)', () => {
     expect(calls).toEqual([]);
   });
 
-  it('checks gh auth and nothing else before a spawn when there is no probe to run first', () => {
+  it('checks GitHub authentication over REST and nothing else before a spawn when there is no probe to run first', () => {
     const calls = [];
     const response = runExecute({ args: '#42', cwd: '/nonexistent-nmg-sdlc-root', env: {},
       host: { spawn: () => { throw new Error('spawn_called'); } },
       run: (command, args) => { calls.push([command, ...args.slice(0, 2)]); return { status: 1, stdout: '', stderr: 'no auth' }; } });
-    expect(response).toEqual({ status: 1, stdout: `${ABSENT_STAGE_MODELS_WARNING}\n`, stderr: 'gh auth status failed\n' });
-    expect(calls).toEqual([['gh', 'auth', 'status']]);
+    expect(response).toEqual({ status: 1, stdout: `${ABSENT_STAGE_MODELS_WARNING}\n`, stderr: 'GitHub authentication failed (gh api user)\n' });
+    expect(calls).toEqual([['gh', 'api', 'user']]);
   });
 
   it('stops a denied spawn with worker_start_refused and the reason, dispatching no deliver and no prompt', () => {

@@ -13,7 +13,7 @@ Run from the root of the GitHub repository you intend to change.
 | Node.js 20 or newer | Runs the packaged controllers, prompt renderer, and validation scripts; `node --version` |
 | Claude Code with plugin hooks-module support | Interactive TUI, native plan mode, `AskUserQuestion`, `ExitPlanMode`, model/tool access, and plugin loading; `claude --version` |
 | Git and an `origin` remote | Linked issue branches, commits, non-force pushes, default-branch synchronization |
-| Authenticated GitHub CLI (`gh`) | `gh auth status`; account needs the repository permissions required to create issues/PRs, push branches, read checks, and merge |
+| Authenticated GitHub CLI (`gh`) | `gh api user` succeeds (in a cloud session `gh auth status` can report a working token as invalid); account needs the repository permissions required to create issues/PRs, push branches, read checks, and merge |
 | Configured project toolchain | Install the dependencies and tools used by the project's steering validations |
 
 Interactive commands run in the Claude Code **TUI**, in Claude Desktop, in remote-attached sessions, and in SDK-hosted sessions that can ask you questions (the `AskUserQuestion` tool is available), because each of those provides the plan mode and questions they need. Only a session with neither an attached surface nor `AskUserQuestion` refuses: under `claude -p` or the Agent SDK with no client they print `Run /<command> in the TUI.` and exit 2 (see [Headless runs](#headless-runs)). `/sdlc-execute` runs in a TUI session or headless under `claude -p` and needs no environment variables of its own.

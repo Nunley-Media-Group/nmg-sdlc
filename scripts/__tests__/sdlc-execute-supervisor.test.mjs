@@ -328,7 +328,8 @@ if (${ghHangs} && args[0] === 'pr' && args[1] === 'list') {
   return;
 }
 const out = value => { console.log(typeof value === 'string' ? value : JSON.stringify(value)); process.exit(0); };
-if (args[0] === 'auth') { if (${ghAuthFails}) process.exit(1); out(''); }
+if (args[0] === 'auth') process.exit(1);
+if (args[0] === 'api' && args[1] === 'user') { if (${ghAuthFails}) process.exit(1); out('octocat'); }
 if (args[0] === 'repo') out(args.includes('--jq') ? 'main' : {nameWithOwner:'acme/widgets'});
 if (args[0] === 'api' && args.includes('--paginate')) out([[]]);
 if (args[0] === 'pr' && args[1] === 'list') out([]);
@@ -521,7 +522,7 @@ posix('execute CLI cancellation of its stage subagent and lease', () => {
     const result = await value.done;
     expect(result.code).toBe(1);
     expect(result.stdout.split('\n')[0]).toMatch(/^NMG_SDLC_EXECUTE_SESSION: [0-9a-f-]{36}$/);
-    expect(result.stderr).toContain('gh auth status failed');
+    expect(result.stderr).toContain('GitHub authentication failed (gh api user)');
     expect(fs.existsSync(value.leasePath)).toBe(false);
     expect(value.responder.spawns).toEqual([]);
     expect(sessionDirOf(value.root)).toBeNull();
@@ -738,7 +739,7 @@ posix('execute CLI cancellation of its stage subagent and lease', () => {
     const session = /^NMG_SDLC_EXECUTE_SESSION: ([0-9a-f-]{36})$/m.exec(result.stdout)[1];
     const record = readJson(path.join(value.root, '.nmg-sdlc', 'execute', 'results', `${claude}.json`));
     expect(record).toMatchObject({ schemaVersion: 1, claudeSessionId: claude, session, status: 1,
-      lines: ['/sdlc-execute stopped: gh auth status failed'] });
+      lines: ['/sdlc-execute stopped: GitHub authentication failed (gh api user)'] });
     expect(Object.keys(record).sort()).toEqual(['claudeSessionId', 'completedAt', 'lines', 'schemaVersion', 'session', 'status']);
     expect(Number.isNaN(Date.parse(record.completedAt))).toBe(false);
   }, 30_000);
