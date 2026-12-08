@@ -1485,7 +1485,7 @@ async function openBoard($: Engine): Promise<CommandRunResult> {
   return { text: (boardRows ?? [BOARD_UNAVAILABLE]).join('\n') }
 }
 
-// The session's repository, read from its origin remote by the first menu opened on an issue link. That result, a
+// The session's repository, read from its origin remote by the first menu opened on a link. That result, a
 // failure included, is kept for the rest of the session (#690, FR1).
 let repository: Promise<GitHubRepository | null> | undefined
 
@@ -1508,7 +1508,7 @@ export const register: Register = on => {
     const started = await next(e)
     interactive = e.isInteractive
     resetIssueLists()
-    // The repository is read again for this session's first issue-link menu (#690, FR1).
+    // The repository is read again by this session's first menu opened on a link (#690, FR1).
     repository = undefined
     // Plugin scripts and their children resolve the installed plugin from it.
     await $.env.set('NMG_SDLC_PLUGIN_ROOT', $.plugin.root)

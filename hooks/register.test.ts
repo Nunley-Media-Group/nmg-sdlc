@@ -3326,9 +3326,13 @@ const MENU_ROWS = [
   { key: 'status', label: 'Status', command: '/sdlc-status' },
 ] as const
 
-// Mounts the context menu on the desktop surface, opened on `href` or on no link, and reads the Buttons it draws.
-async function menuButtons($: Dollar, href: string | undefined): Promise<{ key: string | undefined; label: unknown }[]> {
-  const props = href === undefined ? {} : { link: { href } }
+// A menu opened on selected text, with no link under the pointer (#690, @SCN003).
+const MENU_SELECTION = { selection: { text: 'Execute #690' } }
+
+// Mounts the context menu on the desktop surface, opened on the link `href` or with the props given, and reads the
+// Buttons it draws.
+async function menuButtons($: Dollar, href: string | object | undefined): Promise<{ key: string | undefined; label: unknown }[]> {
+  const props = typeof href === 'string' ? { link: { href } } : href ?? {}
   const ui = await $.ui.mount({ plugin: MENU_PLUGIN, component: 'ContextMenu', props, surface: 'desktop' } as never)
   try {
     return (await ui.findAll({ type: 'Button' })).map(found => ({ key: found.key, label: found.props.label }))
@@ -3376,12 +3380,12 @@ describe('issue link context menu (#690)', () => {
   }
 
   // @SCN003 (AC2): another link or target adds no rows, and the host's menu is left as it is.
-  const OTHER_TARGETS: [string, string | undefined][] = [
+  const OTHER_TARGETS: [string, string | object][] = [
     ['a link to https://github.com/Nunley-Media-Group/nmg-sdlc/pull/700', 'https://github.com/Nunley-Media-Group/nmg-sdlc/pull/700'],
     ['a link to https://github.com/Nunley-Media-Group/other-repo/issues/690', 'https://github.com/Nunley-Media-Group/other-repo/issues/690'],
     ['a link to https://github.com/Nunley-Media-Group/nmg-sdlc/issues/690abc', 'https://github.com/Nunley-Media-Group/nmg-sdlc/issues/690abc'],
     ['a link to https://example.com/issues/690', 'https://example.com/issues/690'],
-    ['selected text with no link', undefined],
+    ['selected text with no link', MENU_SELECTION],
   ]
   for (const [target, href] of OTHER_TARGETS) {
     test(`@SCN003 #690 the menu on ${target} adds no rows`, async ($, on) => {
@@ -3389,12 +3393,16 @@ describe('issue link context menu (#690)', () => {
       await start($, world)
       expect(await menuButtons($, href)).toEqual([])
       expect(world.fills).toEqual([])
+      // A menu with no link never reads the remote.
+      if (typeof href !== 'string') expect(world.remoteRuns).toEqual([])
     })
   }
 
-  // @SCN004 (AC2, FR2): an origin remote that cannot be read, or is not on GitHub, adds no rows.
-  const UNUSABLE_REMOTES: [string, { exitCode: number; stdout: string }][] = [
+  // @SCN004 (AC2, FR1, FR2): an origin remote that cannot be read, or is not on GitHub, adds no rows, and that failed
+  // resolution is kept: a later menu on an issue link does not run git again.
+  const UNUSABLE_REMOTES: [string, World['remote']][] = [
     ['git remote get-url origin exits non-zero', { exitCode: 2, stdout: '' }],
+    ['git remote get-url origin cannot start', { throws: 'git is not available' }],
     ['the origin remote is "https://gitlab.com/group/nmg-sdlc.git"', { exitCode: 0, stdout: 'https://gitlab.com/group/nmg-sdlc.git\n' }],
   ]
   for (const [state, remote] of UNUSABLE_REMOTES) {
@@ -3403,6 +3411,8 @@ describe('issue link context menu (#690)', () => {
       world.remote = remote
       await start($, world)
       expect(await menuButtons($, MENU_REPO_HREF)).toEqual([])
+      expect(await menuButtons($, MENU_REPO_HREF)).toEqual([])
+      expect(world.remoteRuns).toEqual([['git', 'remote', 'get-url', 'origin']])
     })
   }
 

@@ -78,7 +78,7 @@ Type `#` after `/sdlc-execute ` or `/sdlc-write-spec ` and the prompt box offers
 
 ### Issue link actions
 
-In Claude Desktop, right-click a link to an issue of this repository, `https://github.com/<owner>/<repo>/issues/N`, and the menu adds three rows: `Execute #N`, `Write spec #N` and `Status`. Picking a row fills the prompt box with `/sdlc-execute #N`, `/sdlc-write-spec #N` or `/sdlc-status` and submits nothing, so you press Enter to run it. The repository is the one your session's `origin` remote names, in its HTTPS, `git@github.com:` or `ssh://` form. Links to pull requests, to other repositories and to other sites add no rows, and neither does a session whose `origin` is missing or not on GitHub. The plugin reads `origin` once per session, on the first menu opened on an issue link. The terminal does not raise this menu: type the command there, as before.
+In Claude Desktop, right-click a link to an issue of this repository, `https://github.com/<owner>/<repo>/issues/N`, and the menu adds three rows: `Execute #N`, `Write spec #N` and `Status`. Picking a row fills the prompt box with `/sdlc-execute #N`, `/sdlc-write-spec #N` or `/sdlc-status` and submits nothing, so you press Enter to run it. The repository is the one your session's `origin` remote names, in its HTTPS, `git@github.com:` or `ssh://` form. Links to pull requests, to other repositories and to other sites add no rows, and neither does a session whose `origin` is missing or not on GitHub. The plugin reads `origin` once per session, on the first menu opened on a link. The terminal does not raise this menu: type the command there, as before.
 
 ### Automated commands and stage subagents
 
