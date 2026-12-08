@@ -13,6 +13,14 @@ import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const WORKTREES_DIR_ENV = 'NMG_SDLC_WORKTREES_DIR';
 const SAFE_ENV = ['HOME', 'PATH', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'CI', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'LOCALAPPDATA'];
+/**
+ * The host's standard proxy and trusted-certificate variables. A cloud session reaches the network through a proxy
+ * with its own certificate authority, so a setup command (a package install) without them fails TLS (#760). They hold
+ * paths and proxy addresses, never credentials a project declared.
+ */
+export const NETWORK_ENV = Object.freeze(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy',
+  'no_proxy', 'all_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
+  'GIT_SSL_CAINFO']);
 const RECORD = join('.nmg-sdlc', 'worktree.json');
 /** The branch namespace of spec work, so a spec branch never shares a name or pull request with the code branch `{N}-{slug}`. */
 export const SPEC_BRANCH_PREFIX = 'spec/';
@@ -104,7 +112,7 @@ export function runWorktreeCommand(kind, path, { run = defaultRun, env = process
     return { ran: false, ok: false, summary: error.reasonCode ?? error.message };
   }
   if (!command) return { ran: false, ok: true, summary: `no worktree ${kind} command declared` };
-  const childEnv = Object.fromEntries(SAFE_ENV.filter((key) => env[key] !== undefined).map((key) => [key, env[key]]));
+  const childEnv = Object.fromEntries([...SAFE_ENV, ...NETWORK_ENV].filter((key) => env[key] !== undefined).map((key) => [key, env[key]]));
   for (const key of command.env ?? []) if (env[key] !== undefined) childEnv[key] = env[key];
   const response = run(command.program, command.args, { cwd: resolve(path, command.cwd || '.'), env: childEnv, shell: false });
   const text = `${command.program} ${command.args.join(' ')}`.trim();
