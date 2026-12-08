@@ -44,6 +44,17 @@ A non-zero exit with `ready_set_unavailable` means GitHub could not be read. Do 
 - **Specs in parallel.** Spec threads publish only inside `specs/{N}-{slug}/`, so any number can run at once.
 - **Merges.** Each execute thread merges through its own controller. Keep at most one execute thread per set of overlapping issues.
 
+## What a thread cannot write
+
+A thread's session may push only its own branch and refuses some GitHub REST writes, whatever the token allows. nmg-sdlc names each refusal and carries on:
+
+- **Merge lock.** The lock's git-data writes are refused (`merge_lock_refused_by_session`), so execute threads do not serialize their merges through GitHub. Keep at most one execute thread per set of overlapping issues; each controller still integrates the latest default branch before its gate.
+- **Gate commit status.** `nmg-sdlc/gate` cannot be posted (`gate_status_refused_by_session`). Do not require it in a branch ruleset for a branch that threads merge into.
+- **Merged branch cleanup.** Deleting the delivered issue branch is refused (`remote_delete_refused`). Turn on GitHub's "Automatically delete head branches" repository setting so merged branches go away without it.
+- **GraphQL.** `gh` porcelain that needs GraphQL is refused; nmg-sdlc's scripts answer it from the REST API, and `gh auth status` may call a working token invalid.
+
+A thread loads nmg-sdlc from the person's claude.ai account at the version synced when the thread started. A release made during a thread reaches only threads started after it.
+
 ## Decisions only the person makes
 
 A coordinator or another thread never approves on the person's behalf. These decisions wait for the person, in the thread that raised them:

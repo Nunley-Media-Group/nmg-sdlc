@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.56.2] - 2026-12-08
+
+### Fixed
+
+- The README, `references/projects-orchestration.md` and the workflow text describe the current state: installing from the claude.ai account with automatic sync, the `/sdlc-run` forms and standing spec approval in Quick start, what a Projects thread's session refuses (merge lock, gate commit status, branch delete), version-mirror conflict resolution, the stale-base diff, and heavy-job capacity rather than slots (#769)
+
 ## [4.56.1] - 2026-12-08
 
 ### Fixed

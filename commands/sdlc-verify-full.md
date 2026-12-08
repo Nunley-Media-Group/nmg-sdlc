@@ -42,7 +42,7 @@ Omit `--ref` when no `REF` was given. Pass the JSON output through unchanged and
 
 1. Resolves `REF` to a commit and checks it out in a temporary detached worktree, so the current checkout is not touched.
 2. Runs the manifest's worktree `setup` command there when one is declared.
-3. Runs every `full`-tier validation. A validation marked `heavy` takes a slot from the host-wide heavy-job pool first.
+3. Runs every `full`-tier validation. A validation marked `heavy` takes its cost in capacity from the host-wide heavy-job pool first.
 4. Runs the worktree `teardown` command and removes the temporary worktree.
 5. Records the result for that commit under the repository's git common directory (`nmg-sdlc/full-verification/<sha>.json`), so every worktree sees it. The record's `status` is `passed`, `failed` or `incomplete`.
 
