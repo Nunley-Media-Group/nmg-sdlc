@@ -13,6 +13,7 @@ import { isCliEntry } from './plugin-controller-path.mjs';
 import { untrackNmgSdlcRuntime } from './nmg-sdlc-ignore.mjs';
 import { ensureWorktree } from './sdlc-worktree.mjs';
 import { withRestFallback } from '../src/gh-rest.mjs';
+import { conflictedPaths, resolveVersionConflicts, revertPreparedVersionLocally } from './version-conflicts.mjs';
 
 const USAGE = 'Usage: node scripts/start-issue.mjs --issue N';
 
@@ -211,10 +212,24 @@ function integrateDefaultHistory({ run, cwd, expectedBranch, issue }) {
   if (clean?.status !== 0 || String(clean.stdout || '').length) {
     return { status: 1, reasonCode: 'dirty_tree' };
   }
+  // A branch that already prepared its version (it reached the merge queue head before) gives that version up: the
+  // default branch has moved on, and execute prepares the version again at the queue head (#767).
+  const reverted = revertPreparedVersionLocally(cwd, run, issue, defaultHead);
+  if (reverted === 'failed') return { status: 1, reasonCode: 'branch_reconcile_failed' };
+  const preMergeRes = run('git', ['rev-parse', 'HEAD'], { cwd });
+  const preMergeHead = String(preMergeRes?.stdout || '').trim();
+  if (!/^[0-9a-f]{40}$/i.test(preMergeHead)) return { status: 1, reasonCode: 'branch_reconcile_failed' };
   const mergeRes = run('git', ['merge', '--no-edit', defaultHead], { cwd });
   if (mergeRes?.status !== 0) {
-    run('git', ['merge', '--abort'], { cwd });
-    return { status: 1, reasonCode: 'branch_reconcile_failed' };
+    // Conflicts confined to the version artifacts take the default branch's side, keeping the branch's changelog
+    // bullets; any other conflict is a real reconcile failure.
+    const resolution = resolveVersionConflicts(cwd, run, conflictedPaths(cwd, run));
+    if (!resolution.resolved || run('git', ['commit', '--no-edit'], { cwd })?.status !== 0) {
+      run('git', ['merge', '--abort'], { cwd });
+      // The tree was clean, so the local revert is undone and the branch is left at its published head.
+      if (reverted === 'reverted') run('git', ['reset', '--quiet', '--hard', branchHead], { cwd });
+      return { status: 1, reasonCode: 'branch_reconcile_failed' };
+    }
   }
   const localNowRes = run('git', ['rev-parse', 'HEAD'], { cwd });
   const localNow = String(localNowRes?.stdout || '').trim();
@@ -224,7 +239,7 @@ function integrateDefaultHistory({ run, cwd, expectedBranch, issue }) {
   const specDiff = run('git', ['diff', '--quiet', defaultHead, 'HEAD', '--', approvedSpec], { cwd });
   if (!/^[0-9a-f]{40}$/i.test(localNow)
     || parents?.status !== 0 || parentHeads.length !== 3
-    || parentHeads[0] !== localNow || parentHeads[1] !== branchHead
+    || parentHeads[0] !== localNow || parentHeads[1] !== preMergeHead
     || parentHeads[2] !== defaultHead
     || postStatus?.status !== 0 || String(postStatus.stdout || '').length
     || specDiff?.status !== 0) {

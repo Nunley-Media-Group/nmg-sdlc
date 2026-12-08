@@ -33,6 +33,11 @@ function spawnDefaultRun(command, args, options = {}) {
 // Cloud sessions refuse GitHub GraphQL; refused gh porcelain is answered from REST (#743).
 const defaultRun = withRestFallback(spawnDefaultRun);
 const ok = (result) => result?.status === 0;
+/** Whether GitHub's answer is a Claude Code cloud session's proxy refusing the write: a Projects thread may write only
+ * its own branch and a few REST paths, so ref, git-data and commit-status writes are refused there, whatever the token. */
+export function refusedBySession(text) {
+  return /not permitted through this proxy/i.test(String(text ?? ''));
+}
 const out = (result) => String(result?.stdout ?? '').trim();
 
 /** `github` or `local`: whether this run shares its merge lock and in-flight records through GitHub. */
@@ -77,22 +82,24 @@ function readLock(cwd, run, repo) {
 }
 
 /** Writes `holder` as the lock's next commit after `observed`. Returns `true` when written, `false` when another
- * writer moved the ref first, and `null` when GitHub refused the write for another reason. */
+ * writer moved the ref first, `'session'` when this cloud session's proxy refused it, and `null` when GitHub refused the
+ * write for another reason. */
 function writeLock(cwd, run, repo, observed, holder) {
   let tree = observed?.tree;
   if (!tree) {
     const created = api(cwd, run, 'POST', `repos/${repo}/git/trees`, { tree: [] });
     tree = created.ok ? created.json?.sha : null;
-    if (!tree) return null;
+    if (!tree) return refusedBySession(created.text) ? 'session' : null;
   }
   const commit = api(cwd, run, 'POST', `repos/${repo}/git/commits`,
     { message: JSON.stringify(holder), tree, parents: observed?.sha ? [observed.sha] : [] });
   const sha = commit.ok ? commit.json?.sha : null;
-  if (!sha) return null;
+  if (!sha) return refusedBySession(commit.text) ? 'session' : null;
   const written = observed?.sha
     ? api(cwd, run, 'PATCH', `repos/${repo}/git/refs/${REF_PATH}`, { sha, force: false })
     : api(cwd, run, 'POST', `repos/${repo}/git/refs`, { ref: MERGE_LOCK_REF, sha });
   if (written.ok) return true;
+  if (refusedBySession(written.text)) return 'session';
   // Not a fast forward, or the ref was created meanwhile: another writer won the race.
   return /\b422\b|not a fast forward|Reference already exists/i.test(written.text) ? false : null;
 }
@@ -117,6 +124,7 @@ export function acquireMergeLock(cwd, { issue, branch, session = null, leaseMs =
   if (live && holder.expiresAt - time > leaseMs / 2) return { status: 'acquired', reclaimedFrom: null };
   const next = { schemaVersion: 1, issue, branch, session, acquiredAt: live ? holder.acquiredAt : time, expiresAt: time + leaseMs };
   const written = writeLock(cwd, run, repo, observed, next);
+  if (written === 'session') return { status: 'unavailable', reasonCode: 'merge_lock_refused_by_session' };
   if (written === null) return { status: 'unavailable', reasonCode: 'merge_lock_write_refused' };
   if (!written) return { status: 'held', holder: readLock(cwd, run, repo)?.holder ?? null };
   const reclaimed = holder && !holder.released && holder.issue !== issue;
@@ -231,7 +239,8 @@ export function postGateStatus(cwd, { sha, state, description = '', run = defaul
     if (!repo) return { ok: false, reasonCode: 'gate_status_repository_unknown' };
     const written = api(cwd, run, 'POST', `repos/${repo}/statuses/${sha}`,
       { state, context: GATE_STATUS_CONTEXT, description: String(description).slice(0, 140) });
-    return written.ok ? { ok: true } : { ok: false, reasonCode: 'gate_status_write_refused' };
+    if (written.ok) return { ok: true };
+    return { ok: false, reasonCode: refusedBySession(written.text) ? 'gate_status_refused_by_session' : 'gate_status_write_refused' };
   } catch {
     return { ok: false, reasonCode: 'gate_status_write_refused' };
   }

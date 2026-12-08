@@ -467,6 +467,17 @@ describe('post-delivery branch cleanup (#523)', () => {
     expect(remoteBranchExists(f.root)).toBe(kept.remoteKept);
   });
 
+  it('names a remote delete the session refused and how to have GitHub delete the branch instead (#767)', () => {
+    const f = fixture();
+    delivered(f);
+    const refused = (command, args, options) => (command === 'git' && args[0] === 'push' && args.includes('--delete')
+      ? { status: 1, stdout: '', stderr: 'remote: Permission to nmg/repo.git denied.\nfatal: unable to access: The requested URL returned error: 403\n' }
+      : f.run(command, args, options));
+    expect(f.execute('', { run: refused })).toEqual({ status: 0, stdout: `#42: MERGED and CLOSED\n${unreadableReport}#42: remote branch cleanup skipped: remote_delete_refused (enable "Automatically delete head branches" in the repository settings, or delete it by hand)\n${cleaned}`, stderr: '' });
+    expect(remoteBranchExists(f.root)).toBe(true);
+    expect(localBranchExists(f.root)).toBe(false);
+  });
+
   it('reports remote_head_mismatch and still deletes the local branch when the remote moved (AC4)', () => {
     const f = fixture();
     delivered(f);

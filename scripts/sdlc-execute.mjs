@@ -28,7 +28,7 @@ import { acquireControllerLease, readControllerLease, reclaimStaleControllerLeas
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
 import { readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
-import { mergeUnreleasedEntries } from './sdlc-deliver.mjs';
+import { conflictedPaths, resolveVersionConflicts } from './version-conflicts.mjs';
 import { clearInFlight, enterMergeQueue, inFlightOverlaps, leaveMergeQueue, readStageDurations, recordInFlight, recordStageDurations, stageBudget } from './sdlc-shared-state.mjs';
 import { acquireMergeLock, clearRemoteInFlight, markInFlight, releaseMergeLock, remoteInFlightOverlaps, sharedStateMode, postGateStatus, readStageEvidence, writeStageEvidence } from './sdlc-remote-coordination.mjs';
 import { fastForwardPrimary, findWorktree, isLinkedWorktree, removeWorktree } from './sdlc-worktree.mjs';
@@ -49,8 +49,6 @@ const RESUME_POLL_MS = 60_000;
 const QUEUE_POLL_MS = 5_000;
 // A clone waiting for another clone's GitHub merge lock checks it every 30 seconds, to spare the GitHub API.
 const MERGE_LOCK_POLL_MS = 30_000;
-// Files only version preparation writes: a merge conflict confined to them is resolved to the default branch's side.
-const VERSION_ARTIFACTS = Object.freeze(['VERSION', 'CHANGELOG.md']);
 const SHA = /^[0-9a-f]{40}$/;
 // A supervised worker is checked in on after this long without a handoff, or once its activity or
 // waiting marker has been unchanged this long; waits are sliced so a check-in is never late by more than a slice.
@@ -388,7 +386,13 @@ function deleteRemoteDeliveredBranch(cwd, run, branch, head) {
   try { remote = remoteHead(cwd, run, branch); } catch { return 'remote_head_unreadable'; }
   if (remote === null) return null;
   if (remote !== head) return 'remote_head_mismatch';
-  return succeeded(run('git', ['push', 'origin', '--delete', branch], { cwd })) ? null : 'remote_delete_failed';
+  const pushed = run('git', ['push', 'origin', '--delete', branch], { cwd });
+  if (succeeded(pushed)) return null;
+  // A cloud session may push only its own branch; GitHub's "Automatically delete head branches" setting removes a
+  // merged PR's branch without it.
+  return /not permitted|permission|denied|refused|403/i.test(`${pushed?.stderr ?? ''}${pushed?.stdout ?? ''}`)
+    ? 'remote_delete_refused (enable "Automatically delete head branches" in the repository settings, or delete it by hand)'
+    : 'remote_delete_failed';
 }
 // Post-delivery cleanup of the issue branch proven delivered at `current.head`. A refused or failed
 // local step returns its reason and runs no later step; a remote warning never stops local cleanup.
@@ -476,19 +480,6 @@ function reviewCurrent(cwd, run, issue, head) {
   const repair = repairPathsSince(cwd, run, record.headSha);
   return Array.isArray(repair) && repair.length === 0;
 }
-/** After a conflicted `CHANGELOG.md` took the default branch's side, adds back the branch's `[Unreleased]` bullets that
- * side lacks. Returns how many were kept, or null when the two sides cannot be read or merged. */
-function keepBranchChangelogEntries(cwd, run, files) {
-  if (!files.includes('CHANGELOG.md')) return 0;
-  const ours = run('git', ['show', ':2:CHANGELOG.md'], { cwd });
-  const theirs = run('git', ['show', ':3:CHANGELOG.md'], { cwd });
-  if (!succeeded(ours) || !succeeded(theirs)) return null;
-  try {
-    const merged = mergeUnreleasedEntries(String(theirs.stdout ?? ''), String(ours.stdout ?? ''));
-    writeFileSync(join(cwd, 'CHANGELOG.md'), merged.content);
-    return merged.kept;
-  } catch { return null; }
-}
 /** Merges the freshly fetched remote default branch into the issue branch and publishes the result. Returns
  * `current` when nothing was needed, `merged`, or `conflict` with the conflicting files after aborting the merge. */
 function integrateDefault(cwd, run, base) {
@@ -498,15 +489,13 @@ function integrateDefault(cwd, run, base) {
   }
   if (succeeded(run('git', ['merge-base', '--is-ancestor', ref, 'HEAD'], { cwd }))) return { status: 'current' };
   if (!succeeded(run('git', ['merge', '--no-edit', ref], { cwd }))) {
-    const conflicted = run('git', ['diff', '--name-only', '--diff-filter=U'], { cwd });
-    const files = String(conflicted?.stdout ?? '').split(/\r?\n/).filter(Boolean);
-    // The version is prepared after integration, so a conflict confined to the version artifacts takes the default
-    // branch's content, keeping the branch's own changelog entries; any other conflict goes back to implement.
-    const versionOnly = files.length > 0 && files.every((file) => VERSION_ARTIFACTS.includes(file));
-    const kept = versionOnly && succeeded(run('git', ['checkout', '--theirs', '--', ...files], { cwd }))
-      ? keepBranchChangelogEntries(cwd, run, files) : null;
-    if (kept === null || !succeeded(run('git', ['add', '--', ...files], { cwd }))
-      || !succeeded(run('git', ['commit', '--no-edit'], { cwd }))) {
+    const files = conflictedPaths(cwd, run);
+    // The version is prepared after integration, so a conflict confined to the version artifacts (VERSION,
+    // CHANGELOG.md and the steering-declared mirrors) takes the default branch's content, keeping the branch's own
+    // changelog entries; any other conflict goes back to implement.
+    const resolution = resolveVersionConflicts(cwd, run, files);
+    const kept = resolution.resolved ? resolution.kept : null;
+    if (kept === null || !succeeded(run('git', ['commit', '--no-edit'], { cwd }))) {
       run('git', ['merge', '--abort'], { cwd });
       return { status: 'conflict', files };
     }
@@ -1300,6 +1289,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       // The gate's state on each head it reaches, as the nmg-sdlc/gate commit status (#747), posted once per head and state.
       const gateStates = new Set();
       let gateStatusWarned = false;
+      let gateStatusRefused = false;
       // Stage evidence on the issue (#741): written as stages pass, read back once per head when this clone has no
       // review record, so a run whose container was reclaimed resumes at the gate instead of reviewing again. A gate
       // result is never restored: the gate always runs again at the head.
@@ -1326,14 +1316,17 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         output.push(`#${issue}: resumed from issue evidence at review (${head.slice(0, 7)})`);
       };
       const postGateState = (at, sha, state) => {
-        if (sharedStateMode(env) !== 'github' || gateStates.has(`${sha}:${state}`)) return;
+        if (sharedStateMode(env) !== 'github' || gateStatusRefused || gateStates.has(`${sha}:${state}`)) return;
         gateStates.add(`${sha}:${state}`);
         const description = { pending: 'pre-merge gate running', success: 'pre-merge gate passed at this head',
           failure: 'pre-merge gate failed at this head', error: 'pre-merge gate cut off before it finished' }[state];
         const posted = postGateStatus(at, { sha, state, description: `#${issue}: ${description}`, run });
+        // A cloud session that refuses commit statuses refuses every later one too, so none is tried again.
+        if (posted.reasonCode === 'gate_status_refused_by_session') gateStatusRefused = true;
         if (!posted.ok && !gateStatusWarned) {
           gateStatusWarned = true;
-          output.push(`#${issue}: warning: gate commit status not posted (${posted.reasonCode})`);
+          output.push(`#${issue}: warning: gate commit status not posted (${posted.reasonCode})${gateStatusRefused
+            ? '; this cloud session cannot write commit statuses, so a ruleset requiring nmg-sdlc/gate blocks its merges' : ''}`);
         }
       };
       let lockWaitReported = false;
@@ -1472,8 +1465,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         let step;
         // A verify dispatch is a review (no validation) or, at the head of the merge queue, the pre-merge gate.
         let phase = null;
-        if (!branchIssue) {
-          // The invoking checkout is left as it is, clean or not: start-issue gives the issue its own worktree.
+        if (!branchIssue || forced === 'start') {
+          // The invoking checkout is left as it is, clean or not: start-issue gives the issue its own worktree. A
+          // re-dispatched start runs start again even where its failed run left a branch that would route onward, so
+          // the supervisor's guidance reaches the stage it was written for.
           step = 'start';
         } else {
           if (!evidence?.spec?.complete || ['repair_required', 'unverifiable'].includes(evidence.spec.scope?.status)) {
