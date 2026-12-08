@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { boardLines } from '../../src/execute-host.mjs';
 import { HOST_STATE_ENV } from '../../src/heavy-pool.mjs';
 import { enterMergeQueue, recordInFlight } from '../sdlc-shared-state.mjs';
 
@@ -61,6 +62,11 @@ describe('sdlc-board', () => {
     // Only the holder whose label names `#686` as a whole token is attached to issue 686.
     expect(board.issues[0].heavySlots).toEqual([{ slot: 1, label: 'implement #686' }]);
     expect(board.issues[1].heavySlots).toEqual([]);
+    // The rows the pane draws from this board, a minute after the records' updates.
+    expect(boardLines(board, 67_000)).toEqual([
+      '#686 verify · queue 2 · updated 1m 05s ago · controller running · heavy slot 1 (implement #686)',
+      '#690 implement · queue 1 · updated 1m 06s ago · controller not running',
+    ]);
   });
 
   it('@SCN007 #687 documentation and steering name the board', () => {
