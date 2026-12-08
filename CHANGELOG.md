@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.57.1] - 2026-12-08
+
+### Fixed
+
+- The README has a top-level "Claude Code Projects compatibility" section near the top, linked from the introduction, that says how nmg-sdlc runs in Projects threads and what a thread cannot do (#774)
+
 ## [4.57.0] - 2026-12-08
 
 ### Changed

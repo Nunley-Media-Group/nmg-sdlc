@@ -4,6 +4,8 @@ Spec-driven delivery for Claude Code: GitHub issue → approved BDD spec → imp
 
 The plugin is stack-agnostic. Your project's registered steering supplies its product constraints, engineering conventions, version files, and verification commands. The plugin does not replace CI or human review.
 
+It runs in the Claude Code CLI and Desktop, and in Claude Code Projects threads (see [Claude Code Projects compatibility](#claude-code-projects-compatibility)).
+
 ## Prerequisites
 
 Run from the root of the GitHub repository you intend to change.
@@ -63,6 +65,32 @@ In a Claude Code TUI, from your project root:
 Replace `42` with the actual GitHub issue number. Review and approve the interactive plans; do not skip directly from a drafted issue to execute. After spec approval, execute owns the automated lifecycle and asks nothing more before it merges: the spec approval covers implementation, verification and the exact-head merge, and only a halt reaches you. Opening a PR is intermediate, not completion.
 
 In a Claude Code Projects thread, run the same steps as `/sdlc-run draft-issue "add user authentication"`, `/sdlc-run write-spec #42` and `/sdlc-run execute #42`; the gates arrive as decision cards (see [Projects orchestration](#projects-orchestration)).
+
+## Claude Code Projects compatibility
+
+nmg-sdlc works with Claude Code Projects orchestration: a coordinator conversation starts parallel threads, and each thread, a cloud session with its own clone, runs one nmg-sdlc phase for one issue. The gates, the verification and the merge rules are the same as in the TUI; only how you are asked changes.
+
+- **Threads run the workflows.** Enable nmg-sdlc on your claude.ai account (see [Install and update](#install-and-update)). A thread runs a workflow as `/sdlc-run <workflow> [arguments]`, for example `/sdlc-run draft-issue …`, `/sdlc-run write-spec #N` or `/sdlc-run execute #N`, because a thread has no plan mode and its model cannot type the hooks-registered commands. The hooks module still runs there and starts execute's stage workers. One thread runs one phase of one issue, and the coordinator picks what to start from `sdlc-ready-set.mjs`, ordered by GitHub's blocked-by relations and file overlaps.
+- **Spec approval is the only ask.** The plan approvals of draft-issue, write-spec, onboarding, upgrade, steering and retro come to you as an Approve, Revise or Stop decision card, and only your own pick counts. Once you approve an issue's spec, nothing asks you again before it is delivered: execute implements, verifies, opens the pull request and merges it without a confirmation, and no merge waits for you.
+- **Halts and escalations come as decision cards.** Only an execute halt (a credential, a product decision the spec cannot settle, spending money, an action on shared or production systems), a steering change, a validation the thread's host cannot run, or a human review that requests changes reaches you, as one card in the thread that raised it. Every routine report is decided automatically.
+- **Review inside the execute thread.** Execute's verify stage reviews the change in a separate worker with fresh context, so it is the independent reviewer; no second thread reviews the same change.
+- **The exact-head gate decides the merge.** The pre-merge validations run on the exact head that merges, and full-green verification is the only merge route. CI is a backstop, not a substitute for the gate.
+- **Scheduled tasks.** Templates in [`references/scheduled-tasks.md`](references/scheduled-tasks.md) run `/sdlc-verify-full` on the default branch nightly, resume stalled deliveries, start specs and executes from GitHub labels, and run the retrospective weekly. None approves anything for you.
+- **Parallel deliveries coordinate through GitHub.** Each thread has its own clone, so in-flight issues are also recorded on GitHub (the `sdlc:in-flight` label and a marked comment) and every start reports overlaps with them. The plugin's merge queue makes each branch integrate the latest default branch and pass its gate before it merges.
+- **Code conflicts never reach you.** When parallel deliveries edit the same files, the one that merges second resolves the conflict so that its own spec and the specs of the merged work it meets all still hold, and the review and gate check them again. Only two approved specs that cannot both hold (`spec_contradiction`) are your decision.
+- **Heavy jobs share one fair pool per machine.** Heavy validations from every project and session on one machine run through a weighted pool that serves projects in turn, so one project's suite cannot starve another's (see [Validation tiers](#validation-tiers)). It matters most when runs go to your own computer.
+- **Releases reach threads by account sync.** With **Sync automatically** on, each release is synced to your account without a manual step. A thread uses the version synced when it started, so a release made during a thread reaches only threads started after it.
+
+**Known limits in threads.** A thread's session refuses some writes, whatever the token allows; nmg-sdlc names each refusal and carries on:
+
+- the shared merge lock cannot be written (`merge_lock_refused_by_session`), so two execute threads do not serialize their merges: run overlapping issues one at a time;
+- the `nmg-sdlc/gate` commit status cannot be posted (`gate_status_refused_by_session`), so do not require it on a branch that threads merge into;
+- the merged branch cannot be deleted (`remote_delete_refused`): turn on GitHub's "Automatically delete head branches" setting;
+- GitHub GraphQL is refused, so nmg-sdlc's scripts use the REST API;
+- the container can be reclaimed and `.nmg-sdlc/` is not committed, so every handoff between threads is a GitHub artifact;
+- the container installs only what the cloud environment's setup script installs: print it from steering with `sdlc-cloud-setup.mjs`.
+
+[Projects orchestration](#projects-orchestration) has the commands and details, and [`references/projects-orchestration.md`](references/projects-orchestration.md) is the coordinator's playbook.
 
 ## How it runs in Claude Code
 
