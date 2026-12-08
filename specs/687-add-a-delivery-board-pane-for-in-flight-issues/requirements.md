@@ -13,7 +13,7 @@
 
 ## Background
 
-Parallel `/sdlc-execute` sessions, the merge queue and the heavy-job pool are visible only through `/sdlc-status` text, which is a snapshot. `collectParallelState` in `scripts/sdlc-status.mjs` already reads in-flight records, the merge queue, leftover worktrees and heavy-pool holders, and #686 adds the shared `deliverySnapshot` function in `src/execute-host.mjs`. The hooks module opens no pane.
+The status line (#686) shows only the stages this session's own `/sdlc-execute` run has running, and a session start offers abandoned runs once (#684). Other sessions' deliveries, the merge queue, the heavy-job pool and leftover worktrees are visible only through `/sdlc-status` text, which is a snapshot. `collectParallelState` in `scripts/sdlc-status.mjs` reads in-flight records, the merge queue, leftover worktrees and heavy-pool holders. `deliverySnapshot` in `src/execute-host.mjs` (#686) returns one entry per issue with `stage`, `queuePosition`, `startedAt`, `stageStartedAt` and `controller`; it carries no `updatedAt` and no controller liveness. The hooks module opens no pane. Every `sdlc-*` command name marks its turn as an nmg-sdlc turn for the next-command suggestion (`isSdlcCommandName` in `hooks/register.ts`, #683).
 
 ## Acceptance Criteria
 
@@ -39,11 +39,12 @@ Parallel `/sdlc-execute` sessions, the merge queue and the heavy-job pool are vi
 
 | ID | Requirement | Priority | Acceptance |
 |----|-------------|----------|------------|
-| FR1 | Board rows are built from the shared `deliverySnapshot` function, which also carries each in-flight record's `updatedAt` and controller liveness | Must | AC1, AC2 |
+| FR1 | Board rows are built from the shared `deliverySnapshot` function, which also carries each in-flight record's `updatedAt` and controller liveness; the status line's text (#686) is unchanged | Must | AC1, AC2 |
 | FR2 | The Won't Have line "A visual workflow dashboard" in `steering/snippets/project-product.md` reads "A standalone or web workflow dashboard" | Must | — |
 | FR3 | README's commands reference lists `/sdlc-board` | Must | — |
 | FR4 | Each issue row reads `#N <stage> · <queue> · updated <elapsed> ago · controller <running\|not running>`, with ` · heavy slot <S> (<label>)` for each matching holder; `<stage>` is `unknown` when absent, `<queue>` is `queue <P>` or `not queued`, `<elapsed>` uses `formatElapsed` (or `unknown` without `updatedAt`); each leftover worktree row reads `Leftover worktree: <path> (<branch>)` | Must | AC1, AC2 |
 | FR5 | Closing the pane stops its refresh; running `/sdlc-board` while it is open refreshes it without starting a second refresh timer | Must | AC1 |
+| FR6 | `/sdlc-board` starts no model turn and does not cause a next-command suggestion (#683), neither after it runs nor at the end of a later turn that no `/sdlc-*` prompt started; a suggestion due at the end of an nmg-sdlc turn that is running when `/sdlc-board` runs is still made | Must | AC1, AC2 |
 
 ## Out of Scope
 
@@ -55,3 +56,4 @@ Parallel `/sdlc-execute` sessions, the merge queue and the heavy-job pool are vi
 | Issue | Date | Summary |
 |-------|------|---------|
 | #687 | 2026-12-01 | Initial feature spec |
+| #687 | 2026-12-07 | Background brought up to date with #683, #684 and #686; FR1 keeps the status line text; FR6 added (no model turn, no next-command suggestion) |

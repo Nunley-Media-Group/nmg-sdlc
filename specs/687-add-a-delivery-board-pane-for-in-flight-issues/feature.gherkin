@@ -65,3 +65,21 @@ Feature: Add a delivery board pane for in-flight issues
     When README.md and steering/snippets/project-product.md are read
     Then the README commands reference lists /sdlc-board
     And the product Won't Have list contains "A standalone or web workflow dashboard" and not "A visual workflow dashboard"
+
+  # File: hooks/register.test.ts
+  @SCN008
+  Scenario: The board starts no model turn and causes no next-command suggestion
+    Given an interactive session with no turn running and no nmg-sdlc turn pending a suggestion
+    When the person runs /sdlc-board
+    Then no prompt is submitted and no model request starts
+    And the status script is not run and nothing is suggested
+    When a turn started by a task notification then ends with the prompt box empty
+    Then the status script is not run and nothing is suggested
+
+  # File: hooks/register.test.ts
+  @SCN009
+  Scenario: The board leaves a running nmg-sdlc turn's suggestion in place
+    Given a turn started by /sdlc-draft-issue is running
+    When the person runs /sdlc-board
+    And that turn ends with the prompt box empty
+    Then the status script runs once and its next command is suggested
