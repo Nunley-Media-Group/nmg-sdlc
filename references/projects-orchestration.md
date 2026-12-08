@@ -10,10 +10,12 @@ Start one thread for one issue in one phase. A thread never picks a second issue
 
 | Phase | Thread runs | Starts when | Hands back |
 |-------|-------------|-------------|------------|
-| Draft | `/sdlc-draft-issue "<need>"` | The person states a need | The created issue numbers and their blocked-by edges |
-| Spec | `/sdlc-write-spec #N` | The issue is in `ready.spec` | The merged spec PR and the `spec-created` label |
-| Execute | `/sdlc-execute #N` | The issue is in `ready.execute` | `#N: MERGED and CLOSED` with the closing report, or `/sdlc-execute stopped: <diagnosis>` |
-| Project setup | `/sdlc-onboard-project`, `/sdlc-upgrade-project`, `/sdlc-steering`, `/sdlc-run-retro` | The person asks | The merged steering or setup PR |
+| Draft | `/sdlc-run draft-issue <need>` | The person states a need | The created issue numbers and their blocked-by edges |
+| Spec | `/sdlc-run write-spec #N` | The issue is in `ready.spec` | The merged spec PR and the `spec-created` label |
+| Execute | `/sdlc-run execute #N` | The issue is in `ready.execute` | `#N: MERGED and CLOSED` with the closing report, or `/sdlc-execute stopped: <diagnosis>` |
+| Project setup | `/sdlc-run onboard-project`, `upgrade-project`, `steering` or `run-retro` | The person asks | The merged steering or setup PR |
+
+A thread's model cannot type the hooks-registered `/sdlc-*` commands, so the coordinator tells each thread to run the `/sdlc-run` form above. Its gates are decision cards (`references/projects-gates.md`).
 
 A thread's handoff is always a GitHub artifact (an issue, a label, a merged PR, a PR comment) plus its final reply. Nothing a later thread needs may live only in the thread's container: the container can be reclaimed, and `.nmg-sdlc/` is git-ignored.
 

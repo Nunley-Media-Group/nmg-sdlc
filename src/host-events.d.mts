@@ -38,6 +38,7 @@ export function materializePluginRootPath<T extends string | undefined>(path: T,
 export function materializePluginRootToolInput<T>(input: T, root: string): T;
 export type MergeInvocation = { target: string | null; repo: string | null; cwd: string | null };
 export function mergeGuardInvocations(command: unknown): MergeInvocation[];
+export function stripHeredocBodies(command: string): string;
 export function mergeChecksArgv(invocation: MergeInvocation): string[];
 export function mergeChecksCwd(invocation: MergeInvocation, base?: string | null): string | null;
 export function mergeChecksVerdict(

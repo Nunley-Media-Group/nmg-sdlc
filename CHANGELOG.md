@@ -16,10 +16,13 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 - In a Claude Code cloud session, or with `NMG_SDLC_SHARED_STATE=github`, `/sdlc-execute` shares its merge lock (`refs/nmg-sdlc/merge-lock`, a compare-and-swap ref written through GitHub's REST API) and its in-flight records (the `sdlc:in-flight` label and a marked issue comment) through GitHub, so clones that share no disk, such as parallel Projects threads, merge one at a time and see each other's file overlaps (#740)
 - `node scripts/sdlc-ready-set.mjs --project .` lists the open issues that can get a spec now, the `spec-created` issues that can be executed now with their file overlaps, and the blocked ones, reading GitHub only through its REST API; `references/projects-orchestration.md` describes how a Claude Code Projects coordinator runs nmg-sdlc as one thread per issue per phase (#742)
+- `/sdlc-run <workflow> [arguments]` runs `draft-issue`, `write-spec`, `execute`, `onboard-project`, `upgrade-project`, `steering` or `run-retro` from a session whose model cannot type the hooks-registered commands, such as a Claude Code Projects thread; the README says how cloud sessions get the plugin from the claude.ai account (#738)
+- In a session with decision cards but no plan mode, interactive workflows ask each question as a decision card, post the plan for review and wait for an Approve, Revise or Stop card from the person before any change, and `/sdlc-execute` asks a card before it halts, keeps its turn alive with `wait --hold` and keeps its progress on the session checklist (#739)
 
 ### Fixed
 
 - nmg-sdlc's scripts work in Claude Code cloud sessions, which refuse GitHub GraphQL: a `gh` command refused for GraphQL (`repo view`, `issue view`, `pr view`, `pr checks`, `pr list`, `pr ready`, the review-thread query and others) is answered again from GitHub's REST API in the same shape, and every other command runs exactly as before (#743)
+- The merge guard no longer reads the body of a here-document, such as a commit message that mentions `gh pr merge`, as a command (#738)
 
 ## [4.52.0] - 2026-12-08
 

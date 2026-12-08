@@ -707,6 +707,13 @@
       ]
     },
     {
+      "id": "run",
+      "sources": [
+        "workflows/run/**",
+        "commands/sdlc-run.md"
+      ]
+    },
+    {
       "id": "plugin-host",
       "sources": [
         "hooks/**",
