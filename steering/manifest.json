@@ -150,6 +150,7 @@
           "src/host-events.mjs",
           "src/execute-host.mjs",
           "src/stage-models.mjs",
+          "src/execute-report-cards.mjs",
           "src/*.d.mts"
         ]
       },

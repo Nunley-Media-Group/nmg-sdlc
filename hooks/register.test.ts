@@ -3277,10 +3277,15 @@ describe('execute report cards (#689)', () => {
       '#685: MERGED and CLOSED',
       '#685: validations not run: none',
       '#685: open related issues: none',
+      '#685: closing report: related issues could not be read',
     ].join('\n')
     const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), stdout))
     expect(kept).toBe(true)
-    expect(texts).toEqual(expect.arrayContaining(['#686 verify · stage report', '#685 MERGED and CLOSED']))
+    // One report card for #686, then one closing card for #685 (FR4, output order), whose unreadable part is its own row (FR5).
+    const cardHeaders = texts.filter(text => / · (stage|checkin) report$|MERGED and CLOSED$/.test(text))
+    expect(cardHeaders).toEqual(['#686 verify · stage report', '#685 MERGED and CLOSED'])
+    const closingAt = texts.indexOf('#685 MERGED and CLOSED')
+    expect(texts.indexOf('closing report: related issues could not be read')).toBeGreaterThan(closingAt)
     // Nothing from an auto-decision line sits inside a card: every row from the first card on is a card row or its text.
     const first = texts.findIndex(text => CARD_ROW.test(text))
     expect(texts.slice(first).filter(text => /auto-(accepted|continued)/.test(text))).toEqual([])
