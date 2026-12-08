@@ -586,6 +586,15 @@ A source that cannot be read is reported in place of its lines as `#N: closing r
 
 The headless result record (`.nmg-sdlc/execute/results/<session>.json`) keeps, for each delivered issue, the `#N: MERGED and CLOSED` line, its closing report lines and its `#N: time ...` timing line, in output order. It drops the other progress lines, such as branch cleanup.
 
+### Report cards on tool rows
+
+In the Claude Code transcript, a finished `/sdlc-execute` Bash row (`sdlc-execute.mjs` `supervise`, `wait` or `decide`) keeps its own output and draws each controller report and closing report as a card under the row, in output order:
+
+- A report card shows `#N <stage> · <kind> report`, the gate and finding count when the report carries both, the non-passing validation count, the check-in reason, the elapsed time and threshold of an over-budget check-in, and the decisions the report allows.
+- A closing card shows `#N MERGED and CLOSED`, a row per acceptance criterion with its evidence, `validations not run`, `open related issues`, and a row for each closing-report part that could not be read.
+
+Auto-decision lines (`#N: auto-accepted` and `#N: auto-continued`) stay in the row and draw no card. Any other row, a running call and output with no report or closing report are left as the host draws them. The controller's printed output does not change.
+
 ### Post-delivery branch cleanup
 
 When the controller proves an issue delivered on its own issue branch (exact-head merged pull request and issue `CLOSED`), it prints `#N: MERGED and CLOSED` and then cleans up in this order:
@@ -658,7 +667,7 @@ This repository registers the required `repository.nmg-sdlc-smoke` provider agai
    - A selected `execute` surface, which covers the execute workflow, the stage agents and the controller scripts, runs the one full provisioned delivery described above. A fresh issue is provisioned when `draft-issue` or `write-spec` is selected, and provisioning runs only when `execute`, `draft-issue` or `write-spec` is.
    - With no smoke surface selected, smoke passes as `surface_not_selected`.
    - `/sdlc-verify-full` runs the full-tier copies `repository.tests.full`, `repository.plugin-tests.full` and `repository.nmg-sdlc-smoke.full`, which are unscoped: the whole Jest suite, the hooks-module tests and one full provisioned delivery.
-   - `repository.plugin-tests` runs `claude plugin test .` (the hooks-module tests in `hooks/register.test.ts`) before merge whenever a change touches `hooks/**`, `src/host-events.mjs`, `src/execute-host.mjs`, `src/stage-models.mjs` or `src/*.d.mts`.
+   - `repository.plugin-tests` runs `claude plugin test .` (the hooks-module tests in `hooks/register.test.ts`) before merge whenever a change touches `hooks/**`, `src/host-events.mjs`, `src/execute-host.mjs`, `src/stage-models.mjs`, `src/execute-report-cards.mjs` or `src/*.d.mts`.
    - The version commit delivery prepares at the queue head changes `VERSION`, `package.json`, `.claude-plugin/plugin.json` and `CHANGELOG.md`, which are `docPaths`, so a version-only change requires no surface and selects no test and no smoke surface, although `.claude-plugin/plugin.json` is also a `plugin-host` source. A change to either manifest beyond its `version` field is a fallback path, whose tests the selection call names as `steering/snippets/project-selection.md` directs.
    - Selected test ids are read from the repository root and rebased onto each test command's `cwd` when appended: a path ending in a file extension is normalized and must be a file in the repository, a directory runs the test files under it, and the selection prompt lists the repository's test files.
    - Interactive surface records are bound to the head. Under `/sdlc-execute` the version commit prepared at the queue head moves the head, so the queue-head gate re-drives every selected interactive surface live before it runs.

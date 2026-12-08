@@ -3141,3 +3141,162 @@ describe('waiting band above the prompt (#688)', () => {
     }
   })
 })
+
+// The report and closing-report cards drawn under a finished controller command's Bash row (#689). The row the host
+// draws stays first, and each card follows it in output order.
+const TOOL_ROW_ID = 'row-689'
+const TOOL_PLUGIN = 'nmg-sdlc'
+const CONTROLLER = '/project/scripts/sdlc-execute.mjs'
+const SESSION = '6f1d3c2a-9b7e-4d8f-8a1b-2c3d4e5f6a7b'
+const DECIDE_LINE = `  node "${CONTROLLER}" decide --session ${SESSION} --seq 1 accept`
+const CLOSING_TEXT = [
+  '#686: MERGED and CLOSED',
+  '#686: AC1 Running stage shown — SCN001 passed',
+  '#686: validations not run: repository.nmg-sdlc-smoke (skipped)',
+  '#686: open related issues: #687, #690',
+].join('\n')
+// The rows only a report or closing card draws; the host's own row shows none of them.
+const CARD_ROW = /( · (stage|checkin) report$)|(MERGED and CLOSED$)|^(gate|findings|non-passing validations|check-in reason|budget|decisions|validations not run|open related issues):|could not be read$/
+
+function controllerCommand(subcommand: string): string {
+  return `node "${CONTROLLER}" ${subcommand} --session ${SESSION}`
+}
+
+// A controller report block as `reportOutput` prints it: the header, the JSON and the decide commands.
+function reportText(issue: number, kind: string, stage: string, fields: Record<string, unknown>, decisions: string[]): string {
+  const json = JSON.stringify({ session: SESSION, seq: 1, kind, issue, stage, decisions, ...fields }, null, 2)
+  return [
+    `NMG_SDLC_EXECUTE_REPORT: session ${SESSION} seq 1 (${kind} report for #${issue} ${stage})`,
+    json,
+    'Answer with exactly one command:',
+    DECIDE_LINE,
+    '',
+  ].join('\n')
+}
+
+// A finished Bash row whose command printed `stdout`, as the host hands the row's props to `ui.render`.
+function toolRow(command: string, stdout: string | undefined, props: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    tool_use_id: TOOL_ROW_ID,
+    tool: 'Bash',
+    input: { command },
+    output: stdout === undefined ? undefined : { stdout },
+    isRunning: false,
+    isErrored: false,
+    isInterrupted: false,
+    ...props,
+  }
+}
+
+// Mounts a tool row and reads what it draws: whether the host row is kept beneath, and the text rows in document order.
+async function mountToolRow($: Dollar, props: Record<string, unknown>): Promise<{ kept: boolean; texts: string[] }> {
+  const ui = await $.ui.mount({ plugin: TOOL_PLUGIN, component: 'ToolUse', props, surface: 'terminal' } as never)
+  try {
+    const kept = await ui.keepsBeneath()
+    const texts = (await ui.findAll({ type: 'Text' })).map(found => found.text)
+    return { kept, texts }
+  } finally {
+    await ui.unmount()
+  }
+}
+
+describe('execute report cards (#689)', () => {
+  // @SCN001 (AC1, FR3, FR6): a report block is drawn as a card under the original row.
+  const REPORT_CASES: [string, string, string, Record<string, unknown>, string[], string[]][] = [
+    ['a green gate with two findings', 'wait', 'stage', { gate: 'green', verification: { issues: [{ id: 'a' }, { id: 'b' }] } }, ['accept', 'guide'],
+      ['#686 verify · stage report', 'gate: green', 'findings: 2', 'decisions: accept, guide']],
+    ['a not_green gate with one finding and three non-passing validations', 'wait', 'stage',
+      { gate: 'not_green', verification: { issues: [{ id: 'a' }], nonPassing: [{}, {}, {}] } }, ['accept', 'guide'],
+      ['#686 verify · stage report', 'gate: not_green', 'findings: 1', 'non-passing validations: 3', 'decisions: accept, guide']],
+    ['an over-budget check-in', 'wait', 'checkin',
+      { reason: 'over_budget', budget: { expectedSeconds: 1800, thresholdSeconds: 3600, elapsedSeconds: 5400 } }, ['continue', 'stop'],
+      ['#686 verify · checkin report', 'check-in reason: over_budget', 'budget: 5400s elapsed, threshold 3600s', 'decisions: continue, stop']],
+    ['a supervised stage-over-budget check-in', 'supervise', 'checkin', { reason: 'stage over budget' }, ['continue', 'stop'],
+      ['#686 verify · checkin report', 'check-in reason: stage over budget', 'decisions: continue, stop']],
+    ['a decide stage report with no gate and no verification', 'decide', 'stage', {}, ['accept'], ['#686 verify · stage report', 'decisions: accept']],
+  ]
+  for (const [label, subcommand, kind, fields, decisions, rows] of REPORT_CASES) {
+    test(`@SCN001 #689 ${label} from ${subcommand} is drawn as a card under the original row`, async ($, on) => {
+      await start($, engine(on))
+      const stdout = reportText(686, kind, 'verify', fields, decisions)
+      const { kept, texts } = await mountToolRow($, toolRow(controllerCommand(subcommand), stdout))
+      expect(kept).toBe(true)
+      expect(texts).toEqual(expect.arrayContaining(rows))
+      // A gate row shows only when the case names one.
+      expect(texts.some(text => text.startsWith('gate:'))).toBe(rows.some(row => row.startsWith('gate:')))
+    })
+  }
+
+  // @SCN002 (AC2, FR5): a closing report is drawn as a card under the original row.
+  test('@SCN002 #689 a closing report is drawn as a card', async ($, on) => {
+    await start($, engine(on))
+    const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), CLOSING_TEXT))
+    expect(kept).toBe(true)
+    expect(texts).toEqual(expect.arrayContaining([
+      '#686 MERGED and CLOSED',
+      'AC1 Running stage shown',
+      'SCN001 passed',
+      'validations not run: repository.nmg-sdlc-smoke (skipped)',
+      'open related issues: #687, #690',
+    ]))
+  })
+
+  // @SCN003 (AC3): any other row, a running call, and output that does not parse keep the host's row unchanged.
+  const MALFORMED = [
+    `NMG_SDLC_EXECUTE_REPORT: session ${SESSION} seq 1 (stage report for #686 verify)`,
+    '{ "issue": 686,',
+    'Answer with exactly one command:',
+    DECIDE_LINE,
+    '',
+  ].join('\n')
+  const RUNNING = `NMG_SDLC_EXECUTE_RUNNING: session ${SESSION} has no new report yet; the controller is still working.\n`
+  const REPORT = reportText(686, 'stage', 'verify', { gate: 'green', verification: { issues: [] } }, ['accept'])
+  const UNCHANGED: [string, Record<string, unknown>][] = [
+    ['a Read row', { tool: 'Read', input: { file_path: '/project/README.md' }, output: { stdout: REPORT } }],
+    ['a Bash row running "git status"', toolRow('git status', REPORT)],
+    ['a Bash row running sdlc-execute.mjs wait that is still running', toolRow(controllerCommand('wait'), undefined, { isRunning: true })],
+    ['a Bash row running sdlc-execute.mjs wait whose output has no report or closing lines', toolRow(controllerCommand('wait'), RUNNING)],
+    ['a Bash row running sdlc-execute.mjs wait whose report block JSON is malformed', toolRow(controllerCommand('wait'), MALFORMED)],
+  ]
+  for (const [label, props] of UNCHANGED) {
+    test(`@SCN003 #689 ${label} is returned unchanged, with no card`, async ($, on) => {
+      await start($, engine(on))
+      const { kept, texts } = await mountToolRow($, props)
+      expect(kept).toBe(true)
+      expect(texts.filter(text => CARD_ROW.test(text))).toEqual([])
+    })
+  }
+
+  // @SCN008 (AC4, FR1): auto-decision lines before a report block or closing report stay in the original row.
+  test('@SCN008 #689 auto-decision lines stay in the original row, and only the cards follow it', async ($, on) => {
+    await start($, engine(on))
+    const stdout = [
+      '#686: auto-accepted implement report seq 1 (routine)',
+      '#686: auto-continued verify check-in seq 2 (routine)',
+      reportText(686, 'stage', 'verify', { gate: 'green', verification: { issues: [] } }, ['accept']),
+      '#685: MERGED and CLOSED',
+      '#685: validations not run: none',
+      '#685: open related issues: none',
+      '#685: closing report: related issues could not be read',
+    ].join('\n')
+    const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), stdout))
+    expect(kept).toBe(true)
+    // One report card for #686, then one closing card for #685 (FR4, output order), whose unreadable part is its own row (FR5).
+    const cardHeaders = texts.filter(text => / · (stage|checkin) report$|MERGED and CLOSED$/.test(text))
+    expect(cardHeaders).toEqual(['#686 verify · stage report', '#685 MERGED and CLOSED'])
+    const closingAt = texts.indexOf('#685 MERGED and CLOSED')
+    expect(texts.indexOf('closing report: related issues could not be read')).toBeGreaterThan(closingAt)
+    // Nothing from an auto-decision line sits inside a card: every row from the first card on is a card row or its text.
+    const first = texts.findIndex(text => CARD_ROW.test(text))
+    expect(texts.slice(first).filter(text => /auto-(accepted|continued)/.test(text))).toEqual([])
+  })
+
+  // @SCN009 (AC4): auto-decision lines with no report block or closing report get no card.
+  test('@SCN009 #689 auto-decision lines alone get no card', async ($, on) => {
+    await start($, engine(on))
+    const stdout = ['#686: auto-accepted implement report seq 1 (routine)', RUNNING].join('\n')
+    const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), stdout))
+    expect(kept).toBe(true)
+    expect(texts.filter(text => CARD_ROW.test(text))).toEqual([])
+  })
+})
