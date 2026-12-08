@@ -207,7 +207,7 @@ export function workerPermissionMode(env = process.env) {
   return WORKER_PERMISSION_MODES.includes(value) ? value : DEFAULT_WORKER_PERMISSION_MODE;
 }
 // Failures that wait on outside evidence rather than a repair: the next dispatch keeps its stage model.
-const REPAIR_EXEMPT_REASONS = new Set(['pr_evidence_pending', 'mergeability_reverification_required', 'selection_escalation']);
+const REPAIR_EXEMPT_REASONS = new Set(['pr_evidence_pending', 'mergeability_reverification_required', 'selection_escalation', 'worktree_setup_failed']);
 /** The steering/sdlc-models.json entry a stage worker runs on: the repair entry for a repair
  * re-dispatch, otherwise the stage's own entry. */
 function stageEntry(step, failure, config) {
@@ -224,19 +224,25 @@ export function stageEffort(step, failure, config = STAGE_MODEL_DEFAULTS) {
   return effort === 'default' ? undefined : effort;
 }
 function repairDispatch(step, failure) {
-  return step !== 'start' && Boolean(failure) && !REPAIR_EXEMPT_REASONS.has(failure.reasonCode);
+  // A failed start (worktree, setup, branch) is environmental: the code was never implemented, so the next implement
+  // runs as itself, not as a repair (#760).
+  return step !== 'start' && Boolean(failure) && failure.step !== 'start' && !REPAIR_EXEMPT_REASONS.has(failure.reasonCode);
 }
 /** The stage_models entry name a worker is registered under: `repair` for a repair redispatch, otherwise the stage. */
 function entryName(step, failure) {
   return repairDispatch(step, failure) ? 'repair' : step;
 }
-function checkout(cwd, run) {
+/**
+ * The checkout's branch and head. `detachedOk` accepts a detached HEAD as branch `''`: a cloud session (a Projects
+ * thread) starts its primary checkout detached, and explicit issue runs work in their own worktrees anyway (#760).
+ */
+export function checkout(cwd, run, { detachedOk = false } = {}) {
   const branch = run('git', ['branch', '--show-current'], { cwd });
   const head = run('git', ['rev-parse', 'HEAD'], { cwd });
-  if (!succeeded(branch) || !succeeded(head) || !branch.stdout?.trim() || !SHA.test(String(head.stdout).trim())) {
+  if (!succeeded(branch) || !succeeded(head) || (!detachedOk && !branch.stdout?.trim()) || !SHA.test(String(head.stdout).trim())) {
     throw new Error('issue_branch_unreadable');
   }
-  return { branch: branch.stdout.trim(), head: head.stdout.trim() };
+  return { branch: String(branch.stdout ?? '').trim(), head: head.stdout.trim() };
 }
 function sleepMilliseconds(milliseconds) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
@@ -284,11 +290,16 @@ function branchCommits(cwd, run, evidence) {
   if (!succeeded(response) || !/^\d+$/.test(count)) throw new Error('default_branch_unreadable');
   return Number(count) > 0;
 }
-function remoteHead(cwd, run, branch) {
-  const response = run('git', ['ls-remote', '--heads', 'origin', branch], { cwd });
+export function remoteHead(cwd, run, branch) {
+  // Name the full ref: a bare branch pattern also matches `refs/heads/<anything>/<branch>`, such as a merged
+  // `spec/<branch>`, and the extra line hid the branch's own head (#760).
+  const response = run('git', ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], { cwd });
   if (!succeeded(response)) throw new Error('upstream_unavailable');
-  const match = String(response.stdout ?? '').trim().match(/^([0-9a-f]{40})\trefs\/heads\/(.+)$/);
-  return match?.[2] === branch ? match[1] : null;
+  for (const line of String(response.stdout ?? '').split('\n')) {
+    const match = line.trim().match(/^([0-9a-f]{40})\trefs\/heads\/(.+)$/);
+    if (match?.[2] === branch) return match[1];
+  }
+  return null;
 }
 function completed(cwd, run, issue, branch, head) {
   const listed = run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '100',
@@ -1245,8 +1256,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
       : { ...result, stdout };
   };
   try {
-    const first = checkout(cwd, run);
-    let active = parseIssueBranch(first.branch);
+    const first = checkout(cwd, run, { detachedOk: true });
+    let active = first.branch ? parseIssueBranch(first.branch) : null;
     if (active && selected.issues.length && selected.issues[0] !== active.issueNumber) {
       // Another issue's branch is no conflict: the selected issues run in their own worktrees. A delivered, clean
       // branch is still left for the default branch where this checkout can switch to it.

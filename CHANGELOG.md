@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.54.2] - 2026-12-08
+
+### Fixed
+
+- `/sdlc-execute` in Projects threads: the remote head lookup names `refs/heads/<branch>`, so a merged `spec/<branch>` no longer makes a pushed branch look unpublished; a detached primary checkout is accepted; worktree setup keeps the host's proxy and trusted-certificate variables; and implement after a failed start runs on its own model entry, not `repair` (#760)
+
 ## [4.54.1] - 2026-12-08
 
 ### Fixed
