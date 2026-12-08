@@ -14,7 +14,7 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ### Changed
 
-- The README Prerequisites run-surface paragraph says that a session without plan mode that offers decision cards, such as a Claude Code Projects thread, runs the interactive commands and `/sdlc-execute` through `/sdlc-run` with decision-card gates, and links to Projects orchestration (#755)
+- The README Prerequisites run-surface paragraph says that a session without plan mode that offers decision cards, such as a Claude Code Projects thread, runs the interactive commands and `/sdlc-execute` through `/sdlc-run` with decision-card gates, and links to Projects orchestration; its guard, `scripts/__tests__/readme-requirements-projects.test.mjs`, joins the always-run `repository.contract-tests` set (#755)
 
 ## [4.55.1] - 2026-12-08
 
