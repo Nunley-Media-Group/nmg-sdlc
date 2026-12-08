@@ -327,9 +327,10 @@ export function deliveryStatusText(snapshot, now) {
 }
 
 /** The delivery board's rows at `now` (#687), from `board` = `{ issues, leftoverWorktrees }`: each issue is a delivery
- * snapshot entry with `heavySlots: [{ slot, label }]`, each leftover worktree a `{ path, branch }`. One row per issue in
- * snapshot order (`#N <stage> · <queue> · updated <elapsed> ago · controller <running|not running>`, then a
- * ` · heavy slot <S> (<label>)` for each holder), then one `Leftover worktree: <path> (<branch>)` row per worktree in
+ * snapshot entry with `heavySlots: [{ slot, label }]` and optional `heavyWaits: [{ position, label, waitingMs }]`, each
+ * leftover worktree a `{ path, branch }`. One row per issue in snapshot order (`#N <stage> · <queue> · updated <elapsed>
+ * ago · controller <running|not running>`, then a ` · heavy slot <S> (<label>)` for each holder and a ` · waiting for
+ * heavy job <P> (<label>, <elapsed>)` for each waiter), then one `Leftover worktree: <path> (<branch>)` row per worktree in
  * input order; `No in-flight delivery.` when both are empty. Invalid input yields fewer rows, never a throw. */
 export function boardLines(board, now) {
   const issues = Array.isArray(board?.issues) ? board.issues.filter((entry) => isPositiveInteger(entry?.issue)) : [];
@@ -345,7 +346,10 @@ export function boardLines(board, now) {
       const slots = (Array.isArray(entry.heavySlots) ? entry.heavySlots : [])
         .filter((holder) => Number.isSafeInteger(holder?.slot) && typeof holder?.label === 'string')
         .map((holder) => ` · heavy slot ${holder.slot} (${holder.label})`);
-      return `#${entry.issue} ${stage} · ${queue} · updated ${elapsed} ago · controller ${controller}${slots.join('')}`;
+      const waits = (Array.isArray(entry.heavyWaits) ? entry.heavyWaits : [])
+        .filter((waiter) => isPositiveInteger(waiter?.position) && typeof waiter?.label === 'string' && Number.isSafeInteger(waiter?.waitingMs))
+        .map((waiter) => ` · waiting for heavy job ${waiter.position} (${waiter.label}, ${formatElapsed(waiter.waitingMs)})`);
+      return `#${entry.issue} ${stage} · ${queue} · updated ${elapsed} ago · controller ${controller}${slots.join('')}${waits.join('')}`;
     }),
     ...worktrees.map((worktree) => `Leftover worktree: ${worktree.path} (${worktree.branch})`),
   ];

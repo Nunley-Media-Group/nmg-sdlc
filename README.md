@@ -94,7 +94,7 @@ In Claude Desktop, right-click a link to an issue of this repository, `https://g
 
 The stage permission mode defaults to `auto`. Set `NMG_SDLC_WORKER_PERMISSION_MODE` in the controller's environment to `default`, `acceptEdits`, `auto`, `dontAsk`, or `bypassPermissions` to override it; any other value falls back to `auto`. Stage subagents inherit your Claude Code settings and permission rules, so a stricter mode can stop a stage at a permission prompt.
 
-A stage worker's Bash call that runs a validation registered in its worktree's `steering/manifest.json` as a `builtin.command` is allowed without a permission prompt when the command is one of these approved forms: `cd <dir> && <program> <args>`, where `<dir>` is the validation's registered directory; the bare `<program> <args>` for a validation registered at the worktree root; or the same command inside `node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label <label> --`. A validation that sets `selection: true` also accepts repository-relative test paths after its arguments. Any other command, including one with a shell operator, a different directory, or a call from the main session, follows the normal permission flow.
+A stage worker's Bash call that runs a validation registered in its worktree's `steering/manifest.json` as a `builtin.command` is allowed without a permission prompt when the command is one of these approved forms: `cd <dir> && <program> <args>`, where `<dir>` is the validation's registered directory; the bare `<program> <args>` for a validation registered at the worktree root; or the same command inside `node <plugin-root>/scripts/sdlc-heavy-pool.mjs run --label <label> [--cost <n>] --`. A validation that sets `selection: true` also accepts repository-relative test paths after its arguments. Any other command, including one with a shell operator, a different directory, or a call from the main session, follows the normal permission flow.
 
 ### Merge guard
 
@@ -258,7 +258,7 @@ Interactive behavior maps one to one: OMP `ask` chips are `AskUserQuestion` ques
 | `fullGreen.actions` (optional) | Downstream actions, such as `deploy`, that require a green full-tier record at or after the commit they act on |
 | `steering/sdlc-models.json` | Project-owned execute stage models and efforts (see [Per-project stage models](#per-project-stage-models)); not registered in `steering/manifest.json` |
 | `steering/test-layers.json` | Project-owned kept test types (see [Kept test layers](#kept-test-layers)); not registered in `steering/manifest.json` |
-| `steering/test-coverage.json` | Project-owned suite and per-test coverage commands, `{ "version": 1, "suite": { "program", "args" }, "coverage": { "program", "args" } }`; the coverage command prints `{ "version": 1, "tests": [{ "id", "file", "lines", "branches", "outcomes" }] }` (see [Test-layer migration](#test-layer-migration)); not registered in `steering/manifest.json` |
+| `steering/test-coverage.json` | Project-owned suite and per-test coverage commands, `{ "version": 1, "suite": { "program", "args" }, "coverage": { "program", "args", "heavy"? } }`, where the optional `heavy` (`true` or a positive cost) puts the coverage command in the heavy-job pool; the coverage command prints `{ "version": 1, "tests": [{ "id", "file", "lines", "branches", "outcomes" }] }` (see [Test-layer migration](#test-layer-migration)); not registered in `steering/manifest.json` |
 
 Use steering to state supported runtimes, commands, product boundaries, review policy, and declared version mirrors. Register a command's actual program, argument array, working directory, and required environment names. Do not put secrets into steering or shell-compose verification commands. Canonical validations have no wall-clock deadline; cancellation and confirmed process loss are distinct outcomes, not passes.
 
@@ -311,7 +311,7 @@ By default every required validation runs before merge. A project whose full sui
 |---|---|
 | `"tier": "change"` | Required before merge. Runs in the verify gate |
 | `"tier": "full"` | Not required before merge. Recorded as skipped by the gate, and run on demand by `/sdlc-verify-full` |
-| `"heavy": true` | The validation takes a slot from the machine-wide heavy-job pool before it runs |
+| `"heavy": true` or `"heavy": <n>` | The validation takes capacity from the machine-wide heavy-job pool before it runs: the default cost for `true`, or `n` |
 | `"requires": ["tmux"]` | Host capabilities the validation needs: `hooks`, `tmux`, `docker`, or a name the top-level `capabilities` map gives a probe command. On a host that lacks one, the validation runs nothing and is recorded as `unavailable_here`, which never passes: the gate stays incomplete and `/sdlc-verify-full` lists it apart from failures. In a Projects thread the supervisor then asks whether to run it on your own computer |
 | `"concurrent": true` | Once the required `builtin.command` validations have run (always one at a time), every applicable flagged validation starts together, so the batch takes about as long as its slowest member. Unflagged validations run one at a time. A failure does not cancel the others, a heavy one still waits for a pool slot, and results stay in manifest order |
 | `"selection": true` | On a `change`-tier `builtin.command` validation, in a manifest with a top-level `selection`: run only the tests Claude selects for the change (see [Scoped selection](#scoped-selection)) |
@@ -326,7 +326,7 @@ By default every required validation runs before merge. A project whose full sui
 }
 ```
 
-Each result in `.nmg-sdlc/verification/<N>.json` records `tier`, `selection` (`{ provider, reason, fallbackPath, selectedCount }`) and, for a heavy validation, `heavy` (`{ slot, waitedMs }`).
+Each result in `.nmg-sdlc/verification/<N>.json` records `tier`, `selection` (`{ provider, reason, fallbackPath, selectedCount }`) and, for a heavy validation, `heavy` (`{ slot, waitedMs }`, plus `cost` when the validation declared one).
 
 A pre-merge gate that runs again for an unchanged tree repeats only what did not pass. A command or project-provider result that passed in the last run is reused when its request is identical (the same head, working tree, spec, steering, validation configuration, command arguments and selection), and is recorded with `reused: { generatedAt }`. The selected tests of a `selected` run always run, because that run's coverage checks read them, and so do built-in artifact and external-evidence checks. `sdlc-verify-steering.mjs --fresh true` reuses nothing. A full-tier run never reuses.
 
@@ -356,7 +356,7 @@ The answer is then checked deterministically:
 
 - **Surfaces:** every surface whose `sources` match a changed path outside `docPaths` must be selected (`selection_surface_missing`); a doc path requires no surface.
 - **Empty answers:** only a change whose every remaining (not deleted) path is inside `docPaths` may select nothing (`selection_empty`; otherwise `selection_empty_code_change`).
-- **Coverage:** after the selected tests pass, the per-test `coverage` command in `steering/test-coverage.json` runs for them. An opted-in validation that declares `afterCoverage: true` (a device run, whose tests the coverage command does not report) runs after this check and only when it passes, so uncovered lines are reported before that validation starts. Every changed executable line of a reported path must be hit (`selection_uncovered`). The report may list `executableLines`; without it, non-blank lines count.
+- **Coverage:** after the selected tests pass, the per-test `coverage` command in `steering/test-coverage.json` runs for them. It waits for heavy-job capacity only when it is marked `heavy`. An opted-in validation that declares `afterCoverage: true` (a device run, whose tests the coverage command does not report) runs after this check and only when it passes, so uncovered lines are reported before that validation starts. Every changed executable line of a reported path must be hit (`selection_uncovered`). The report may list `executableLines`; without it, non-blank lines count.
 - **Accounting:** every changed path must be covered by the report, a selected test, a selected surface, `docPaths` or `fallbackPaths` (`selection_unaccounted`); a fallback path is accounted for by the call's choice of tests for it. A path the change deletes is accounted for, since nothing of it is left to cover; a surface its sources match must still be selected.
 
 - **Failed call:** a selection that has no usable answer after its attempts (`selection_failed`).
@@ -367,7 +367,16 @@ Before any validation runs, the gate prints an explanation of its selection on s
 
 Before the pre-merge gate at the head of the merge queue, `/sdlc-execute` prints that preview as its own lines: `#N: gate will run: <ids>`, followed by ` — <id>: <reason>` for each applicable validation, and `#N: warning: gate runs no validations` when nothing runs and nothing is carried. A gate whose every result is carried previews as `nothing`, with each result named as carried and no warning. When the preview fails, the controller prints `#N: gate preview unavailable: <reasonCode>` and runs the gate anyway. The gate's stage report carries the preview as `gatePreview`. The preview never changes what the gate runs.
 
-The heavy-job pool is shared by every project and session on the machine. Its size is `heavyJobSlots` in `~/.nmg-sdlc/config.json` (default 1); there is no environment variable for it. A slot whose holder process is dead is reclaimed, including when its process id now belongs to a later, unrelated process. Workers put their own heavy commands through the same pool with `node scripts/sdlc-heavy-pool.mjs run --label <label> -- <program> [args...]`, and `node scripts/sdlc-heavy-pool.mjs list` prints the holders.
+The heavy-job pool is shared by every project and session on the machine. It is a weighted capacity, not a fixed set of slots:
+
+- **Capacity.** `heavyJobCapacity` in `~/.nmg-sdlc/config.json`, defaulting to the machine's CPU count. A legacy `heavyJobSlots: N` without `heavyJobCapacity` keeps its old meaning: capacity N, and each job costs 1.
+- **Cost.** A job declares a cost (`"heavy": <n>`, or `--cost <n>`). A job that declares none costs `heavyJobDefaultCost`, which defaults to half the capacity, so two undeclared heavy jobs run side by side. A job that costs more than the capacity runs alone.
+- **Fair queue.** A waiter holds a ticket in `~/.nmg-sdlc/heavy-queue/`. Projects take turns: they are keyed by git common directory, so all worktrees of one repository count as one project. Within a project, tickets are served first in, first out. A ticket is never served ahead of one that is blocked waiting for capacity, so a large job is never starved by smaller ones.
+- **Live configuration.** The configuration is read again on every poll, so a capacity change reaches jobs that are already waiting.
+- **Dead processes.** A dead waiter's ticket and a dead holder's lock are reclaimed, including when the process id now belongs to a later, unrelated process.
+- **Overruns.** A live holder is never expired. One that has run for more than an hour is reported as an overrun.
+
+There is no environment variable for the pool. Workers put their own heavy commands through it with `node scripts/sdlc-heavy-pool.mjs run --label <label> [--cost <n>] -- <program> [args...]`. `node scripts/sdlc-heavy-pool.mjs list` prints the capacity, the holders and the waiters.
 
 Full-tier validations run through `/sdlc-verify-full`, which is suitable for a schedule:
 
@@ -648,7 +657,7 @@ Sessions for different issues do not share a checkout, do not revalidate against
 
 **Clones that share no disk.** In a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`, which includes every Claude Code Projects thread), or with `NMG_SDLC_SHARED_STATE=github`, the merge lock and the in-flight records are also shared through GitHub, because each clone's git common directory is its own. Set `NMG_SDLC_SHARED_STATE=local` to turn this off. The merge lock is the ref `refs/nmg-sdlc/merge-lock`, written only through GitHub's REST API as fast-forward-only updates, so taking it is an atomic compare-and-swap: a queue head that another clone's issue holds the lock for prints `#N: waiting for merge lock held by #M` once and checks again every 30 seconds. A lease lasts 2 hours and is renewed at each stage its holder starts; an expired lease is taken over with `#N: reclaimed merge lock from #M (lease expired)`, and leaving the queue releases it. An in-flight issue carries the `sdlc:in-flight` label and one comment marked `<!-- nmg-sdlc:in-flight -->` that records its branch and declared files, so the start-stage overlap check also names issues other clones are delivering. Delivery and any stop remove the label. When GitHub refuses the lock or the in-flight record, the run prints one warning (`#N: warning: GitHub merge lock unavailable (<reasonCode>); using this clone's merge queue only`) and continues on local state.
 
-**Heavy jobs.** Validations marked `heavy`, and worker commands run through `sdlc-heavy-pool.mjs`, share one machine-wide pool across all projects and sessions (see [Validation tiers](#validation-tiers)).
+**Heavy jobs.** Validations marked `heavy`, a coverage command marked `heavy`, and worker commands run through `sdlc-heavy-pool.mjs` share one machine-wide, weighted pool across all projects and sessions, served fairly across projects (see [Validation tiers](#validation-tiers)).
 
 After delivery from a worktree the cleanup lines read `#N: worktree cleanup: removed <branch> and fast-forwarded <default>`, or `#N: worktree cleanup skipped: <reason>` (`worktree_dirty` keeps a worktree that has uncommitted changes; `run_inside_worktree` keeps a worktree the run itself was started in).
 
@@ -726,7 +735,7 @@ Smoke is a **plugin experiment**, not a second repair backlog. Change smoke code
 /sdlc-status --json
 ```
 
-Status is read-only: current branch/spec, verification, GitHub issue/PR state, and recommended next action. It also lists, for the repository, each in-flight issue with its stage and merge-queue position, the queue itself, and worktrees under the worktree root left by crashed or abandoned runs; and for the machine, the in-flight issues of other repositories and the heavy-job slot holders. The text output shows this in a `Parallel:` block, and `--json` carries it under `parallel` (`repository.worktreeRoot`, `repository.inFlight[]`, `repository.queue[]`, `repository.leftoverWorktrees[]`, `host.heavyJobSlots`, `host.holders[]`, `host.inFlight[]`). Each `repository.inFlight[]` entry also carries `budget`: `null` unless its controller is running and its stage label has a budget, otherwise `{ expectedSeconds, thresholdSeconds, elapsedSeconds, overBudget }`, with elapsed time measured from the record's last update (see **Stage budgets** under `/sdlc-execute`). The text output does not show the budget. Inspect the exact evidence before repairing:
+Status is read-only: current branch/spec, verification, GitHub issue/PR state, and recommended next action. It also lists, for the repository, each in-flight issue with its stage and merge-queue position, the queue itself, and worktrees under the worktree root left by crashed or abandoned runs; and for the machine, the in-flight issues of other repositories and the heavy-job holders and waiters. The text output shows this in a `Parallel:` block, and `--json` carries it under `parallel` (`repository.worktreeRoot`, `repository.inFlight[]`, `repository.queue[]`, `repository.leftoverWorktrees[]`, `host.heavyCapacity`, `host.heavyDefaultCost`, `host.holders[]` (each with `cost` and `overrun`), `host.waiters[]` (in queue order, with `cost` and `enqueuedAt`), `host.inFlight[]`). Each `repository.inFlight[]` entry also carries `budget`: `null` unless its controller is running and its stage label has a budget, otherwise `{ expectedSeconds, thresholdSeconds, elapsedSeconds, overBudget }`, with elapsed time measured from the record's last update (see **Stage budgets** under `/sdlc-execute`). The text output does not show the budget. Inspect the exact evidence before repairing:
 
 | Artifact | Purpose |
 |---|---|
@@ -735,7 +744,7 @@ Status is read-only: current branch/spec, verification, GitHub issue/PR state, a
 | `<git-common-dir>/nmg-sdlc/merge-queue.json`, `in-flight/` | The repository's merge queue and in-flight issues, shared by all worktrees |
 | `<git-common-dir>/nmg-sdlc/stage-durations.json` | The stage-duration history that stage budgets are computed from, shared by all worktrees |
 | `<git-common-dir>/nmg-sdlc/full-verification/<sha>.json` | Full-tier verification result per commit |
-| `~/.nmg-sdlc/heavy-jobs/slot-<k>.lock`, `~/.nmg-sdlc/config.json` | The machine-wide heavy-job slots and pool size, `heavyJobSlots` (`NMG_SDLC_HOST_STATE_DIR` relocates the directory) |
+| `~/.nmg-sdlc/heavy-jobs/slot-<k>.lock`, `~/.nmg-sdlc/heavy-queue/`, `~/.nmg-sdlc/config.json` | The machine-wide heavy-job holders, the waiters' tickets and turn order, and the pool's `heavyJobCapacity`, `heavyJobDefaultCost` or legacy `heavyJobSlots` (`NMG_SDLC_HOST_STATE_DIR` relocates the directory) |
 | `.nmg-sdlc/handoffs/<N>-<step>.json` | Validated stage outcome and referenced evidence |
 | `.nmg-sdlc/handoffs/<N>-<step>.json.waiting` | Worker is waiting on its own background command (first line) for an expected duration (`expected-minutes: N`); the controller keeps the stage open until the subagent resumes and reports the wait as `wait_overdue` once it is older than that |
 | `.nmg-sdlc/verification/<N>.json` | Deterministic gate results, coverage, and identity |
@@ -769,7 +778,7 @@ Status is read-only: current branch/spec, verification, GitHub issue/PR state, a
 | `/sdlc-write-spec [#N]` | Select an issue or publish its approved four-file specification |
 | `/sdlc-execute [--check-in-seconds N] [#N …]`, `/sdlc-execute --result` | Run/resume the complete automated delivery queue under Opus supervision, in the TUI or headless under `claude -p` (branch-first ordinary resume); `--result` prints a headless run's recorded result |
 | `/sdlc-status [--json]` | Inspect lifecycle state without mutation |
-| `/sdlc-board` | Open the delivery board pane beside the chat: each in-flight issue with its stage, queue position, time since its last update, controller state and heavy-job slots, then leftover worktrees, redrawn every 3 seconds while open. A surface that cannot place the pane prints the same rows as text; it starts no model turn |
+| `/sdlc-board` | Open the delivery board pane beside the chat: each in-flight issue with its stage, queue position, time since its last update, controller state, heavy-job slots and heavy-job waits, then leftover worktrees, redrawn every 3 seconds while open. A surface that cannot place the pane prints the same rows as text; it starts no model turn |
 | `/sdlc-verify-code #N` | Verify an already-implemented issue branch |
 | `/sdlc-open-pr #N` | Deliver an already-verified issue branch through merge and closure |
 | `/sdlc-verify-full [REF]`, `/sdlc-verify-full check --action NAME --commit REF` | Run the full-tier validations against a ref (the remote default branch when omitted) and record the result per commit, or answer whether a commit is full-green for a steering-named action |

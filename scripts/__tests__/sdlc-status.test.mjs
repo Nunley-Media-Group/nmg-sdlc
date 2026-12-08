@@ -684,6 +684,10 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
     lock(1, { schemaVersion: 1, pid: alive, label: 'repository.tests', projectRoot: trees.head, issue: 41, startedAt: 1_700_000_000_000 });
     lock(2, { schemaVersion: 1, pid: dead, label: 'repository.e2e', projectRoot: null, startedAt: 1_700_000_000_500 });
     lock(3, '{half written');
+    // A waiter's ticket in the fair queue (#762).
+    fs.mkdirSync(path.join(host, 'heavy-queue'));
+    fs.writeFileSync(path.join(host, 'heavy-queue', 'ticket-w1.json'), JSON.stringify({ schemaVersion: 1, id: 'w1', pid: alive, label: 'coverage (#43)',
+      projectRoot: trees.implementing, project: 'p', cost: 2, enqueuedAt: Date.now() - 200_000 }));
     return { ...repo, trees, outside, other, alive, dead };
   }
 
@@ -737,10 +741,13 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
         { path: f.trees.spec, issue: 45, kind: 'spec', branch: 'spec/45-spec-only', head: git(f.project, 'rev-parse', 'origin/main') },
       ]);
 
-      expect(parallel.host.heavyJobSlots).toBe(3);
+      expect([parallel.host.heavyCapacity, parallel.host.heavyDefaultCost]).toEqual([3, 1]);
       expect(parallel.host.holders).toEqual([
-        { slot: 1, pid: f.alive, label: 'repository.tests', projectRoot: f.trees.head, startedAt: 1_700_000_000_000, alive: true },
-        { slot: 2, pid: f.dead, label: 'repository.e2e', projectRoot: null, startedAt: 1_700_000_000_500, alive: false },
+        { slot: 1, pid: f.alive, label: 'repository.tests', projectRoot: f.trees.head, startedAt: 1_700_000_000_000, alive: true, cost: 1, overrun: true },
+        { slot: 2, pid: f.dead, label: 'repository.e2e', projectRoot: null, startedAt: 1_700_000_000_500, alive: false, cost: 1, overrun: true },
+      ]);
+      expect(parallel.host.waiters).toEqual([
+        { position: 1, pid: f.alive, label: 'coverage (#43)', projectRoot: f.trees.implementing, cost: 2, enqueuedAt: expect.any(Number) },
       ]);
       // Every project's live issues on this host; the crashed controllers' mirrors are not listed.
       expect(parallel.host.inFlight.map(({ issue, thisRepository, stage, worktree, pid }) => ({ issue, thisRepository, stage, worktree, pid })).sort((left, right) => left.issue - right.issue)).toEqual([
@@ -809,7 +816,8 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
         `  In flight: #46 queued, queue position 3, ${f.trees.crashedQueued} (controller not running)`,
         '  Merge queue: #41 -> #42 -> #46',
         `  In flight on this host: #7 implement, ${f.other}`,
-        `  Heavy jobs: 1 of 3 slot(s) held: slot 1 repository.tests (pid ${f.alive}, ${f.trees.head})`,
+        `  Heavy jobs: 1 of 3 capacity in use: repository.tests (cost 1, pid ${f.alive}, ${f.trees.head}, overrun)`,
+        `  Heavy job waiting: 1. coverage (#43) (cost 2, waiting 3m, ${f.trees.implementing})`,
         `  Leftover worktree: ${f.trees.crashed} (44-crashed)`,
         `  Leftover worktree: ${f.trees.spec} (spec/45-spec-only)`,
       ]);
@@ -834,7 +842,7 @@ describe('sdlc-status parallel delivery state (#551 AC8, FR14)', () => {
       expect(json).toMatchObject({ status: 0, stderr: '' });
       expect(JSON.parse(json.stdout).parallel).toEqual({
         repository: { worktreeRoot: f.worktreeRoot, inFlight: [], queue: [], leftoverWorktrees: [] },
-        host: { heavyJobSlots: 1, holders: [], inFlight: [] },
+        host: { heavyCapacity: expect.any(Number), heavyDefaultCost: expect.any(Number), holders: [], waiters: [], inFlight: [] },
       });
       expect(text).toMatchObject({ status: 0, stderr: '' });
       expect(text.stdout).not.toContain('Parallel:');

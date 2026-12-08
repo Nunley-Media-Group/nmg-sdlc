@@ -1,0 +1,33 @@
+**Issue**: #760
+**Date**: 2026-12-08
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/757-use-rest-for-the-execute-auth-preflight-and-draft-issue-creation-in-cloud-sessions/
+
+# File: scripts/__tests__/cloud-execute-fixes.test.mjs
+# Generated from: specs/760-fix-execute-in-cloud-threads/requirements.md
+Feature: Fix execute in cloud threads
+
+  @SCN001 @regression
+  Scenario: A merged spec branch does not hide the issue branch head
+    Given the remote holds the issue branch and its spec branch
+    When execute reads the remote head
+    Then it returns the issue branch's SHA
+
+  @SCN002 @regression
+  Scenario: A detached primary checkout is accepted
+    Given a detached primary checkout
+    When execute reads it for an explicit issue run
+    Then it does not refuse it
+
+  @SCN003 @regression
+  Scenario: Worktree setup keeps the host proxy and certificate variables
+    Given proxy and CA variables in the environment
+    When the setup command runs
+    Then it receives them and no undeclared secret
+
+  @SCN004 @regression
+  Scenario: Implement after a failed start runs on its own model
+    Given a failed start
+    When implement is dispatched
+    Then it uses the implement entry

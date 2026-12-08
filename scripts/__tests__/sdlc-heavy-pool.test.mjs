@@ -8,7 +8,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as pool from '../../src/heavy-pool.mjs';
 import { heavyPoolList, parseHeavyPoolCli, runHeavy } from '../sdlc-heavy-pool.mjs';
 
-const { HOST_STATE_ENV, acquireHeavySlot, heavyPoolHolders, heavyPoolSize, holderAlive, hostStateDir, processStartToken, underReclaimGuard } = pool;
+const { HOST_STATE_ENV, acquireHeavySlot, heavyPoolConfig, heavyPoolHolders, holderAlive, hostStateDir, processStartToken, underReclaimGuard } = pool;
+/** The slot count of a legacy `heavyJobSlots` config, read through the weighted pool: its capacity. */
+const heavyPoolSize = (env) => heavyPoolConfig(env, { cpuCount: () => 1 }).capacity;
 
 jest.setTimeout(60_000);
 
@@ -101,9 +103,9 @@ describe('@SCN028 acquireHeavySlot', () => {
 
     const held = await acquireHeavySlot({ label: 'unit suite', projectRoot: '/projects/a', env: h.env, now: () => 5_000, sleep: noWait, startToken: () => null });
 
-    expect(held).toEqual({ slot: 1, slots: 1, waitedMs: 0, release: expect.any(Function) });
+    expect(held).toEqual({ slot: 1, cost: 1, capacity: 1, waitedMs: 0, release: expect.any(Function) });
     expect(lockFiles(h)).toEqual(['slot-1.lock']);
-    expect(readLock(h, 1)).toEqual({ schemaVersion: 1, pid: process.pid, label: 'unit suite', projectRoot: '/projects/a', startedAt: 5_000 });
+    expect(readLock(h, 1)).toEqual({ schemaVersion: 1, pid: process.pid, label: 'unit suite', projectRoot: '/projects/a', startedAt: 5_000, cost: 1 });
     expect(fs.statSync(h.lock(1)).mode & 0o777).toBe(0o600);
     expect(held.release()).toBe(true);
     expect(held.release()).toBe(false);
@@ -279,8 +281,8 @@ describe('@SCN028 acquireHeavySlot', () => {
     const second = await acquireHeavySlot({ env: h.env, now: () => 2 });
 
     const start = processStartToken(process.pid);
-    expect(readLock(h, 1)).toEqual({ schemaVersion: 1, pid: process.pid, label: 'suite (#42)', projectRoot: '/projects/a', issue: 42, startedAt: 1, processStart: start });
-    expect(readLock(h, 2)).toEqual({ schemaVersion: 1, pid: process.pid, label: 'heavy job', projectRoot: null, startedAt: 2, processStart: start });
+    expect(readLock(h, 1)).toEqual({ schemaVersion: 1, pid: process.pid, label: 'suite (#42)', projectRoot: '/projects/a', issue: 42, startedAt: 1, processStart: start, cost: 1 });
+    expect(readLock(h, 2)).toEqual({ schemaVersion: 1, pid: process.pid, label: 'heavy job', projectRoot: null, startedAt: 2, processStart: start, cost: 1 });
     first.release();
     second.release();
   });
@@ -290,7 +292,7 @@ describe('@SCN028 acquireHeavySlot', () => {
     const held = [];
     for (const label of ['one', 'two', 'three']) held.push(await acquireHeavySlot({ label, env: h.env, sleep: noWait }));
 
-    expect(held.map(({ slot, slots }) => [slot, slots])).toEqual([[1, 3], [2, 3], [3, 3]]);
+    expect(held.map(({ slot, capacity }) => [slot, capacity])).toEqual([[1, 3], [2, 3], [3, 3]]);
     expect(lockFiles(h)).toEqual(['slot-1.lock', 'slot-2.lock', 'slot-3.lock']);
     held[1].release();
     const again = await acquireHeavySlot({ label: 'four', env: h.env, sleep: noWait });
@@ -415,19 +417,19 @@ describe('@SCN028 heavyPoolHolders', () => {
     fs.writeFileSync(path.join(h.dir, 'heavy-jobs', 'slot-6.json'), JSON.stringify({ schemaVersion: 1, pid: process.pid, label: 'old name', startedAt: 1 }));
     fs.writeFileSync(path.join(h.dir, 'heavy-jobs', 'notes.txt'), 'ignored');
 
-    expect(heavyPoolHolders({ env: h.env })).toEqual([
-      { slot: 1, pid: process.pid, label: 'one', projectRoot: '/projects/one', startedAt: 10, alive: true },
-      { slot: 2, pid: gone, label: 'crashed', projectRoot: '/projects/crashed', startedAt: 20, alive: false, issue: 7 },
-      { slot: 10, pid: process.pid, label: 'ten', projectRoot: '/projects/ten', startedAt: 30, alive: true },
+    expect(heavyPoolHolders({ env: h.env, now: () => 40 })).toEqual([
+      { slot: 1, pid: process.pid, label: 'one', projectRoot: '/projects/one', startedAt: 10, alive: true, cost: 1, overrun: false },
+      { slot: 2, pid: gone, label: 'crashed', projectRoot: '/projects/crashed', startedAt: 20, alive: false, issue: 7, cost: 1, overrun: false },
+      { slot: 10, pid: process.pid, label: 'ten', projectRoot: '/projects/ten', startedAt: 30, alive: true, cost: 1, overrun: false },
     ]);
     expect(heavyPoolHolders({ env: h.env, alive: () => false }).map(({ slot, alive }) => [slot, alive])).toEqual([[1, false], [2, false], [10, false]]);
-    expect(heavyPoolList({ env: h.env })).toEqual({ slots: 12, holders: heavyPoolHolders({ env: h.env }) });
+    expect(heavyPoolList({ env: h.env, now: () => 40 })).toEqual({ capacity: 12, defaultCost: 1, used: 2, holders: heavyPoolHolders({ env: h.env, now: () => 40 }), waiters: [] });
     first.release();
   });
 
   it('is empty before any job ran', () => {
     expect(heavyPoolHolders({ env: host(1).env })).toEqual([]);
-    expect(heavyPoolList({ env: host().env })).toEqual({ slots: 1, holders: [] });
+    expect(heavyPoolList({ env: host(1).env })).toEqual({ capacity: 1, defaultCost: 1, used: 0, holders: [], waiters: [] });
   });
 });
 
@@ -442,7 +444,7 @@ describe('@SCN028 runHeavy', () => {
       stderr: { write: (text) => { written.push(text); during = heavyPoolHolders({ env: h.env }); } } });
 
     expect(status).toBe(3);
-    expect(written).toEqual(['NMG_SDLC_HEAVY_SLOT: {"slot":1,"slots":1,"waitedMs":0,"label":"suite"}\n']);
+    expect(written).toEqual(['NMG_SDLC_HEAVY_SLOT: {"slot":1,"cost":1,"capacity":1,"waitedMs":0,"label":"suite"}\n']);
     expect(during).toMatchObject([{ slot: 1, label: 'suite', projectRoot: cwd, pid: process.pid, alive: true }]);
     expect(lockFiles(h)).toEqual([]);
   });
@@ -484,8 +486,11 @@ describe('@SCN028 command line', () => {
     expect(parseHeavyPoolCli(['run', '--', 'npm', 'run', 'test:all'])).toEqual({ action: 'run', label: 'npm run test:all', program: 'npm', args: ['run', 'test:all'] });
     // Everything after `--` belongs to the program.
     expect(parseHeavyPoolCli(['run', '--', 'tool', '--label', 'x', '--'])).toMatchObject({ program: 'tool', args: ['--label', 'x', '--'] });
-    for (const argv of [[], ['status'], ['list', 'extra'], ['run'], ['run', 'npm', 'test'], ['run', '--label', 'x'], ['run', '--label', 'x', '--'], ['run', '--']]) {
-      expect(() => parseHeavyPoolCli(argv)).toThrow('Usage: node scripts/sdlc-heavy-pool.mjs list | run [--label TEXT] -- <program> [args...]');
+    expect(parseHeavyPoolCli(['run', '--label', 'suite', '--cost', '6', '--', 'npm', 'test'])).toEqual({ action: 'run', label: 'suite', cost: 6, program: 'npm', args: ['test'] });
+    expect(parseHeavyPoolCli(['run', '--cost', '2', '--', 'make'])).toEqual({ action: 'run', label: 'make', cost: 2, program: 'make', args: [] });
+    for (const argv of [[], ['status'], ['list', 'extra'], ['run'], ['run', 'npm', 'test'], ['run', '--label', 'x'], ['run', '--label', 'x', '--'], ['run', '--'],
+      ['run', '--cost', '0', '--', 'make'], ['run', '--cost', 'two', '--', 'make'], ['run', '--cost', '1.5', '--', 'make'], ['run', '--cost', '1', '--cost', '2', '--', 'make']]) {
+      expect(() => parseHeavyPoolCli(argv)).toThrow('Usage: node scripts/sdlc-heavy-pool.mjs list | run [--label TEXT] [--cost N] -- <program> [args...]');
     }
   });
 
@@ -503,7 +508,7 @@ describe('@SCN028 command line', () => {
     const h = host(2);
     const empty = cli(h, ['list']);
     expect([empty.status, empty.stderr]).toEqual([0, '']);
-    expect(JSON.parse(empty.stdout)).toEqual({ slots: 2, holders: [] });
+    expect(JSON.parse(empty.stdout)).toEqual({ capacity: 2, defaultCost: 1, used: 0, holders: [], waiters: [] });
 
     const gone = deadPid();
     writeLock(h, 1, { schemaVersion: 1, pid: process.pid, label: 'suite (#42)', projectRoot: '/projects/a', issue: 42, startedAt: 111 });
@@ -511,9 +516,9 @@ describe('@SCN028 command line', () => {
 
     const listed = cli(h, ['list']);
     expect(listed.status).toBe(0);
-    expect(JSON.parse(listed.stdout)).toEqual({ slots: 2, holders: [
-      { slot: 1, pid: process.pid, label: 'suite (#42)', projectRoot: '/projects/a', startedAt: 111, alive: true, issue: 42 },
-      { slot: 2, pid: gone, label: 'crashed', projectRoot: '/projects/b', startedAt: 222, alive: false },
+    expect(JSON.parse(listed.stdout)).toEqual({ capacity: 2, defaultCost: 1, used: 1, waiters: [], holders: [
+      { slot: 1, pid: process.pid, label: 'suite (#42)', projectRoot: '/projects/a', startedAt: 111, alive: true, issue: 42, cost: 1, overrun: true },
+      { slot: 2, pid: gone, label: 'crashed', projectRoot: '/projects/b', startedAt: 222, alive: false, cost: 1, overrun: true },
     ] });
     // Listing changes nothing.
     expect(lockFiles(h)).toEqual(['slot-1.lock', 'slot-2.lock']);
@@ -532,13 +537,13 @@ describe('@SCN028 command line', () => {
 
     expect(result.status).toBe(7);
     expect(result.stdout).toBe('child output\n');
-    expect(result.stderr).toMatch(/^NMG_SDLC_HEAVY_SLOT: \{"slot":1,"slots":1,"waitedMs":0,"label":"x"\}\n$/);
+    expect(result.stderr).toMatch(/^NMG_SDLC_HEAVY_SLOT: \{"slot":1,"cost":1,"capacity":1,"waitedMs":0,"label":"x"\}\n$/);
     const child = JSON.parse(fs.readFileSync(seen, 'utf8'));
     expect(child.argv).toEqual(['$HOME; echo injected', 'two words']);
     expect(child.cwd).toBe(project);
     // The slot was held, by the CLI process, for this project while the program ran.
     expect(child.lock).toEqual({ schemaVersion: 1, pid: expect.any(Number), label: 'x', projectRoot: project, startedAt: expect.any(Number),
-      processStart: expect.any(String) });
+      processStart: expect.any(String), cost: 1 });
     expect(child.lock.pid).not.toBe(process.pid);
     expect(lockFiles(h)).toEqual([]);
 
@@ -555,8 +560,8 @@ describe('@SCN028 command line', () => {
     // The slot starts out held by a process that no longer exists.
     const gone = deadPid();
     writeLock(h, 1, { schemaVersion: 1, pid: gone, label: 'crashed suite', projectRoot: '/projects/crashed', startedAt: 1 });
-    expect(JSON.parse(cli(h, ['list']).stdout)).toEqual({ slots: 1, holders: [
-      { slot: 1, pid: gone, label: 'crashed suite', projectRoot: '/projects/crashed', startedAt: 1, alive: false },
+    expect(JSON.parse(cli(h, ['list']).stdout)).toEqual({ capacity: 1, defaultCost: 1, used: 0, waiters: [], holders: [
+      { slot: 1, pid: gone, label: 'crashed suite', projectRoot: '/projects/crashed', startedAt: 1, alive: false, cost: 1, overrun: true },
     ] });
     const job = (name) => `const fs=require('node:fs');
       const lock=JSON.parse(fs.readFileSync(${JSON.stringify(h.lock(1))},'utf8'));
@@ -582,12 +587,12 @@ describe('@SCN028 command line', () => {
     // The first took the dead holder's slot at once; the second waited for the first.
     const slots = Object.fromEntries(results.map(({ stderr }) => slotLine(stderr)).map((line) => [line.label, line]));
     const [first, second] = [events[0].name, events[2].name].map((name) => slots[`heavy ${name}`]);
-    expect(first).toMatchObject({ slot: 1, slots: 1 });
-    expect(second).toMatchObject({ slot: 1, slots: 1 });
+    expect(first).toMatchObject({ slot: 1, capacity: 1 });
+    expect(second).toMatchObject({ slot: 1, capacity: 1 });
     expect(second.waitedMs).toBeGreaterThan(0);
     expect(second.waitedMs).toBeGreaterThan(first.waitedMs);
     expect(lockFiles(h)).toEqual([]);
-    expect(JSON.parse(cli(h, ['list']).stdout)).toEqual({ slots: 1, holders: [] });
+    expect(JSON.parse(cli(h, ['list']).stdout)).toEqual({ capacity: 1, defaultCost: 1, used: 0, holders: [], waiters: [] });
   });
 
   it('runs two jobs side by side when the host has two slots', async () => {

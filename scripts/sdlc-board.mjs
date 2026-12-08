@@ -25,7 +25,8 @@ const realOf = (target) => attempt(() => fs.realpathSync(target), target);
 
 /** This repository's board: `{ schemaVersion: 1, issues, leftoverWorktrees }`. Each issue is a delivery snapshot entry
  * plus `heavySlots: [{ slot, label }]`, the alive holders whose label names `#N` as a whole token and whose project
- * root is null or the issue's worktree. A leftover worktree is `{ path, branch }`. */
+ * root is null or the issue's worktree, and, when it has any, `heavyWaits: [{ position, label, waitingMs }]`, the
+ * waiters matched the same way. A leftover worktree is `{ path, branch }`. */
 export function sdlcBoard(cwd, { env = process.env } = {}) {
   const state = attempt(() => collectParallelState(cwd, { env }), null);
   if (state === null) return EMPTY_BOARD;
@@ -35,11 +36,12 @@ export function sdlcBoard(cwd, { env = process.env } = {}) {
   const holders = state.host.holders.filter((holder) => holder.alive);
   const issues = snapshot.map((entry) => {
     const worktree = records.find((record) => record.issue === entry.issue)?.worktree;
-    const heavySlots = holders
-      .filter((holder) => holder.label.split(/\s+/).includes(`#${entry.issue}`)
-        && (holder.projectRoot === null || (typeof worktree === 'string' && realOf(holder.projectRoot) === realOf(worktree))))
-      .map((holder) => ({ slot: holder.slot, label: holder.label }));
-    return { ...entry, heavySlots };
+    const mine = (job) => job.label.split(/\s+/).includes(`#${entry.issue}`)
+      && (job.projectRoot === null || (typeof worktree === 'string' && realOf(job.projectRoot) === realOf(worktree)));
+    const heavySlots = holders.filter(mine).map((holder) => ({ slot: holder.slot, label: holder.label }));
+    const heavyWaits = (state.host.waiters ?? []).filter(mine)
+      .map((waiter) => ({ position: waiter.position, label: waiter.label, waitingMs: waiter.waitingMs }));
+    return { ...entry, heavySlots, ...(heavyWaits.length ? { heavyWaits } : {}) };
   });
   const leftoverWorktrees = state.repository.leftoverWorktrees.map(({ path: location, branch }) => ({ path: location, branch }));
   return { schemaVersion: 1, issues, leftoverWorktrees };

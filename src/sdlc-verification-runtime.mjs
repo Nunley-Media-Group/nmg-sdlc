@@ -538,7 +538,8 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
   });
 }
 /**
- * The coverage check: runs the project's per-test coverage command for the selected tests in a heavy-job slot and
+ * The coverage check: runs the project's per-test coverage command for the selected tests (in the heavy-job pool when
+ * steering/test-coverage.json marks the command `heavy`) and
  * returns `{ status: "skipped" | "failed" | "incomplete" | "checked", summary?, reported?, uncovered?, coverage? }`.
  * Without a valid steering/test-coverage.json nothing is coverage-accounted and nothing fails; the skipped summary
  * names the file's state. The command runs only the selected tests, so the lines every test of its report hits count
@@ -560,11 +561,16 @@ async function coverageCheck({ projectRoot, issue, baseRef, paths, tests, envKey
   delete env[COVERAGE_ALL_ENV];
   let report;
   let held = null;
-  try {
-    held = await acquireSlot({ label: `coverage (#${issue})`, projectRoot, issue: Number(issue), signal });
-  } catch (error) {
-    if (signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
-    return { status: "failed", summary: `coverage_failed: no heavy-job slot for the coverage command: ${String(error.message).slice(0, 300)}` };
+  // The coverage command takes heavy-job capacity only when steering/test-coverage.json marks it `heavy` (true for the
+  // default cost, or a positive integer cost); an unmarked command starts at once.
+  const heavy = config.coverage.heavy;
+  if (heavy === true || Number.isSafeInteger(heavy)) {
+    try {
+      held = await acquireSlot({ label: `coverage (#${issue})`, projectRoot, issue: Number(issue), cost: heavy === true ? null : heavy, signal });
+    } catch (error) {
+      if (signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
+      return { status: "failed", summary: `coverage_failed: no heavy-job slot for the coverage command: ${String(error.message).slice(0, 300)}` };
+    }
   }
   let output = null;
   try {
@@ -820,9 +826,10 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
             return { ...base(validation), applicable: true, effectiveStatus: "incomplete", ...recorded, unavailableHere: { missing }, request,
               result: resultEnvelope("incomplete", summary, request.identity, [{ kind: "host", summary }]) };
           }
-          if (validation.heavy === true) {
-            held = await acquireSlot({ label: whole ? `${validation.id} (full)` : `${validation.id} (#${issue})`, projectRoot: root, issue: whole ? null : Number(issue), signal });
-            pool = { slot: held.slot, waitedMs: held.waitedMs };
+          if (validation.heavy === true || Number.isSafeInteger(validation.heavy)) {
+            held = await acquireSlot({ label: whole ? `${validation.id} (full)` : `${validation.id} (#${issue})`, projectRoot: root, issue: whole ? null : Number(issue),
+              cost: validation.heavy === true ? null : validation.heavy, signal });
+            pool = { slot: held.slot, waitedMs: held.waitedMs, ...(validation.heavy !== true && Number.isSafeInteger(held.cost) ? { cost: held.cost } : {}) };
           }
           result = validateProviderResult(await invokeProvider(runtime, validation, request), request.identity);
           if (result.status === "skipped" || result.status === "not_applicable") result = resultEnvelope("incomplete", "applicable provider attempted to skip", request.identity);

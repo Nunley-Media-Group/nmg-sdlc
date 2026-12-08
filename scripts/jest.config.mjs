@@ -4,5 +4,6 @@ import { fileURLToPath } from 'node:url';
 export default {
   transform: {},
   globalSetup: fileURLToPath(new URL('./jest-global-setup.mjs', import.meta.url)),
+  globalTeardown: fileURLToPath(new URL('./jest-global-teardown.mjs', import.meta.url)),
   testMatch: ['**/__tests__/**/*.mjs', '**/?(*.)+(spec|test).mjs'],
 };

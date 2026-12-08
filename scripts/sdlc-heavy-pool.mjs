@@ -1,35 +1,44 @@
 #!/usr/bin/env node
 
-/** The host-wide heavy-job pool from the command line: `list` prints the slot holders, and `run -- <command>`
- * holds a slot while a worker-run command that steering marks as heavy runs. */
+/** The host-wide heavy-job pool from the command line: `list` prints the capacity, holders and waiters, and
+ * `run -- <command>` holds capacity while a worker-run command that steering marks as heavy runs. */
 import { spawn } from 'node:child_process';
-import { acquireHeavySlot, heavyPoolHolders, heavyPoolSize } from '../src/heavy-pool.mjs';
+import { acquireHeavySlot, heavyPoolConfig, heavyPoolHolders, heavyPoolWaiters } from '../src/heavy-pool.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 
-const USAGE = 'Usage: node scripts/sdlc-heavy-pool.mjs list | run [--label TEXT] -- <program> [args...]';
+const USAGE = 'Usage: node scripts/sdlc-heavy-pool.mjs list | run [--label TEXT] [--cost N] -- <program> [args...]';
 
 export function parseHeavyPoolCli(argv) {
   const [sub, ...rest] = argv;
   if (sub === 'list' && rest.length === 0) return { action: 'list' };
   if (sub !== 'run') throw new Error(USAGE);
   let label = null;
+  let cost = null;
   let index = 0;
-  if (rest[index] === '--label' && rest[index + 1] !== undefined) { label = rest[index + 1]; index += 2; }
-  if (rest[index] !== '--' || rest.length <= index + 1) throw new Error(USAGE);
+  for (;;) {
+    if (rest[index] === '--label' && rest[index + 1] !== undefined && label === null) { label = rest[index + 1]; index += 2; continue; }
+    if (rest[index] === '--cost' && /^[1-9]\d*$/.test(rest[index + 1] ?? '') && cost === null) { cost = Number(rest[index + 1]); index += 2; continue; }
+    break;
+  }
+  if (rest[index] !== '--' || rest.length <= index + 1 || (cost !== null && !Number.isSafeInteger(cost))) throw new Error(USAGE);
   const [program, ...args] = rest.slice(index + 1);
-  return { action: 'run', label: label ?? [program, ...args].join(' ').slice(0, 200), program, args };
+  return { action: 'run', label: label ?? [program, ...args].join(' ').slice(0, 200), ...(cost !== null ? { cost } : {}), program, args };
 }
 
-/** What `list` prints: `{ slots, holders: [{ slot, pid, label, projectRoot, startedAt, alive }] }`. */
+/** What `list` prints: `{ capacity, defaultCost, used, holders: [{ slot, pid, label, projectRoot, startedAt, alive, cost,
+ * overrun }], waiters: [{ position, pid, label, projectRoot, project, cost, enqueuedAt, waitingMs }] }`. */
 export function heavyPoolList(options = {}) {
-  return { slots: heavyPoolSize(options.env), holders: heavyPoolHolders(options) };
+  const config = heavyPoolConfig(options.env);
+  const holders = heavyPoolHolders({ ...options, config });
+  const used = holders.filter((holder) => holder.alive).reduce((total, holder) => total + holder.cost, 0);
+  return { ...config, used, holders, waiters: heavyPoolWaiters({ ...options, config }) };
 }
 
 /** Runs one command while holding a heavy-job slot. Resolves to its exit status; the wait is written to stderr. */
-export async function runHeavy({ label, program, args, cwd = process.cwd(), env = process.env, stderr = process.stderr,
+export async function runHeavy({ label, cost = null, program, args, cwd = process.cwd(), env = process.env, stderr = process.stderr,
   spawnCommand = spawn, signal, ...pool } = {}) {
-  const held = await acquireHeavySlot({ label, projectRoot: cwd, env, signal, ...pool });
-  stderr.write(`NMG_SDLC_HEAVY_SLOT: ${JSON.stringify({ slot: held.slot, slots: held.slots, waitedMs: held.waitedMs, label })}\n`);
+  const held = await acquireHeavySlot({ label, projectRoot: cwd, cost, env, signal, ...pool });
+  stderr.write(`NMG_SDLC_HEAVY_SLOT: ${JSON.stringify({ slot: held.slot, cost: held.cost, capacity: held.capacity, waitedMs: held.waitedMs, label })}\n`);
   try {
     return await new Promise((resolve) => {
       let child;
