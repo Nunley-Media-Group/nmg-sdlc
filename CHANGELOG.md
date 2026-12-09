@@ -12,7 +12,7 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
-## [4.62.0] - 2026-12-09
+## [4.61.1] - 2026-12-09
 
 ### Changed
 
