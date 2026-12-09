@@ -253,6 +253,13 @@ if [ "$1" = "pr" ] && [ "$2" = "checks" ]; then
 fi
 if [ "$1" = "pr" ] && [ "$2" = "merge" ]; then
   echo "$*" | grep -q -- '--squash' || exit 1
+  if [ -n "$GH_MERGE_REFUSE" ]; then
+    attempts=$(grep -c '^pr merge ' .gh-log)
+    if [ -z "$GH_MERGE_REFUSE_TIMES" ] || [ "$attempts" -le "$GH_MERGE_REFUSE_TIMES" ]; then
+      printf '%s\\n' "$GH_MERGE_REFUSE" >&2
+      exit 1
+    fi
+  fi
   if [ "$GH_LATE_REQUIRED" = "1" ] && [ "$(cat .pr-view-count)" -lt 3 ]; then
     printf '%s\\n' 'required status check expected' >&2
     exit 1
@@ -1712,4 +1719,57 @@ describe('the readiness poll interval (#642)', () => {
     // The 5 s default would take at least 10 s for the same two waits.
     expect(elapsed).toBeLessThan(10000);
   }, 30000);
+});
+
+describe('merge retries a refusal because the base branch moved (#784)', () => {
+  const BASE_MOVED = 'Base branch was modified. Review and try the merge again.';
+
+  // The helper's merge calls and its readiness looks at PR 99, in the order the gh stub logged them.
+  const trail = (log) => log.split('\n').flatMap((line) => {
+    if (line.startsWith('pr merge 99 ')) return ['merge'];
+    if (line.startsWith('pr view 99 --json number,state,isDraft,')) return ['ready'];
+    return [];
+  });
+  const mergeIndexes = (steps) => steps.flatMap((step, index) => (step === 'merge' ? [index] : []));
+
+  function mergeWithRefusal(flags) {
+    const { root, env } = makeRepo();
+    const tree = prepareSpec(root, env);
+    writeApproved(path.join(tree, 'specs', '42-add-x'), 42);
+    expect(run(root, ['commit-push', '--issue', '42', '--dir', 'specs/42-add-x'], env).status).toBe(0);
+    const head = git(tree, ['rev-parse', 'HEAD']).trim();
+    const result = run(root, ['merge', '--issue', '42', '--dir', 'specs/42-add-x'], { ...env, ...flags });
+    return { head, result, log: fs.readFileSync(path.join(root, '.gh-log'), 'utf8') };
+  }
+
+  it('@SCN003 checks readiness and the exact head again, then merges after one refusal', () => {
+    const { head, result, log } = mergeWithRefusal({ GH_MERGE_REFUSE: BASE_MOVED, GH_MERGE_REFUSE_TIMES: '1' });
+    expect(result.status).toBe(0);
+    expect(parse(result)).toMatchObject({ ok: true, merged: true, pr: 99, issue: 42 });
+    const steps = trail(log);
+    const merges = mergeIndexes(steps);
+    expect(merges).toHaveLength(2);
+    expect(steps.slice(merges[0] + 1, merges[1])).toContain('ready');
+    expect(log.split('\n').filter((line) => line === `pr merge 99 --squash --match-head-commit ${head}`)).toHaveLength(2);
+  });
+
+  it('@SCN003 fails with pr_merge_failed after four merge attempts when every attempt is refused', () => {
+    const { head, result, log } = mergeWithRefusal({ GH_MERGE_REFUSE: BASE_MOVED });
+    expect(result.status).not.toBe(0);
+    expect(parse(result)).toMatchObject({ ok: false, reasonCode: 'pr_merge_failed', pr: 99, attempts: 4 });
+    const steps = trail(log);
+    const merges = mergeIndexes(steps);
+    expect(merges).toHaveLength(4);
+    for (let index = 1; index < merges.length; index += 1) {
+      expect(steps.slice(merges[index - 1] + 1, merges[index])).toContain('ready');
+    }
+    expect(log.split('\n').filter((line) => line === `pr merge 99 --squash --match-head-commit ${head}`)).toHaveLength(4);
+  });
+
+  it('@SCN004 fails with pr_merge_failed after exactly one merge attempt for any other refusal', () => {
+    const { result, log } = mergeWithRefusal({ GH_MERGE_REFUSE: 'Pull request is not mergeable' });
+    expect(result.status).not.toBe(0);
+    expect(parse(result)).toMatchObject({ ok: false, reasonCode: 'pr_merge_failed', pr: 99, attempts: 1 });
+    expect(mergeIndexes(trail(log))).toHaveLength(1);
+  });
 });

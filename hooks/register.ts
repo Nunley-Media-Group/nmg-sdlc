@@ -452,10 +452,19 @@ async function overrideStep($: Engine, e: TurnStepInput): Promise<TurnStepInput>
   return { ...e, model: modelOverride.model }
 }
 
+// A decision-card write-spec render (`/sdlc-run write-spec`) is not a hooks-started run, so its
+// publications get no Continue prompt (#784, FR2).
+function isDecisionCardWriteSpecRender(command: string): boolean {
+  return /sdlc-render-prompt\.mjs/.test(command)
+    && /--consumer[=\s]+["']?sdlc-write-spec(?![\w-])/.test(command)
+    && /--gates[=\s]+["']?decision-cards(?![\w-])/.test(command)
+}
+
 // Records one merged publication once per tool call and per issue, and marks
-// the Continue prompt pending.
+// the Continue prompt pending. Only a write-spec run the hooks module started
+// records publications (#784, FR1).
 function recordPublication($: Engine, toolUseId: string, publication: Published): void {
-  if (recordedPublications.has(toolUseId)) return
+  if (!writeSpec.active || recordedPublications.has(toolUseId)) return
   recordedPublications.add(toolUseId)
   if (writeSpec.published.some(({ issue }) => issue === publication.issue)) return
   writeSpec.published.push({ issue: publication.issue, slug: publication.slug })
@@ -1727,6 +1736,11 @@ export const register: Register = on => {
     const caller = (e as { agentId?: string }).agentId
     const merge = await mergeDenial($, command, (caller === undefined ? undefined : workers.get(caller)?.cwd) || undefined)
     if (merge !== null) return { deny: merge }
+    // The decision-card render ends any hooks-started write-spec run, so a publication after it gets no Continue (#784, FR2).
+    if (isDecisionCardWriteSpecRender(command)) {
+      Object.assign(writeSpec, { active: false, pending: false, exitPending: false })
+      writeSpec.backgrounded.clear()
+    }
     const supervising = isExecuteSuperviseCommand(command)
     if (execute.active && !execute.goalSet && supervising) {
       return { deny: 'NMG SDLC: /sdlc-execute sets its /goal before supervise. Run sdlc-execute.mjs goal with the resolved issues and end your turn.' }
@@ -1763,8 +1777,9 @@ export const register: Register = on => {
     }
     // A merge that the Bash timeout or `run_in_background` moved to the
     // background returns no merged JSON yet; its result is read later.
+    // Only a write-spec run the hooks module started keeps track of it (#784, FR1).
     const issue = writeSpecMergeIssue(command)
-    if (issue !== null && ran.result?.backgroundTaskId) {
+    if (writeSpec.active && issue !== null && ran.result?.backgroundTaskId) {
       writeSpec.backgrounded.add(issue)
       return ran
     }
