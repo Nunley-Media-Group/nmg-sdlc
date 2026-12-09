@@ -1,0 +1,109 @@
+**Issue**: #791
+**Date**: 2026-12-09
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/741-save-stage-evidence-on-the-pull-request-so-a-lost-session-can-resume/
+
+# File: scripts/__tests__/stage-evidence.test.mjs
+# File: scripts/__tests__/sdlc-review.test.mjs
+# File: scripts/__tests__/sdlc-execute.test.mjs
+# File: scripts/__tests__/nmg-sdlc-smoke.test.mjs
+# Generated from: specs/791-stop-repeating-a-passed-review-on-another-machine-repair-minor-findings-in-place-and-run-smoke-in-cloud-threads/requirements.md
+Feature: Stop repeating a passed review on another machine, repair minor findings in place, and run smoke in cloud threads
+
+  @SCN001
+  Scenario: A local run reuses a passed review saved on the issue
+    Given shared-state mode "local", no review record, and issue evidence of a passed review at the current head
+    When execute reaches verify
+    Then the review is restored and the gate phase is dispatched with no review dispatch
+
+  @SCN002
+  Scenario: A review at an ancestor head is reused after a version revert and a default-branch merge
+    Given issue evidence of a passed review at head H
+    And after H only a controller revert commit and a merge of the default branch
+    When execute reaches verify
+    Then the review is restored and the gate phase is dispatched
+
+  @SCN003
+  Scenario: Evidence that does not cover the head is ignored
+    Given issue evidence of a passed review at a head followed by a repair commit, or at a head that is not an ancestor
+    When execute reaches verify
+    Then a review is dispatched
+
+  @SCN004
+  Scenario: An unreadable evidence read does not stop the run
+    Given the issue comments cannot be read
+    When execute reaches verify
+    Then a review is dispatched and the run continues
+
+  @SCN005
+  Scenario: A local run writes no evidence
+    Given shared-state mode "local"
+    When a review passes
+    Then no issue comment is written
+
+  @SCN006
+  Scenario: A minor-only review is marked for repair in place
+    Given a review with passing rows and only minor findings that name their files
+    When it is finalized
+    Then the handoff is failed with review_findings and next implement, and carries repairInPlace with every minor finding id
+
+  @SCN007
+  Scenario: A blocking or major finding is never repaired in place
+    Given a review with a major finding and a minor one
+    When it is finalized
+    Then the handoff has no repairInPlace
+
+  @SCN008
+  Scenario: Settle passes a pushed repair inside the findings' files
+    Given a review marked repairInPlace and a pushed repair commit that changes only the findings' files
+    When settle runs
+    Then the handoff is passed with next verify and the record names the settled head
+
+  @SCN009
+  Scenario: Settle refuses a repair outside the findings' files
+    Given a review marked repairInPlace and a repair that changes another file
+    When settle runs
+    Then it refuses with review_settle_refused and the failed handoff stays
+
+  @SCN010
+  Scenario: Settle refuses an unpushed repair or an unrepaired finding with no follow-up
+    Given a review marked repairInPlace and either an unpushed repair or a finding neither repaired nor deferred
+    When settle runs
+    Then it refuses with review_settle_refused
+
+  @SCN011
+  Scenario: A deferred finding is recorded with its follow-up
+    Given a review marked repairInPlace whose only finding is passed to settle with a follow-up issue URL in this repository
+    When settle runs with no repair commit
+    Then the record is passed at its own head and lists the finding as deferred with that URL
+
+  @SCN012
+  Scenario: The controller sends a settled review to the gate
+    Given a passed handoff from settle at a repaired head
+    When the controller reads it
+    Then it prints "minor review findings repaired in place; review not repeated" and dispatches the gate, not implement
+
+  @SCN013
+  Scenario: An unsettled in-place repair goes back to implement
+    Given a minor-only review whose worker ended without settling
+    When the controller reads the failed handoff
+    Then the issue goes back to implement with review_findings
+
+  @SCN014
+  Scenario: The smoke provider uses no GraphQL
+    Given a run function that refuses any "gh api graphql" and any gh issue or pr porcelain
+    When the smoke provider checks auth, the recorded issue and its closing pull requests
+    Then it succeeds through gh api REST calls with the same results as before
+
+  @SCN015
+  Scenario: The smoke snippet names no GraphQL-backed gh command
+    Given steering/snippets/project-smoke.md
+    When it is read
+    Then it has no "gh issue view", "gh issue list" or "gh pr list" and names gh api calls instead
+
+  @SCN016
+  Scenario: Smoke without access to the smoke repository is unavailable here
+    Given a host whose smoke-repository probe fails
+    When the gate selects repository.nmg-sdlc-smoke
+    Then its result is incomplete with unavailable_here naming smoke-repository, never passed
