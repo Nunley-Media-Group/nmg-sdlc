@@ -10,22 +10,12 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-/** Raised when the target exists and is not a regular file; nothing is written. */
-export class UnsafeWriteTarget extends Error {
-  constructor(target) {
-    super(`not a regular file: ${target}`);
-    this.name = 'UnsafeWriteTarget';
-    this.code = 'EUNSAFE';
-    this.reasonCode = 'write_target_unsafe';
-    this.target = target;
-  }
-}
-
 export function writeFileSafely(target, text, { exclusive = false, createParent = true } = {}) {
   if (createParent) fs.mkdirSync(dirname(target), { recursive: true });
   // Absent is undefined; any other failure to look is an error, not an absent file.
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.isSymbolicLink())) throw new UnsafeWriteTarget(target);
+  // A link or other non-regular target is refused (`EUNSAFE`); nothing is written.
+  if (stat && (!stat.isFile() || stat.isSymbolicLink())) throw Object.assign(new Error(`not a regular file: ${target}`), { code: 'EUNSAFE', reasonCode: 'write_target_unsafe', target });
   if (stat && exclusive) throw Object.assign(new Error(`file exists: ${target}`), { code: 'EEXIST' });
   if (exclusive) {
     fs.writeFileSync(target, text, { flag: 'wx' });
