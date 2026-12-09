@@ -4,13 +4,37 @@ All notable changes to this project will be documented in this file.
 
 ## Versioning Policy
 
-This project uses semantic versioning with a deliberate convention: **bug fixes bump patch, enhancements bump minor — even when an enhancement introduces a breaking change**. Breaking changes are not auto-promoted to a major bump; instead, they are called out prominently in the changelog entry (look for `(BREAKING)` next to the section heading and migration notes inline).
-
-Major-version bumps are reserved for an approved spec line matching `**Version bump**: major`. If an issue title or body contains `BREAKING` and that line is absent, delivery fails closed with `reasonCode: major_bump_required`.
-
-The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0.0). Each is recorded in `references/rewrite-contract.{json,md}` and delivered under the contribution gate's `repository-rewrite` exception, not through ordinary issue delivery.
+This project uses semantic versioning. Each delivered issue adds a fragment `changes/<N>.md`; `node scripts/sdlc-release.mjs` assembles the fragments into a release here. A fragment's optional first line `<!-- kind: major|minor|patch -->` sets the bump; without it the issue's labels decide (`breaking` major, `bug` patch, otherwise minor). Breaking changes are called out with `(BREAKING)` next to the section heading and carry migration notes inline. See `references/versioning.md`.
 
 ## [Unreleased]
+
+## [5.0.0] - 2026-12-09
+
+### Changed (BREAKING)
+
+- Breaking: delivery is one headless controller per issue, `scripts/sdlc-execute.mjs #N`: implement in one `claude -p` session, review and gate in parallel on the same head, one repair round for proven defects, then merge under a short merge lock. `/sdlc-execute` only starts it and reports; there is no supervising session, no stage subagents and no Opus requirement. Migration: run `/sdlc-upgrade-project`, which offers to drop the legacy `start` and `deliver` entries of `steering/sdlc-models.json`, move `[Unreleased]` changelog bullets to `changes/<N>.md` fragments, and flag independent validations `concurrent` (#815)
+
+### Added
+
+- A gate failure the machine caused (a missing tool, a crashed runner, a network error) is remediated and retried in place and recorded as an environment failure, not a code failure (#797)
+- After a failed gate only the failed and affected cases run again, and a failed case gets one immediate retry; a pass on retry is reported as flaky (#799)
+- Required validations may run `concurrent`, an unflagged validation runs alone, `after` orders only where needed, an `afterCoverage` device run overlaps the coverage run, and `/sdlc-upgrade-project` offers to flag the independent ones (#801)
+- Each delivery's time is recorded in `<git-common-dir>/nmg-sdlc/ledger/<N>.json` by stage run, dispatch reason, model and wait, and `sdlc-status --times` summarizes it (#803)
+- Implement gets the review checklist up front and must answer every row, first-pass findings are recorded by implement model in the time ledger, and `/sdlc-upgrade-project` offers a stronger implement model when most of at least 10 first passes needed a repair (#808)
+- The execute controller decides every routine step from evidence, with no supervising session; every stop writes one report (`runs/<N>-stop.json`) naming the stage, the reason, the evidence and the command that resumes it, and several issues deliver at once, one controller each (#816)
+- Start and deliver are scripts, not model stages: start creates the worktree and branch, and deliver merges the default branch in, pushes, opens the pull request, waits on its checks, repairs bot threads and CI failures, and squash-merges at the exact head it checked (#817)
+- Implement proves its own work: its handoff must answer every checklist row with a passing gate record at its head, and every repair (review findings, a red gate, CI, a conflict) resumes the same implement session (#818)
+- The review runs once, beside the gate; only findings with proof (a failing test, a command and its output, or the acceptance criterion they break) go back to implement, the second review only re-checks the repair, and every other finding is filed as one follow-up issue linked from the pull request (#819)
+- The gate selects tests with no model call: changed tests, tests the repository's test map records as depending on a changed path, `selection.rules` mappings, and, before any test runs, tests placed for a new file from the implement handoff and the tests that reference it; whole suites run only for a `fallbackPaths` change, a missing map or an unmapped source file, and tests whose dependencies are unchanged are reused (#820)
+- The merge queue is replaced by a merge lock held only from merging the default branch in to merging the pull request; a repairing delivery holds nothing, and a dead holder loses the lock without a person (#821)
+- Issue branches never touch the version or the changelog: each delivery adds `changes/<N>.md`, and `scripts/sdlc-release.mjs` assembles the fragments, bumps `VERSION` and its mirrors by the highest kind, and commits `chore: release vX.Y.Z`; the contribution gate (v9) requires a fragment and refuses `VERSION` or `CHANGELOG.md` changes outside a release (#822)
+- A delivery finishes on the plugin version it started on (a snapshot under `~/.nmg-sdlc/plugin-snapshots/`), the controller runs with no hooks module, and a headless smoke (`scripts/smoke-headless.mjs`) proves a real delivery at the full tier (#823)
+- Specs follow the size of the change: a `bug`, `small` or `size:small` issue gets one `spec.md` written on the implementation branch with no spec pull request, and `/sdlc-write-spec #N` answers with the command to run instead of entering plan mode; a feature spec is `requirements.md` and `feature.gherkin`, with `design.md` and `tasks.md` only when needed; the verification report lives in the pull request body (#824)
+
+### Fixed
+
+- The controller refuses to gate or deliver a branch that holds another open issue's unmerged commits (`foreign_unmerged_work`) (#813)
+- A changelog bullet can no longer be lost when a clean merge crosses a release, because issue branches no longer edit `CHANGELOG.md` (#814)
 
 ## [4.62.0] - 2026-12-09
 
