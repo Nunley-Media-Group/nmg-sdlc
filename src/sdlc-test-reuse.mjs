@@ -96,7 +96,7 @@ export function readTestReuse(root, key) {
 /**
  * The reuse plan for the selected tests of one gate run. `carry` is the run's carry context (`fromHeadSha`, `paths`,
  * `untraced`, `changedSince`),
- * `record` the record of that earlier gate, `current` the steering and spec hashes now, `earlierSelection` the earlier
+ * `record` the record of that earlier gate (the caller builds no plan without both), `current` the steering and spec hashes now, `earlierSelection` the earlier
  * gate's selection, `optedIn` the applicable validations that run the selected tests (other than `afterCoverage` ones),
  * `earlierPassed(validation)` whether each one's earlier result would be carried apart from its declared
  * dependencies, and `configuration(path)` whether a changed path configures how tests or their coverage run (the
@@ -105,11 +105,9 @@ export function readTestReuse(root, key) {
  */
 export function planTestReuse({ carry, record, current, earlierSelection, selectedTests, optedIn = [], earlierPassed = () => false,
   configuration = () => false }) {
-  const fromHeadSha = carry?.fromHeadSha ?? null;
+  const fromHeadSha = carry.fromHeadSha;
   const everything = (doubt) => ({ fromHeadSha, run: [...selectedTests], reused: [],
     rerun: selectedTests.map((test) => ({ test, reason: doubt })), doubt });
-  if (!carry) return everything("no_carry_context");
-  if (!record) return everything("no_earlier_record");
   if (record.headSha !== carry.fromHeadSha || record.steeringHash !== current.steeringHash || record.specHash !== current.specHash) return everything("record_mismatch");
   if (earlierSelection?.mode !== "selected" || earlierSelection.rejection) return everything("earlier_selection_not_checked");
   const unearned = optedIn.find((validation) => !earlierPassed(validation));

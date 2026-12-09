@@ -424,6 +424,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     ['lists its directory through fs.promises.opendir', `const path=require("node:path");require("node:fs/promises").opendir(path.dirname(${JSON.stringify('PROBE')})).then((d)=>d.close()).then(()=>process.stdout.write("l"))`, 'l', true],
     // A recursive listing is logged once more with a `*` prefix, so a walk of a directory above the repository is unknown.
     ['lists its directory recursively through readdirSync', `const path=require("node:path");process.stdout.write(String(require("node:fs").readdirSync(path.dirname(${JSON.stringify('PROBE')}),{recursive:true}).length>0))`, 'true', 'recursive'],
+    ['watches its directory recursively through fs.watch', `const path=require("node:path");require("node:fs").watch(path.dirname(${JSON.stringify('PROBE')}),{recursive:true}).close();process.stdout.write("rw")`, 'rw', 'recursive'],
   ])('@SCN004 has the repository coverage command record a file a test %s, so its report names the file it read', (_name, code, output, directory = false) => {
     const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-reads-'));
@@ -470,6 +471,25 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(run.status).not.toBe(0);
     expect(run.stdout).toBe('');
     expect(run.stderr).toContain('cannot be recorded');
+  }, TIMEOUT);
+
+  it.each([
+    ['a relative path', '../missing.json', true],
+    ['a POSIX absolute path', '/nmg-778/missing.json', true],
+    ['a file: URL', 'file:///nmg-778/missing.json', true],
+    ['a Windows drive path', 'C:\\nmg-778\\missing.json', true],
+    ['a package name', 'nmg-778-missing-package', false],
+  ])('@SCN004 has the repository coverage resolver mark a test whose request for %s does not resolve, unless it names a package', (_name, request, marked) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-resolve-'));
+    roots.push(dir);
+    const marker = path.join(dir, 'marker');
+    const code = `const r=require(${JSON.stringify(path.join(scriptsDir, 'jest-resolve-probe.cjs'))});`
+      + `try{r(${JSON.stringify(request)},{defaultResolver:()=>{throw new Error("none")}})}catch(e){process.stdout.write(e.message)}`;
+    const run = spawnSync(process.execPath, ['-e', code],
+      { encoding: 'utf8', env: { ...process.env, [FILE_READS_LOG_ENV]: path.join(dir, 'reads.log'), [CHILD_PROCESS_MARKER_ENV]: marker } });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe('none');
+    expect(fs.existsSync(marker)).toBe(marked);
   }, TIMEOUT);
 
   it('@SCN004 has the repository coverage command read a lost reads log, a path under .git, the repository root and a recursive listing above it as unknown reads', () => {
@@ -593,26 +613,31 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(second.selection.reuse).toMatchObject({ reused: [], doubt: 'configuration_changed: config/x.json' });
   }, TIMEOUT);
 
-  it('@SCN004 runs every selected test again when a file of the coverage command changed, even while a selected test imports it', async () => {
+  it.each([
+    ['names as an argument', [], 'tools/coverage.cjs', `process.argv.splice(1, 1);${COVERAGE_BY_ID};0\n`],
+    // An option that carries its file after `=` names that file as well.
+    ['names after an option\'s =', ['--config=tools/coverage.json'], 'tools/coverage.json', '{"changed":true}\n'],
+  ])('@SCN004 runs every selected test again when a file the coverage command %s changed, even while a selected test imports it', async (_name, extra, changed, content) => {
     // The coverage command is a repository file that steering/test-coverage.json names.
-    const root = await project({ baseline: { 'tests/other.test.js': '// other\n', 'tools/coverage.cjs': `process.argv.splice(1, 1);${COVERAGE_BY_ID}\n`,
+    const root = await project({ baseline: { 'tests/other.test.js': '// other\n', 'tools/coverage.json': '{}\n',
+      'tools/coverage.cjs': `process.argv.splice(1, ${1 + extra.length});${COVERAGE_BY_ID}\n`,
       'steering/test-coverage.json': `${JSON.stringify({ version: 1, suite: { program: process.execPath, args: ['-e', '0'] },
-        coverage: { program: process.execPath, args: ['tools/coverage.cjs'] } }, null, 2)}\n` } });
+        coverage: { program: process.execPath, args: ['tools/coverage.cjs', ...extra] } }, null, 2)}\n` } });
     change(root, 'src/a.mjs', 'a();\n');
     change(root, 'src/b.mjs', 'b();\n');
     answer = { mode: 'selected', tests: TWO, surfaces: ['app'] };
-    // tests/app.test.js imports the coverage command's own file in-process, so the report knows that file.
-    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1', 'tools/coverage.cjs:1']), testEntry('tests/other.test.js', ['src/b.mjs:1'])],
-      ['src/a.mjs:1', 'src/b.mjs:1', 'tools/coverage.cjs:1']);
+    // tests/app.test.js imports the coverage command's own files in-process, so the report knows them.
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1', 'tools/coverage.cjs:1', 'tools/coverage.json:1']), testEntry('tests/other.test.js', ['src/b.mjs:1'])],
+      ['src/a.mjs:1', 'src/b.mjs:1', 'tools/coverage.cjs:1', 'tools/coverage.json:1']);
     expect((await verify(root)).ceiling).toBeNull();
     expect(coverageArgs(root)).toEqual(TWO);
     reset(root);
-    change(root, 'tools/coverage.cjs', `process.argv.splice(1, 1);${COVERAGE_BY_ID};0\n`);
+    change(root, changed, content);
     const second = await verify(root, { verificationRunId: 'run-2' });
     expect(second.ceiling).toBeNull();
     expect(ranWith(root)).toEqual(TWO);
     expect(coverageArgs(root)).toEqual(TWO);
-    expect(second.selection.reuse).toMatchObject({ reused: [], doubt: 'configuration_changed: tools/coverage.cjs' });
+    expect(second.selection.reuse).toMatchObject({ reused: [], doubt: `configuration_changed: ${changed}` });
   }, TIMEOUT);
 
   it.each([

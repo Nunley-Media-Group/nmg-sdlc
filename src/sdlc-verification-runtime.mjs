@@ -455,7 +455,7 @@ function carryContext(root, key, runtime, specDir) {
 }
 /**
  * The repository files that configure the per-test coverage command (#778): steering/test-coverage.json and each file
- * its coverage `program` or `args` names. A change to one may change how every test's coverage is collected, so the
+ * its coverage `program` or `args` names, whole or after an option's `=`. A change to one may change how every test's coverage is collected, so the
  * reuse plan reruns every selected test after it. A missing or invalid configuration names only its own file.
  */
 function coverageConfigurationPaths(root) {
@@ -463,8 +463,11 @@ function coverageConfigurationPaths(root) {
   try {
     const { config, missing } = loadTestCoverageConfig(root);
     if (!missing) {
-      for (const value of [config.coverage.program, ...config.coverage.args]) {
-        if (typeof value !== "string" || !value) continue;
+      // An option may carry its file after `=` (`--config=jest.cov.config.js`), so that value is checked as well.
+      const values = [config.coverage.program, ...config.coverage.args].filter((value) => typeof value === "string" && value)
+        .flatMap((value) => (value.includes("=") ? [value, value.slice(value.indexOf("=") + 1)] : [value]));
+      for (const value of values) {
+        if (!value) continue;
         const absolute = resolve(root, value);
         const path = relative(root, absolute).split("\\").join("/");
         if (!path || path === ".." || path.startsWith("../") || /^[a-zA-Z]:/.test(path)) continue;
