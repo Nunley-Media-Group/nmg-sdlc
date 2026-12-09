@@ -97,9 +97,9 @@ Every source is listed under **Sources** at the end of this file.
 
 ### AC10: The loop is bounded
 
-**Given** an `/sdlc-execute` run whose review hands back findings in round 4
-**When** the controller reads that handoff
-**Then** the run stops with `review_not_converging` and a diagnosis naming each round's classes, and does not dispatch another repair
+**Given** an `/sdlc-execute` run whose verify review has handed back findings four times in a row in this run
+**When** the controller reads the fourth of those handoffs
+**Then** the run stops with `review_not_converging` and a diagnosis naming each round's classes, and does not dispatch another repair. The controller counts these rounds itself, in its own run state: a passed review resets the count, and a new `/sdlc-execute` run starts at 0. No round count is stored outside the run, so nothing has to be reset by hand, and the record's `round` (AC8) is never read to decide the stop
 
 ### AC11: Repairs fix the class, with evidence
 
@@ -132,7 +132,7 @@ The file must have no placeholder left, the required sections, at most 150,000 b
 **Then** it proposes, in order:
 - a hydrated file, when `REVIEW.md` is absent
 - replacing it with a hydrated file, when it matches an earlier template
-- an additive edit, when it is the project's own: add each missing managed rule (every-instance, evidence) and remove the superseded "plus N similar" sentence, shown as a diff
+- a list of suggested changes, when it is the project's own: each missing managed rule (every-instance, evidence) with its exact template text, and each superseded "plus N similar" sentence found. Upgrade never edits a customized `REVIEW.md`; the person applies the suggestions
 
 Declining writes nothing, and nothing changes without approval
 
@@ -149,9 +149,9 @@ Declining writes nothing, and nothing changes without approval
 | FR1 | `scripts/sdlc-review.mjs` records `round`; requires `class`, `sweep` and `confidence` on every confirmed non-`info` finding, `origin` from round 2, `checked` on every complete lens; accepts `remedy` `fix`/`redesign` and `dropped` (refuted leads with a reason); adds `round` and `convergence` to the handoff | Must |
 | FR2 | `workflows/verify-code/WORKFLOW.md` and `agents/architecture-reviewer.md`: find-then-verify, per-lens enumeration, variant sweep, redesign check, REVIEW.md for all lenses, `/code-review xhigh --max-findings all` | Must |
 | FR3 | `src/stage-models.mjs`: optional `review` entry, default `opus`/`xhigh`; `scripts/sdlc-execute.mjs` uses it for the review phase | Must |
-| FR4 | `scripts/sdlc-execute.mjs` stops with `review_not_converging` at round 4; `workflows/execute/WORKFLOW.md` tells the supervising session how to handle a not-converging review | Must |
+| FR4 | `scripts/sdlc-execute.mjs` counts consecutive review hand-backs with findings in its own run state and stops with `review_not_converging` at the fourth; `workflows/execute/WORKFLOW.md` tells the supervising session how to handle a not-converging review | Must |
 | FR5 | `workflows/write-code/WORKFLOW.md` repairs whole classes with evidence and implements a `redesign` remedy | Must |
-| FR6 | `references/review-md-template.md`, a hydration reference, `scripts/sdlc-review-md.mjs` (`check`, hydrated `ensure`, `detect` with `stock`/`customized` and `missingRules`), and the onboard and upgrade workflows | Must |
+| FR6 | `references/review-md-template.md`, a hydration reference, `scripts/sdlc-review-md.mjs` (`check`, hydrated `ensure`, `detect` with `stock`/`customized`, `missingRules` and `supersededLines`; no command edits a customized file), and the onboard and upgrade workflows | Must |
 | FR7 | Nothing added names a language, framework or test runner; project specifics come from the project's own files | Must |
 | FR8 | Generated `commands/` files regenerated; README and CHANGELOG updated | Must |
 
@@ -185,3 +185,4 @@ Declining writes nothing, and nothing changes without approval
 | Issue | Date | Summary |
 |-------|------|---------|
 | #787 | 2026-12-09 | Initial feature spec |
+| #787 | 2026-12-09 | AC10, AC14, FR4, FR6 simplified (approved by Rich): round cap counted in the controller's run state; customized REVIEW.md gets suggestions only |
