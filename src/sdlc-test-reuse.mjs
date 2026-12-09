@@ -2,7 +2,8 @@
 // a selected test's passed result and coverage only when the change cannot affect it: every changed path is a selected
 // test's own file or a file an earlier selected test covered, and that test's coverage misses every changed path. Any
 // doubt reruns every selected test, so a reuse never skips a check the gate cannot establish. The record is written only
-// after a passing, checked gate on a clean tree, and only within MAX_TEST_REUSE_BYTES; every other outcome removes it.
+// when the selection checks of a gate on a clean tree pass and every applicable opted-in validation passed (a later
+// project provider may still fail the gate), and only within MAX_TEST_REUSE_BYTES; every other outcome removes it.
 import { mkdirSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { testIdPath } from "./sdlc-test-selection.mjs";
@@ -76,7 +77,7 @@ export function readTestReuse(root, key) {
 
 /**
  * The reuse plan for the selected tests of one gate run. `carry` is the run's carry context (`fromHeadSha`, `paths`,
- * `changedSince`),
+ * `untraced`, `changedSince`),
  * `record` the record of that earlier gate, `current` the steering and spec hashes now, `earlierSelection` the earlier
  * gate's selection, `optedIn` the applicable validations that run the selected tests (other than `afterCoverage` ones),
  * and `earlierPassed(validation)` whether each one's earlier result would be carried apart from its declared
@@ -97,13 +98,15 @@ export function planTestReuse({ carry, record, current, earlierSelection, select
     const entry = Object.hasOwn(record.tests, test) ? record.tests[test] : null;
     return entry && Array.isArray(entry.report) ? entry : null;
   };
-  // A changed path is known when it is a selected test's own file or a file an earlier selected test covered.
+  // A changed path is known when it is a selected test's own file or a file an earlier selected test covered. The
+  // documentation and version-only files changed since (`carry.untraced`) must be known too: no carry counts them, but a
+  // test may read one as data, which no coverage line shows, so an unplaced one reruns every selected test (AC4).
   const selectedFiles = new Set(selectedTests.map(testIdPath).filter((file) => file !== null));
   const covered = new Set(selectedTests.flatMap((test) => {
     const entry = recorded(test);
     return entry ? entry.report.flatMap((item) => Object.keys(item?.lines ?? {})) : [];
   }));
-  const unknown = carry.paths.find((path) => !selectedFiles.has(path) && !covered.has(path));
+  const unknown = [...carry.paths, ...(carry.untraced ?? [])].find((path) => !selectedFiles.has(path) && !covered.has(path));
   if (unknown !== undefined) return everything(`unknown_changed_path: ${unknown}`);
   const changedSince = [...new Set([...(carry.changedSince ?? []), ...carry.paths])].sort();
   const reused = [];
@@ -133,14 +136,17 @@ export function planTestReuse({ carry, record, current, earlierSelection, select
  * Moves the record of `key` to `headSha` when the whole gate is carried there (#778): the carried artifact names that
  * head, so the record must too, or the next run's head check refuses it. The record moves only when none of its tests,
  * and none of its executable lines, touch a file changed since its head (`carry.changedSince`), so every recorded line
- * still sits where the record says; otherwise, or without a record of the carried head, the record is removed.
+ * still sits where the record says, and no documentation or version-only file changed in between; otherwise, or
+ * without a record of the carried head, the record is removed.
  */
 export function carryTestReuse(root, key, record, carry, headSha) {
   const changed = new Set(carry?.changedSince ?? []);
+  // A changed documentation or version-only file (`carry.untraced`) stops the move as well: the next run's plan would no
+  // longer see it among the changed paths, so a test that reads it as data would be reused (AC4).
   const touches = (lines) => Object.keys(lines && typeof lines === "object" && !Array.isArray(lines) ? lines : {}).some((file) => changed.has(file));
   const movable = record && carry && record.headSha === carry.fromHeadSha && HEAD_SHA.test(headSha ?? "")
     && Object.values(record.tests).every((entry) => !Array.isArray(entry?.report) || !entry.report.some((item) => touches(item?.lines)))
-    && !touches(record.executableLines);
+    && !touches(record.executableLines) && !(carry.untraced ?? []).length;
   if (!movable) {
     removeTestReuse(root, key);
     return false;

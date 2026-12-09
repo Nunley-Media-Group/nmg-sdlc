@@ -440,9 +440,13 @@ function carryContext(root, key, runtime, specDir) {
     const changed = git(root, ["diff", "--name-only", "--no-renames", "-z", fromHeadSha, "HEAD"]).stdout.split("\0")
       .filter(Boolean).map((path) => path.split("\\").join("/"));
     const report = `${relative(root, resolve(specDir)).split("\\").join("/")}/verification-report.md`;
-    const candidates = changed.filter((path) => !path.startsWith(".nmg-sdlc/") && path !== report && !matches(path, runtime.selection?.docPaths ?? []));
+    const traced = changed.filter((path) => !path.startsWith(".nmg-sdlc/") && path !== report);
+    const candidates = traced.filter((path) => !matches(path, runtime.selection?.docPaths ?? []));
     const versionOnly = versionOnlyBetween(root, fromHeadSha, head, candidates);
-    return { fromHeadSha, artifact, changedSince: changed.sort(), paths: candidates.filter((path) => !versionOnly.includes(path)).sort() };
+    const paths = candidates.filter((path) => !versionOnly.includes(path)).sort();
+    // `untraced`: the documentation and version-only files changed since, which no carry counts but a test may read as
+    // input data, so the per-test reuse plan must still place them (#778).
+    return { fromHeadSha, artifact, changedSince: changed.sort(), paths, untraced: traced.filter((path) => !paths.includes(path)).sort() };
   } catch { return null; }
 }
 function setupIdentity(root, specDir, runtime) {
@@ -859,7 +863,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         earlierPassed: (validation) => Boolean(earlierOf(validation)) })
       : null;
     // The coverage the reused tests keep, for the coverage check of this run.
-    const reuseInput = reusePlan && !reusePlan.doubt ? { tests: reusePlan.reused.flatMap(({ test }) => priorRecord.tests[test].report),
+    // Two selected ids of one file share its report entries, so each entry is kept once, by its report id.
+    const reuseInput = reusePlan && !reusePlan.doubt ? { tests: [...new Map(reusePlan.reused.flatMap(({ test }) => priorRecord.tests[test].report)
+      .map((item) => [item.id, item])).values()],
       executableLines: priorRecord.executableLines ?? null, changedSince: carry.changedSince } : null;
     // The validations the carry sends forward, as execute decides them: a rejection that fails the validation keeps it from being carried.
     const carriedBy = Object.fromEntries(runtime.validations.flatMap((validation) => {

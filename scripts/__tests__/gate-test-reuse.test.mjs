@@ -32,7 +32,7 @@ const git = (root, ...args) => {
 // Records the test ids it was given, and exits 1 while a `fail-tests` marker exists.
 const RECORD_ARGS = "const fs=require('node:fs');fs.writeFileSync('ran.json',JSON.stringify(process.argv.slice(1)));process.exitCode=fs.existsSync('fail-tests')?1:0";
 // Records the ids it was given and prints the prepared report keeping only those tests; exits 1 while `fail-coverage` exists.
-const COVERAGE_BY_ID = "const fs=require('node:fs');const ids=process.argv.slice(1);fs.writeFileSync('coverage-args.json',JSON.stringify(ids));fs.writeFileSync('coverage-env.json',JSON.stringify(process.env.NMG_SDLC_COVERAGE_DEPENDENCIES??null));if(fs.existsSync('fail-coverage'))process.exit(1);const r=JSON.parse(fs.readFileSync('coverage-report.json','utf8'));r.tests=r.tests.filter((t)=>ids.includes(t.id));process.stdout.write(JSON.stringify(r))";
+const COVERAGE_BY_ID = "const fs=require('node:fs');const ids=process.argv.slice(1);fs.writeFileSync('coverage-args.json',JSON.stringify(ids));fs.writeFileSync('coverage-env.json',JSON.stringify(process.env.NMG_SDLC_COVERAGE_DEPENDENCIES??null));if(fs.existsSync('fail-coverage'))process.exit(1);const r=JSON.parse(fs.readFileSync('coverage-report.json','utf8'));r.tests=r.tests.filter((t)=>ids.some((i)=>i.split('::')[0]===t.id));process.stdout.write(JSON.stringify(r))";
 const tests = { id: 'unit.tests', provider: 'builtin.command', required: true, when: { kind: 'always' }, tier: 'change',
   config: { program: process.execPath, args: ['-e', RECORD_ARGS], cwd: '.', env: [] } };
 const site = { id: 'site.smoke', provider: 'project.site', required: true, when: { kind: 'always' }, config: {} };
@@ -170,10 +170,11 @@ describe('@SCN003 only the affected selected tests run again (#778 AC3)', () => 
 
 describe('@SCN003 reuse across a carried gate and a whole carry (#778 AC3)', () => {
   it('@SCN003 keeps the record at the head a whole-gate carry names, so the next small fix still reuses', async () => {
-    const root = await gatedProject();
+    const root = await gatedProject({ selection: { docPaths: ['docs/**', 'specs/**'], fallbackPaths: ['package.json'] } });
     expect((await verify(root)).ceiling).toBeNull();
     reset(root);
-    change(root, 'docs/notes.md', 'notes\n');
+    // The verification report is no change any test reads, so the record moves with the whole carry.
+    change(root, 'specs/42-test/verification-report.md', 'report\n');
     const carried = await verify(root, { verificationRunId: 'run-2' });
     expect(carried.carried).toBeDefined();
     const record = JSON.parse(fs.readFileSync(testReusePath(root, 42), 'utf8'));
@@ -206,6 +207,21 @@ describe('@SCN003 reuse across a carried gate and a whole carry (#778 AC3)', () 
     const third = await verify(root, { verificationRunId: 'run-3' });
     expect(third.ceiling).toBeNull();
     expect(third.selection.reuse).toBeUndefined();
+    expect(ranWith(root)).toEqual(TWO);
+  }, TIMEOUT);
+
+  it('@SCN003 removes the record when a whole-gate carry crosses a documentation file, so a test that reads it as data runs after the next fix', async () => {
+    const root = await gatedProject();
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    change(root, 'docs/notes.md', 'notes\n');
+    const carried = await verify(root, { verificationRunId: 'run-2' });
+    expect(carried.carried).toBeDefined();
+    expect(fs.existsSync(testReusePath(root, 42))).toBe(false);
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const third = await verify(root, { verificationRunId: 'run-3' });
+    expect(third.ceiling).toBeNull();
     expect(ranWith(root)).toEqual(TWO);
   }, TIMEOUT);
 
@@ -376,6 +392,62 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(second.ceiling).toBeNull();
     expect(ranWith(root)).toEqual(TWO);
     expect(second.selection.reuse).toMatchObject({ reused: [], doubt: 'unknown_changed_path: config/x.json' });
+  }, TIMEOUT);
+
+  it.each([
+    ['a documentation file', { 'docs/readme.md': 'readme\n' }, 'docs/readme.md'],
+    // The version step: VERSION (a documentation path here) and its package.json mirror, whose whole change is the version.
+    ['the version step', { VERSION: '1.0.1\n', 'package.json': '{"version":"1.0.1"}\n' }, 'VERSION'],
+  ])('@SCN004 runs every selected test again when %s, which no test covered, changed beside code, since a test may read it as data', async (_name, files, unknown) => {
+    const root = await gatedProject({ selection: { docPaths: ['docs/**', 'VERSION'], fallbackPaths: ['package.json'] },
+      baseline: { 'tests/other.test.js': '// other\n', VERSION: '1.0.0\n', 'package.json': '{"version":"1.0.0"}\n' } });
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    for (const [file, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), content);
+    }
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(ranWith(root)).toEqual(TWO);
+    expect(coverageArgs(root)).toEqual(TWO);
+    expect(second.selection.reuse).toMatchObject({ reused: [], doubt: `unknown_changed_path: ${unknown}` });
+    if (files['package.json']) expect(second.selection.versionOnlyPaths).toEqual(['package.json']);
+  }, TIMEOUT);
+
+  it('@SCN004 runs the real coverage command over a Jest test that imports spawnSync from node:child_process, and reports dependenciesKnown false', () => {
+    // A transient Jest test file in the repository, which the coverage command runs by path as it runs a selected test.
+    const dir = fs.mkdtempSync(path.join(path.resolve('__fixtures__'), 'probe-778-'));
+    roots.push(dir);
+    const relative = path.relative(path.resolve('..'), dir).split(path.sep).join('/');
+    fs.writeFileSync(path.join(dir, 'spawns.test.mjs'), "import { it, expect } from '@jest/globals';\nimport { spawnSync } from 'node:child_process';\n"
+      + "it('spawns', () => { expect(spawnSync(process.execPath, ['-e', '0']).status).toBe(0); });\n");
+    fs.writeFileSync(path.join(dir, 'quiet.test.mjs'), "import { it, expect } from '@jest/globals';\nit('quiet', () => { expect(1).toBe(1); });\n");
+    const run = spawnSync(process.execPath, ['jest-per-test-coverage.mjs', `${relative}/spawns.test.mjs`, `${relative}/quiet.test.mjs`],
+      { encoding: 'utf8', env: { ...process.env, NMG_SDLC_COVERAGE_DEPENDENCIES: '1' } });
+    expect(run.status).toBe(0);
+    const report = JSON.parse(run.stdout);
+    expect(report.tests.map((test) => [test.id, test.dependenciesKnown])).toEqual([
+      [`${relative}/spawns.test.mjs`, false],
+      [`${relative}/quiet.test.mjs`, undefined],
+    ]);
+  }, 120_000);
+
+  it('@SCN004 keeps each report entry once when two selected ids name one test file, across reusing gates', async () => {
+    const root = await gatedProject();
+    answer = { mode: 'selected', tests: ['tests/app.test.js::A', 'tests/app.test.js::B', 'tests/other.test.js'], surfaces: ['app'] };
+    expect((await verify(root)).ceiling).toBeNull();
+    for (const [run, content] of [['run-2', 'b2();\n'], ['run-3', 'b3();\n']]) {
+      reset(root);
+      change(root, 'src/b.mjs', content);
+      const next = await verify(root, { verificationRunId: run });
+      expect(next.ceiling).toBeNull();
+      expect(next.selection.reuse).toMatchObject({ run: ['tests/other.test.js'], doubt: null });
+      const record = JSON.parse(fs.readFileSync(testReusePath(root, 42), 'utf8'));
+      expect(record.tests['tests/app.test.js::A'].report).toEqual([expect.objectContaining({ id: 'tests/app.test.js' })]);
+      expect(record.tests['tests/app.test.js::B'].report).toHaveLength(1);
+    }
   }, TIMEOUT);
 });
 
