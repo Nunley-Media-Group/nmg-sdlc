@@ -711,6 +711,11 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
   const executable = reusedExecutable === null ? freshExecutable
     : freshExecutable !== null ? unionRanges("lines", [freshExecutable, reusedExecutable])
       : report.tests.length ? null : reusedExecutable;
+  // A record without executable lines says nothing of the files only its reused tests hit: each such file the fresh set
+  // does not name is checked by the non-blank-line rule, as a full run would check its lines, and the record keeps no
+  // executable set, so the next gate applies the same rule.
+  const unknownExecutable = new Set(reusedExecutable === null && executable !== null
+    ? reusedTests.flatMap((test) => Object.keys(test.lines ?? {})).filter((file) => !Object.hasOwn(executable, file)) : []);
   const reported = new Set([...Object.keys(hit), ...Object.keys(executable ?? {})]);
   const testFiles = merged.map((test) => test.file);
   const changed = changedLines(projectRoot, baseRef);
@@ -720,7 +725,7 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
     try { text = readFileSync(resolve(projectRoot, path), "utf8").split("\n"); } catch {}
     for (const line of [...(changed.get(path) ?? [])].sort((a, b) => a - b)) {
       const entry = `${path}:${line}`;
-      if (executable ? hasLine(executable, path, line) : (text && text[line - 1] !== undefined && text[line - 1].trim() !== "")) changedList.push(entry);
+      if (executable && !unknownExecutable.has(path) ? hasLine(executable, path, line) : (text && text[line - 1] !== undefined && text[line - 1].trim() !== "")) changedList.push(entry);
     }
   }
   const isHit = (entry) => { const [file, line] = lineOf(entry); return hasLine(hit, file, line); };
@@ -733,7 +738,7 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
       counts: { changedLines: changedList.length, hitLines: hitLines.length, uncovered: uncovered.length } },
     reportTests: merged.map(({ id, file, lines, dependenciesKnown, reads }) => ({ id, file, lines, ...(typeof dependenciesKnown === "boolean" ? { dependenciesKnown } : {}),
       ...(reads?.length ? { reads } : {}) })),
-    executableLines: executable };
+    executableLines: unknownExecutable.size ? null : executable };
 }
 /** Loads the selection model configuration, failing as `stage_models_invalid`. */
 function selectionModels(projectRoot) {

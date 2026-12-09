@@ -18,7 +18,8 @@
  * cp, linkSync, link, renameSync, rename, and the target of symlinkSync, symlink), so each path is appended to that log
  * once, and so is its real path when a symbolic link leads elsewhere (process.loadEnvFile records its file too); the coverage command reports the repository paths
  * among them as the test's `reads`, and a later gate reruns the test when one of them, or a path under a directory it
- * listed, changed (#778). A copied source that is a directory or a relative symlink target names no single file, and
+ * listed, changed (#778). A recursive listing also appends its directory prefixed with `*`, because a recursive walk of
+ * a directory above the repository depends on every repository path, which no list of reads can name. A copied source that is a directory or a relative symlink target names no single file, and
  * fs.glob names a pattern, and module.findPackageJSON reads the package.json files it looks at without a wrapped fs call:
  * each creates the marker file above, so the test is reported with `dependenciesKnown: false` and never reused.
  * cluster.fork creates it too. A file read through neither fs nor a call named here (such as a node:sqlite database)
@@ -103,11 +104,21 @@ if (readsLog) {
   const recordTarget = (target) => {
     if (typeof target === 'string' && !path.isAbsolute(target)) mark(); else record(target);
   };
+  // A recursive listing (`{ recursive: true }`) records its directory once more, prefixed with `*`: the coverage command
+  // reads a recursive walk of a directory holding the repository as unknown reads.
+  const recordListing = (target, options) => {
+    const file = options !== null && typeof options === 'object' && options.recursive ? absolute(target) : null;
+    if (file !== null && !recording) {
+      recording = true;
+      try { append(`*${file}`); } finally { recording = false; }
+    }
+    record(target);
+  };
   const wrap = (owner, name, note = record) => {
     const original = owner[name];
     if (typeof original !== 'function') return;
     const call = function call(target, ...args) {
-      note(target);
+      note(target, ...args);
       return original.call(this, target, ...args);
     };
     // Own properties such as realpathSync.native and util.promisify.custom stay reachable through the wrapper.
@@ -119,9 +130,10 @@ if (readsLog) {
   // Reads, opens, existence and stat checks, directory listings, resolutions and watches each record the path they
   // name; a listed directory stands for every path under it, so a file added to it later reruns the test.
   const NAMED = ['readFile', 'open', 'stat', 'lstat', 'access', 'readdir', 'opendir', 'realpath', 'readlink', 'statfs', 'watch'];
+  const noteOf = (name) => (['readdir', 'opendir', 'readdirSync', 'opendirSync'].includes(name) ? recordListing : record);
   for (const name of [...NAMED, 'readFileSync', 'createReadStream', 'openSync', 'existsSync', 'statSync', 'lstatSync', 'accessSync',
-    'readdirSync', 'opendirSync', 'exists', 'realpathSync', 'readlinkSync', 'statfsSync', 'watchFile', 'openAsBlob']) wrap(fs, name);
-  for (const name of NAMED) wrap(fs.promises, name);
+    'readdirSync', 'opendirSync', 'exists', 'realpathSync', 'readlinkSync', 'statfsSync', 'watchFile', 'openAsBlob']) wrap(fs, name, noteOf(name));
+  for (const name of NAMED) wrap(fs.promises, name, noteOf(name));
   wrap(fs.realpathSync, 'native');
   wrap(fs.realpath, 'native');
   for (const name of ['copyFileSync', 'copyFile', 'cpSync', 'cp', 'linkSync', 'link', 'renameSync', 'rename']) wrap(fs, name, recordSource);

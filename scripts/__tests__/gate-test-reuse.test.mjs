@@ -422,6 +422,8 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     ['loads it as an env file through process.loadEnvFile', `process.loadEnvFile(${JSON.stringify('PROBE')});process.stdout.write("e")`, 'e'],
     ['reads a file through a symbolic link outside its directory, whose real path is recorded', `const fs=require("node:fs"),l=${JSON.stringify('PROBE')}+".link";fs.symlinkSync(${JSON.stringify('PROBE')},l);fs.readFileSync(l);fs.rmSync(l);process.stdout.write("y")`, 'y'],
     ['lists its directory through fs.promises.opendir', `const path=require("node:path");require("node:fs/promises").opendir(path.dirname(${JSON.stringify('PROBE')})).then((d)=>d.close()).then(()=>process.stdout.write("l"))`, 'l', true],
+    // A recursive listing is logged once more with a `*` prefix, so a walk of a directory above the repository is unknown.
+    ['lists its directory recursively through readdirSync', `const path=require("node:path");process.stdout.write(String(require("node:fs").readdirSync(path.dirname(${JSON.stringify('PROBE')}),{recursive:true}).length>0))`, 'true', 'recursive'],
   ])('@SCN004 has the repository coverage command record a file a test %s, so its report names the file it read', (_name, code, output, directory = false) => {
     const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-reads-'));
@@ -433,7 +435,9 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
       { encoding: 'utf8', env: { ...process.env, NMG_SDLC_FILE_READS_LOG: log } });
     expect(run.status).toBe(0);
     expect(run.stdout).toBe(output);
-    expect(fs.readFileSync(log, 'utf8').split('\n')).toContain(directory ? dir : read);
+    const logged = fs.readFileSync(log, 'utf8').split('\n');
+    expect(logged).toContain(directory ? dir : read);
+    if (directory === 'recursive') expect(logged).toContain(`*${dir}`);
   }, TIMEOUT);
 
   it.each([
@@ -468,7 +472,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(run.stderr).toContain('cannot be recorded');
   }, TIMEOUT);
 
-  it('@SCN004 has the repository coverage command read a lost reads log, a path under .git and the repository root as unknown reads', () => {
+  it('@SCN004 has the repository coverage command read a lost reads log, a path under .git, the repository root and a recursive listing above it as unknown reads', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-log-'));
     roots.push(dir);
     const log = path.join(dir, 'reads.log');
@@ -482,6 +486,11 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     // A recorded repository path holding a backslash is no path a report's reads may name, so the test's reads are unknown
     // rather than a report the gate refuses whole.
     fs.appendFileSync(log, `${path.join(repoDir, 'fixtures\\x')}\n`);
+    expect(readPaths(log)).toBeNull();
+    // A plain listing of a directory above the repository reads none of it; a recursive one walked every repository path.
+    fs.writeFileSync(log, `${path.dirname(repoDir)}\n*${path.join(repoDir, 'src')}\n${path.join(repoDir, 'src')}\n`);
+    expect(readPaths(log)).toEqual(['src']);
+    fs.appendFileSync(log, `*${path.dirname(repoDir)}\n${path.dirname(repoDir)}\n`);
     expect(readPaths(log)).toBeNull();
   });
 
@@ -736,6 +745,27 @@ describe('@SCN005 reused coverage is checked as strictly as a full run (#778 AC5
     expect(coverageArgs(root)).toEqual(['tests/app.test.js']);
     expect(second.ceiling).not.toBeNull();
     expect(second.selection.rejection).toMatchObject({ reasonCode: 'selection_uncovered', uncovered: ['src/a.mjs:2'] });
+  }, TIMEOUT);
+
+  it('@SCN005 checks a file only a reused test hits by the non-blank-line rule when the record has no executable lines but this run\'s report has them', async () => {
+    const root = await project({ baseline: { 'tests/other.test.js': '// other\n' } });
+    change(root, 'src/a.mjs', 'a();\n');
+    change(root, 'src/b.mjs', 'b();\nb2();\n');
+    answer = { mode: 'selected', tests: TWO, surfaces: ['app'] };
+    // The first report names no executable lines, so its record keeps none; app hits src/b.mjs:2 and other src/b.mjs:1.
+    fs.writeFileSync(path.join(root, 'coverage-report.json'), JSON.stringify({ version: 1,
+      tests: [testEntry('tests/app.test.js', ['src/a.mjs:1', 'src/b.mjs:2']), testEntry('tests/other.test.js', ['src/b.mjs:1'])] }));
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    // app runs again and no longer reaches src/b.mjs; this run's executable lines name only the file it loaded. The
+    // reused other test is the only one hitting src/b.mjs, whose unhit changed line fails as a full run would fail it.
+    change(root, 'src/a.mjs', 'a2();\n');
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1']), testEntry('tests/other.test.js', ['src/b.mjs:1'])], ['src/a.mjs:1']);
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.selection.reuse).toMatchObject({ doubt: null, run: ['tests/app.test.js'] });
+    expect(coverageArgs(root)).toEqual(['tests/app.test.js']);
+    expect(second.ceiling).not.toBeNull();
+    expect(second.selection.rejection).toMatchObject({ reasonCode: 'selection_uncovered', uncovered: ['src/b.mjs:2'] });
   }, TIMEOUT);
 
   it('@SCN005 passes when the rerun test hits the changed line of a file only a reused hit knew', async () => {

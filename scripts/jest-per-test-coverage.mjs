@@ -23,7 +23,7 @@
  * - `dependenciesKnown`: reported on every test only when NMG_SDLC_COVERAGE_DEPENDENCIES=1, which only a gate that
  *   reads the key sets. `false` when the test started a child process, a worker thread or a cluster worker, copied a
  *   directory, made a relative symlink, used fs.glob, failed to resolve a relative module, listed or checked the
- *   repository root, touched a path under .git (git state changes with every head), or when its reads log is missing
+ *   repository root, listed a directory above it recursively, touched a path under .git (git state changes with every head), or when its reads log is missing
  *   or held a path that could not be recorded (scripts/jest-child-process-probe.cjs, loaded as a Jest setup file, and
  *   scripts/jest-resolve-probe.cjs, loaded as the Jest resolver, record these): V8 coverage sees only the Jest process,
  *   so such a test's `lines` may miss code it runs, and no later gate reuses it (#778). `true` otherwise: it
@@ -31,7 +31,7 @@
  * - `reads`: the sorted repository-relative paths the test read as text, opened, checked, listed, resolved, watched,
  *   copied, linked or renamed through fs (and their real paths), and every module file Jest resolved for it, recorded
  *   by the setup file and the resolver (see scripts/jest-child-process-probe.cjs for the calls), plus the files of this
- *   command itself (TOOL_FILES: this file, its probes, the Jest configuration and the modules they load, and the
+ *   command itself (toolFiles(): this file, its probes, the Jest configuration and the modules they load, and the
  *   scripts/ package files), so a change to how coverage is collected reruns every test. A source a test reads without
  *   importing it leaves no coverage line, so a later gate reruns the test when one of these paths changed, or a path
  *   under a directory it listed (#778). Files outside the repository, under node_modules, or whose path holds a colon
@@ -128,7 +128,7 @@ function blankLines(absolute) {
 
 /** The sorted repository-relative paths of a reads log, without node_modules or colon paths; [] when none. A path the
  * log names that is the repository root itself (a test that listed or checked the whole repository) depends on every
- * file, and a path under .git depends on git state, which changes with every head, and a path holding a backslash is no
+ * file, as does a recursive listing (a `*`-prefixed entry) of the root or a directory above it, and a path under .git depends on git state, which changes with every head, and a path holding a backslash is no
  * repository-relative path a report may name: no path list can say any of them, so the answer is then null, and the
  * test is reported with `dependenciesKnown: false`. So is a log that cannot be read: the setup file creates it as it
  * loads, so a missing log means the reads were lost (#778). */
@@ -142,6 +142,12 @@ export function readPaths(log, root = repoRoot) {
   const files = new Set();
   for (const absolute of text.split('\n')) {
     if (!absolute) continue;
+    // `*<directory>` is a recursive listing, also logged as a plain path: one of a directory holding the repository
+    // walked every repository path.
+    if (absolute.startsWith('*')) {
+      if (!isOutside(path.relative(absolute.slice(1), root))) return null;
+      continue;
+    }
     const relative = path.relative(root, absolute);
     if (!relative) return null;
     if (isOutside(relative)) continue;
