@@ -978,7 +978,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           // A validation carried whole ran no test in this gate, so it records no per-test reuse.
           if (ahead && selectionCarries(validation, ahead)) return carried(validation, ahead, selectionOnly);
           // An opted-in validation the reuse plan leaves nothing to run (#778) stands on its earlier passed result, which the
-          // plan checked to exist; it records that it ran none of the selected tests.
+          // plan checked to exist; it records that it ran none of the selected tests. The carry above normally takes this
+          // case first (a plan runs nothing only when no counted path changed), so this guard only keeps a validation from
+          // being started with no test ids, which would run its whole suite.
           if (reuseOnly(validation)) return carried(validation, prior.get(validation.id), recorded);
           const earlier = prior.get(validation.id);
           if (earlier && (validation.provider === "builtin.command" || !String(validation.provider).startsWith("builtin."))

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { testReusePath } from '../../src/sdlc-test-reuse.mjs';
+import { matches } from '../../src/sdlc-glob.mjs';
 import { CHILD_PROCESS_MARKER_ENV, FILE_READS_LOG_ENV, jestArguments, main as coverageMain, readPaths, runJest, toolFiles } from '../jest-per-test-coverage.mjs';
 
 const scriptsDir = fileURLToPath(new URL('..', import.meta.url));
@@ -136,6 +137,22 @@ describe('@SCN001 a changed fallback path outside a validation\'s declared paths
     expect(ranIds()).not.toContain('web.tests');
     expect(explained[0].split('\n')).toContain(`  web.tests: carried: passed at ${first.identity.headSha}, nothing it depends on changed`);
   }, TIMEOUT);
+});
+
+describe('@SCN001 this repository declares the toolchain files its path-scoped validations run under (#778 AC1)', () => {
+  // A changed fallback path now stops only the carries of the validations that declare it, so each path-scoped validation
+  // of this repository names the lockfile, runner configuration and imported files it runs under.
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoDir, 'steering', 'manifest.json'), 'utf8'));
+  const include = (id) => manifest.validations.find((entry) => entry.id === id).when.include;
+  it.each([
+    ['repository.skill-inventory-tests', ['scripts/package.json', 'scripts/package-lock.json', 'scripts/jest.config.mjs',
+      'scripts/jest-global-setup.mjs', 'scripts/jest-global-teardown.mjs', 'scripts/plugin-controller-path.mjs']],
+    ['repository.skill-inventory', ['scripts/plugin-controller-path.mjs']],
+    ['repository.skill-inventory-fresh', ['scripts/plugin-controller-path.mjs']],
+    ['repository.plugin-tests', ['tsconfig.json', 'hooks/register.test.ts', 'src/execute-host.mjs', 'src/stage-models.mjs']],
+  ])('@SCN001 %s depends on the files its command runs under', (id, files) => {
+    for (const file of files) expect([id, file, matches(file, include(id))]).toEqual([id, file, true]);
+  });
 });
 
 describe('@SCN002 a validation that declares nothing runs again (#778 AC2)', () => {
@@ -803,6 +820,25 @@ describe('@SCN008 the preview and the artifact list the reuse (#778 AC7)', () =>
     const artifact = await verify(root, { verificationRunId: 'run-2' });
     expect(artifact.selection.reuse).toEqual(reuse);
     expect(ranWith(root)).toEqual(['tests/app.test.js']);
+  }, TIMEOUT);
+
+  it('@SCN008 names the head each reused test passed at in the validation reason, not only the carry head', async () => {
+    const root = await gatedProject();
+    const first = await verify(root);
+    expect(first.ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a3();\n');
+    const previewed = await verify(root, { previewOnly: true });
+    expect(previewed.preview.reuse).toMatchObject({ fromHeadSha: second.identity.headSha,
+      reused: [{ test: 'tests/other.test.js', fromHeadSha: first.identity.headSha }] });
+    expect(previewed.explanation.split('\n')).toEqual(expect.arrayContaining([
+      `    tests/other.test.js: reused from ${first.identity.headSha}`,
+      `  unit.tests: runs 1 of the 2 selected test(s); 1 reused from ${first.identity.headSha}`,
+    ]));
   }, TIMEOUT);
 
   it('@SCN008 names an afterCoverage validation as running every selected test, and never shows an implement-left validation as carried', async () => {

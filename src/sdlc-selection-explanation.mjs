@@ -74,7 +74,10 @@ export function validationReasons({ runtime, paths, applies, selection = null, s
       // Tests the reuse plan does not rerun are passed at an earlier head; a validation that reruns none passes without a run.
       if (reuse && !reuse.doubt && validation.afterCoverage !== true) {
         const ran = reuse.run.length;
-        return entry(`runs ${ran} of the ${selection.tests.length} selected test(s); ${reuse.reused.length} reused from ${reuse.fromHeadSha}`, ran > 0, ran === 0);
+        // Each reused test keeps the head it passed at, so the reason names every such head, not only the carry head.
+        const heads = [...new Set(reuse.reused.map((kept) => kept.fromHeadSha ?? reuse.fromHeadSha))];
+        const from = heads.length ? heads.join(", ") : reuse.fromHeadSha;
+        return entry(`runs ${ran} of the ${selection.tests.length} selected test(s); ${reuse.reused.length} reused from ${from}`, ran > 0, ran === 0);
       }
       // An `afterCoverage` validation waits behind the selection checks of a selected run.
       const waits = validation.afterCoverage === true && selection.mode === "selected";
