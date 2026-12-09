@@ -2,19 +2,17 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { canonicalJson, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
+import { canonicalJson, DEFAULT_ENVIRONMENT_EXIT_CODES, DEFAULT_ENVIRONMENT_RETRIES, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
 import { acquireHeavySlot } from "./heavy-pool.mjs";
 import { globRegex, matches } from "./sdlc-glob.mjs";
-import { explainSelection, selectionPreview } from "./sdlc-selection-explanation.mjs";
-import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, testIdPath, unaccountedPaths, fallbackPathsOf, versionOnlyBetween, versionOnlyChanges } from "./sdlc-test-selection.mjs";
-import { carryTestReuse, planTestReuse, readTestReuse, removeTestReuse, writeTestReuse } from "./sdlc-test-reuse.mjs";
-import { StageModelsError } from "./stage-models.mjs";
-import { loadStageModels } from "./stage-models-file.mjs";
-import { COVERAGE_ALL_ENV, COVERAGE_DEPENDENCIES_ENV, COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
+import { fallbackPathsOf, rebaseTestId, selectionLines, selectTests, testIdPath } from "./sdlc-test-selection.mjs";
+import { contentIds, dependencyDigest, readTestMap, readTestResults, recordTestMap, recordTestResults, testDependencies } from "./sdlc-test-map.mjs";
+import { COVERAGE_ALL_ENV, COVERAGE_DEPENDENCIES_ENV, COVERAGE_OUTPUT_ENV, createCoverageOutput, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput } from "./test-coverage.mjs";
 import { CANCEL_GRACE_MS, terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from "./process-supervision.mjs";
 
 const SAFE_ENV = ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
-const RESULT_STATUSES = new Set(["passed", "failed", "incomplete", "skipped", "not_applicable"]);
+// `environment_failed`: the machine, not the change, failed (#797); the gate remediates and retries it in place.
+const RESULT_STATUSES = new Set(["passed", "failed", "incomplete", "skipped", "not_applicable", "environment_failed"]);
 // An implement-stage entry for a `preparedBy: "verify"` validation: not run, not a result, and it caps nothing.
 const LEFT_FOR_VERIFY = "left_for_verify";
 // The artifact warning of a manifest that registers no validation: the gate passes with nothing run, and says so.
@@ -55,26 +53,6 @@ const COVERAGE_LOG_ID = "coverage-command";
 // Terminal escape sequences (CSI colour and cursor codes, OSC hyperlinks and titles, other two-byte escapes) and the
 // control bytes other than tab and line breaks, left out of the lines a summary quotes and the failure lines.
 const TERMINAL_CODE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-// The failed result of a coverage command that did not pass. Its log is `<logDir>/coverage-command.log`: the status, the
-// stdout tail, then the stderr tail behind a line that counts the bytes cut before it. The summary names the log, then
-// up to the last 5 non-empty stderr lines (split at every line break or lone carriage return, without terminal codes),
-// at most 1000 characters of them, keeping the end and never starting inside a surrogate pair. The log and the stderr
-// part are left out when they are empty or unwritable. `failures` holds the test failure lines of the logged output
-// (the stdout tail, never a whole oversized report, and the stderr tail), without terminal codes.
-function coverageFailure({ projectRoot, logDir, reason, status, stdout, stderr, stderrTruncated }) {
-  const cut = stderrTruncated > 0 ? `[truncated ${stderrTruncated} bytes]\n` : "";
-  const outTail = tailBounded(stdout);
-  const artifact = writeCommandLog({ projectRoot, logDir, validationId: COVERAGE_LOG_ID }, outTail, `${cut}${stderr}`,
-    `== status ==\n${status}\n`);
-  const plainErr = stderr.replace(TERMINAL_CODE, "");
-  const tail = plainErr.split(/\r\n|\r|\n/).filter((line) => line.trim() !== "").slice(-5).join(" | ").slice(-1000).replace(/^[\udc00-\udfff]/, "");
-  return { status: "failed", summary: `coverage_failed: ${reason}${artifact ? `; log: ${artifact}` : ""}${tail ? `; stderr: ${tail}` : ""}`, artifact,
-    failures: extractFailures(`${outTail.replace(TERMINAL_CODE, "")}\n${plainErr}`) };
-}
-// Removes the log an earlier failed coverage command left, so the directory holds only this run's log.
-function removeCoverageLog(projectRoot, logDir) {
-  try { rmSync(resolve(projectRoot, `${logDir}/${COVERAGE_LOG_ID}.log`), { force: true }); } catch { /* a stale log is only noise */ }
-}
 function fail(reasonCode, detail = "") { throw new SteeringError(reasonCode, detail); }
 function git(projectRoot, args, allowFailure = false) {
   // Dirty identity hashes full binary diffs; the default 1 MiB buffer rejects ordinary large changes.
@@ -128,9 +106,11 @@ export function evaluateCondition(when, { projectRoot, paths }) {
   if (when.kind === "glob_exists") return walk(resolve(projectRoot, when.root)).some((path) => globRegex(when.pattern).test(path));
   fail("steering_condition_invalid");
 }
+// Every spec shape counts (#824): the one-file `spec.md`, or a feature's documents, whichever exist.
+const SPEC_FILES = ["design.md", "feature.gherkin", "requirements.md", "spec.md", "tasks.md"];
 function specHash(specDir) {
-  const files = ["design.md", "feature.gherkin", "requirements.md", "tasks.md"];
-  return hash(files.map((name) => `${name}\0${readFileSync(join(specDir, name))}`).join("\0"));
+  if (!specDir) return null;
+  return hash(SPEC_FILES.filter((name) => existsSync(join(specDir, name))).map((name) => `${name}\0${readFileSync(join(specDir, name))}`).join("\0"));
 }
 function hashUntrackedPath(projectRoot, relativePath) {
   const absolute = resolve(projectRoot, relativePath);
@@ -213,6 +193,8 @@ function commandProvider(request) {
     if (request.signal?.aborted) return resolveResult(resultEnvelope("incomplete", "command cancelled", request.identity));
     const childEnv = Object.fromEntries(SAFE_ENV.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
     for (const key of env) if (process.env[key] !== undefined) childEnv[key] = process.env[key];
+    // The gate's own variables: where to write case results and which cases to run (#799).
+    Object.assign(childEnv, request.extraEnv ?? {});
     let stdout = ""; let stderr = ""; let settled = false; let terminalOverride = null;
     let child;
     const settle = (result) => {
@@ -222,9 +204,10 @@ function commandProvider(request) {
       resolveResult(result);
     };
     const failureLines = () => extractFailures(`${stdout}\n${stderr}`);
-    const evidence = (summary) => [{
+    const evidence = (summary, exitCode = null) => [{
       kind: "command",
       summary,
+      exitCode,
       artifact: writeCommandLog(request, stdout, stderr),
       headSha: request.identity.headSha,
       stdout: tailBounded(stdout),
@@ -264,7 +247,7 @@ function commandProvider(request) {
     });
     const completed = (code, signal) => {
       if (typeof code === "number") {
-        return resultEnvelope(code === 0 ? "passed" : "failed", named(`command exited ${code}`), request.identity, evidence(`${program} ${args.join(" ")} exited ${code}${signal ? ` (${signal})` : ""}`));
+        return resultEnvelope(code === 0 ? "passed" : "failed", named(`command exited ${code}`), request.identity, evidence(`${program} ${args.join(" ")} exited ${code}${signal ? ` (${signal})` : ""}`, code));
       }
       if (signal) {
         return resultEnvelope("failed", named(`command exited by signal ${signal}`), request.identity, evidence(`${program} ${args.join(" ")} exited by signal ${signal}`));
@@ -397,86 +380,6 @@ function writeVerificationArtifact(root, issue, artifact) {
   writeFileSync(temporary, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
   renameSync(temporary, path);
 }
-/** A request as the artifact records it, without the run id: two runs of one unchanged tree compare equal. */
-function comparableRequest(request) {
-  const { changedPaths: _changedPaths, verification, ...rest } = request;
-  return canonicalJson({ ...rest, verification: verification ? { issue: verification.issue, specPath: verification.specPath } : null });
-}
-/**
- * The passed results of the last pre-merge run of `key`, by validation id. A result is reused only for an identical
- * request: the same head, working tree, spec, steering, validation configuration, command arguments and selection.
- */
-function priorPassedResults(root, key) {
-  const passed = new Map();
-  try {
-    const artifact = JSON.parse(readFileSync(join(root, ".nmg-sdlc", "verification", `${key}.json`), "utf8"));
-    if (artifact?.schemaVersion !== 1 || artifact.runtimeError || !Array.isArray(artifact.results)) return passed;
-    for (const entry of artifact.results) {
-      if (entry?.applicable === true && entry.effectiveStatus === "passed" && entry.result?.status === "passed" && entry.request
-        && Array.isArray(entry.result.evidence) && entry.result.evidence.length) {
-        passed.set(entry.id, { entry, generatedAt: entry.reused?.generatedAt ?? artifact.generatedAt ?? null });
-      }
-    }
-  } catch {}
-  return passed;
-}
-/** A selection without the per-test reuse plan of the run that recorded it (#778). */
-function withoutReuse({ reuse: _reuse, ...selection }) {
-  return selection;
-}
-/**
- * What a pre-merge run may carry forward from the last record of `key`: that record was written at a clean ancestor of
- * the clean current head, for the same spec and steering. `paths` are the paths that differ between the two heads and
- * could matter to a validation: documentation (`docPaths`), the verification report, `.nmg-sdlc/` files and files
- * whose whole change is the project version step are left out. Null when nothing can be carried.
- */
-function carryContext(root, key, runtime, specDir) {
-  try {
-    const artifact = JSON.parse(readFileSync(join(root, ".nmg-sdlc", "verification", `${key}.json`), "utf8"));
-    if (artifact?.schemaVersion !== 1 || artifact.runtimeError || !Array.isArray(artifact.results)) return null;
-    if (artifact.tier !== undefined && artifact.tier !== "pre-merge") return null;
-    const fromHeadSha = artifact.identity?.headSha;
-    const head = git(root, ["rev-parse", "HEAD"]).stdout.trim();
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(fromHeadSha ?? "") || fromHeadSha === head) return null;
-    if (artifact.identity.steeringHash !== runtime.steeringHash || artifact.identity.specHash !== specHash(specDir)) return null;
-    if (dirtyIdentity(root).treeState !== "clean") return null;
-    if (git(root, ["merge-base", "--is-ancestor", fromHeadSha, "HEAD"], true).status !== 0) return null;
-    const changed = git(root, ["diff", "--name-only", "--no-renames", "-z", fromHeadSha, "HEAD"]).stdout.split("\0")
-      .filter(Boolean).map((path) => path.split("\\").join("/"));
-    const report = `${relative(root, resolve(specDir)).split("\\").join("/")}/verification-report.md`;
-    const traced = changed.filter((path) => !path.startsWith(".nmg-sdlc/") && path !== report);
-    const candidates = traced.filter((path) => !matches(path, runtime.selection?.docPaths ?? []));
-    const versionOnly = versionOnlyBetween(root, fromHeadSha, head, candidates);
-    const paths = candidates.filter((path) => !versionOnly.includes(path)).sort();
-    // `untraced`: the documentation and version-only files changed since, which no carry counts but a test may read as
-    // input data, so the per-test reuse plan must still place them (#778).
-    return { fromHeadSha, artifact, changedSince: changed.sort(), paths, untraced: traced.filter((path) => !paths.includes(path)).sort() };
-  } catch { return null; }
-}
-/**
- * The repository files that configure the per-test coverage command (#778): steering/test-coverage.json and each file
- * its coverage `program` or `args` names, whole or after an option's `=`. A change to one may change how every test's coverage is collected, so the
- * reuse plan reruns every selected test after it. A missing or invalid configuration names only its own file.
- */
-function coverageConfigurationPaths(root) {
-  const paths = new Set(["steering/test-coverage.json"]);
-  try {
-    const { config, missing } = loadTestCoverageConfig(root);
-    if (!missing) {
-      // An option may carry its file after `=` (`--config=jest.cov.config.js`), so that value is checked as well.
-      const values = [config.coverage.program, ...config.coverage.args].filter((value) => typeof value === "string" && value)
-        .flatMap((value) => (value.includes("=") ? [value, value.slice(value.indexOf("=") + 1)] : [value]));
-      for (const value of values) {
-        if (!value) continue;
-        const absolute = resolve(root, value);
-        const path = relative(root, absolute).split("\\").join("/");
-        if (!path || path === ".." || path.startsWith("../") || /^[a-zA-Z]:/.test(path)) continue;
-        try { if (statSync(absolute).isFile()) paths.add(path); } catch {}
-      }
-    }
-  } catch {}
-  return paths;
-}
 function setupIdentity(root, specDir, runtime) {
   let headSha = null;
   let currentSpecHash = null;
@@ -488,75 +391,6 @@ function setupIdentity(root, specDir, runtime) {
 export function runsInTier(tiered, validation, tier) {
   return !tiered || validationTier(validation) === tier;
 }
-/** A `---`/`+++` header path: C-style quoted names are unquoted; a name holding a space ends in a TAB. */
-function headerPath(text) {
-  const value = text.endsWith("\t") ? text.slice(0, -1) : text;
-  if (!value.startsWith('"') || !value.endsWith('"') || value.length < 2) return value;
-  const escapes = { n: 10, t: 9, '"': 34, "\\": 92, a: 7, b: 8, f: 12, r: 13, v: 11 };
-  const bytes = [];
-  for (let index = 1; index < value.length - 1;) {
-    const char = value[index];
-    if (char !== "\\") { bytes.push(...Buffer.from(char, "utf8")); index += 1; continue; }
-    const next = value[index + 1] ?? "";
-    if (/^[0-7]{3}$/.test(value.slice(index + 1, index + 4))) { bytes.push(Number.parseInt(value.slice(index + 1, index + 4), 8)); index += 4; continue; }
-    bytes.push(escapes[next] ?? next.charCodeAt(0));
-    index += 2;
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-/**
- * New-side numbers of the added lines per path of `git diff --src-prefix=a/ --dst-prefix=b/` output. Only `+` lines
- * count, so context lines inside a hunk never do. A `+++` line is a header only after a `---` line outside a hunk, so
- * an added content line beginning `++ ` is never read as one.
- */
-function parseChangedLines(diff) {
-  const lines = new Map();
-  let current = null;
-  let header = true;
-  let sawOld = false;
-  let next = 0;
-  for (const line of String(diff).split("\n")) {
-    if (line.startsWith("diff --git ")) { header = true; sawOld = false; current = null; continue; }
-    if (header && line.startsWith("--- ")) { sawOld = true; continue; }
-    if (header && sawOld && line.startsWith("+++ ")) {
-      const target = headerPath(line.slice(4));
-      current = target === "/dev/null" ? null : target.replace(/^b\//, "");
-      if (current && !lines.has(current)) lines.set(current, new Set());
-      sawOld = false;
-      continue;
-    }
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (hunk) { header = false; next = Number(hunk[1]); continue; }
-    if (header || !current) continue;
-    if (line.startsWith("+")) { lines.get(current).add(next); next += 1; }
-    else if (line.startsWith(" ")) next += 1;
-  }
-  return lines;
-}
-/** Changed working-tree lines per path since the merge base with `baseRef`; an untracked file changes every line. */
-function changedLines(projectRoot, baseRef) {
-  const mergeBase = git(projectRoot, ["merge-base", baseRef, "HEAD"]).stdout.trim();
-  // Fixed prefixes and hunk context override any diff.mnemonicPrefix, diff.noprefix, prefix or diff.interHunkContext configuration.
-  // Renames are detected, so a moved file's changed lines are only the lines the move edited, not every line it holds.
-  const lines = parseChangedLines(git(projectRoot, ["-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff",
-    "--find-renames", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", mergeBase]).stdout);
-  const status = git(projectRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]).stdout;
-  for (const entry of status.split("\0")) {
-    if (!entry.startsWith("?? ")) continue;
-    const path = entry.slice(3);
-    try {
-      // A symlink or other non-file entry is never followed into its target, and a file too large to be source is
-      // left to path accounting.
-      const stat = lstatSync(resolve(projectRoot, path));
-      if (!stat.isFile() || stat.size > MAX_UNTRACKED_FILE_BYTES) continue;
-      const count = readFileSync(resolve(projectRoot, path), "utf8").split("\n").length;
-      lines.set(path, new Set(Array.from({ length: count }, (_, index) => index + 1)));
-    } catch {}
-  }
-  return lines;
-}
-/** The most entries a result's coverage lists keep; the full counts are recorded beside them. */
-const MAX_COVERAGE_ENTRIES = 200;
 const COVERAGE_TIMEOUT_MS = 60 * 60 * 1000;
 /** The most coverage-report bytes read; a larger report fails the coverage check. */
 const MAX_COVERAGE_OUTPUT = 256 * 1024 * 1024;
@@ -631,567 +465,452 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
-/**
- * The coverage check: runs the project's per-test coverage command for the selected tests (in the heavy-job pool when
- * steering/test-coverage.json marks the command `heavy`) and
- * returns `{ status: "skipped" | "failed" | "incomplete" | "checked", summary?, reported?, uncovered?, coverage? }`.
- * Without a valid steering/test-coverage.json nothing is coverage-accounted and nothing fails; the skipped summary
- * names the file's state. The command runs only the selected tests, so the lines every test of its report hits count
- * as hit, whatever form the selected ids take; `testFiles` holds the `file` of each report test.
- */
-async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests, envKeys, runCoverage, acquireSlot, signal, limits = {}, reused = null }) {
-  const { timeoutMs = COVERAGE_TIMEOUT_MS, maxOutputBytes = MAX_COVERAGE_OUTPUT } = limits;
-  let config;
-  try {
-    const loaded = loadTestCoverageConfig(projectRoot);
-    if (loaded.missing) return { status: "skipped", summary: "coverage_skipped: steering/test-coverage.json is missing" };
-    config = loaded.config;
-  } catch (error) {
-    return { status: "skipped", summary: `coverage_skipped: steering/test-coverage.json is invalid: ${String(error.message).slice(0, 300)}` };
-  }
+// --- The gate (#820, #797, #799, #801) ------------------------------------------------------------------------------
+
+/** The environment variable naming the file a command writes its per-case results to (#799). */
+export const CASE_RESULTS_ENV = "NMG_SDLC_CASE_RESULTS";
+/** The environment variable naming the cases a command runs, one id per line (#799). */
+export const ONLY_CASES_ENV = "NMG_SDLC_ONLY_CASES";
+const ENVIRONMENT_BACKOFF_MS = [10_000, 30_000, 60_000, 60_000, 60_000];
+const pause = (ms) => new Promise((resolveSleep) => { setTimeout(resolveSleep, ms); });
+
+function readJsonFile(path) {
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
+}
+/** The previous artifact of `key`, for carrying results and case plans; null when unreadable. */
+function priorArtifact(root, key) {
+  const artifact = readJsonFile(join(root, ".nmg-sdlc", "verification", `${key}.json`));
+  return artifact?.schemaVersion === 1 && !artifact.runtimeError && Array.isArray(artifact.results) ? artifact : null;
+}
+/** The paths that differ between `fromHead` and the working tree, or null when `fromHead` is not an ancestor. */
+function changedSince(root, fromHead) {
+  if (!/^[0-9a-f]{40}$/.test(fromHead ?? "")) return null;
+  if (git(root, ["merge-base", "--is-ancestor", fromHead, "HEAD"], true).status !== 0) return null;
+  const committed = git(root, ["diff", "--name-only", "--no-renames", "-z", fromHead, "HEAD"]).stdout.split("\0");
+  const dirty = porcelainPaths(git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]).stdout);
+  return [...new Set([...committed, ...dirty].filter(Boolean))].filter((path) => !path.startsWith(".nmg-sdlc/")).sort();
+}
+/** A case results file `{ version: 1, cases: [{ id, status, sources? }] }`, or null. */
+function readCaseResults(path) {
+  const value = readJsonFile(path);
+  if (value?.version !== 1 || !Array.isArray(value.cases)) return null;
+  const cases = value.cases.filter((item) => item && typeof item.id === "string" && item.id && ["passed", "failed", "skipped"].includes(item.status))
+    .map((item) => ({ id: item.id, status: item.status, sources: Array.isArray(item.sources) ? item.sources.filter((glob) => typeof glob === "string") : [] }));
+  return cases.length ? cases : null;
+}
+/** Whether a validation's result could change when `path` changes: its `changed_paths` condition and the sources of the
+ * surfaces bound to it. A validation that declares neither depends on every path. */
+function dependsOnPath(runtime, validation, path) {
+  const conditioned = validation.when.kind === "changed_paths";
+  const sources = runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).flatMap((surface) => surface.sources);
+  if (!conditioned && !sources.length) return true;
+  return (conditioned && matches(path, validation.when.include) && !(validation.when.exclude && matches(path, validation.when.exclude)))
+    || matches(path, sources);
+}
+/** The tests of a coverage report that failed: any outcome ending `:failed`, or a suite that did not run. */
+function failedReportTests(report) {
+  return report.tests.filter((test) => test.outcomes.some((outcome) => /:(failed|error)$/.test(outcome))).map((test) => test.id);
+}
+function runCoverageEnv(envKeys, extra) {
   const env = Object.fromEntries(SAFE_ENV.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
   for (const key of envKeys) if (process.env[key] !== undefined) env[key] = process.env[key];
-  // The gate reports only the selected tests: the whole-suite signal of the test-layer migration never reaches it.
-  delete env[COVERAGE_ALL_ENV];
-  // The fresh report holds the tests this run executed. With none to run (every selected test reused, #778) the command
-  // is not started and the report is empty.
-  let report = { tests: [], executableLines: null };
-  let held = null;
-  // The coverage command takes heavy-job capacity only when steering/test-coverage.json marks it `heavy` (true for the
-  // default cost, or a positive integer cost); an unmarked command starts at once.
-  const heavy = config.coverage.heavy;
-  if (tests.length && (heavy === true || Number.isSafeInteger(heavy))) {
-    try {
-      held = await acquireSlot({ label: `coverage (#${issue})`, projectRoot, issue: Number(issue), cost: heavy === true ? null : heavy, signal });
-    } catch (error) {
-      if (signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
-      return { status: "failed", summary: `coverage_failed: no heavy-job slot for the coverage command: ${String(error.message).slice(0, 300)}` };
-    }
-  }
-  let output = null;
-  try {
-    if (tests.length) {
-      output = createCoverageOutput();
-      env[COVERAGE_OUTPUT_ENV] = output.file;
-      // This gate reads `dependenciesKnown`, so the command may report it (#778).
-      env[COVERAGE_DEPENDENCIES_ENV] = "1";
-      const response = await runCoverage(config.coverage.program, config.coverage.args.concat(tests),
-        { cwd: projectRoot, env, timeout: timeoutMs, maxOutput: maxOutputBytes, signal });
-      // A failed command leaves its log in `logDir` and names it, with the end of its stderr, in the summary.
-      const failed = (reason, status) => coverageFailure({ projectRoot, logDir, reason, status, stdout: String(response?.stdout ?? ""),
-        stderr: String(response?.stderr ?? ""), stderrTruncated: response?.stderrTruncated ?? 0 });
-      if (response?.cancelled || signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
-      if (response?.timedOut) return failed(`coverage command timed out after ${timeoutMs / 1000} s`, `timed out after ${timeoutMs / 1000} s`);
-      if (response?.overflow) return failed(`coverage report exceeded ${maxOutputBytes} bytes`, `report exceeded ${maxOutputBytes} bytes`);
-      if (!response || response.error || response.status !== 0) {
-        if (response?.error) return failed(`coverage command failed: ${response.error.message}`, `start failed: ${response.error.message}`);
-        const exit = response?.status != null ? `exited ${response.status}` : response?.signal ? `ended by signal ${response.signal}` : "ended without an exit status";
-        return failed(`coverage command failed: ${exit}`, exit);
-      }
-      report = readCoverageRun({ outputFile: output.file, stdout: String(response.stdout ?? "") });
-    }
-  } catch (error) {
-    if (signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
-    return { status: "failed", summary: `coverage_failed: coverage report invalid: ${String(error.message).slice(0, 300)}` };
-  } finally {
-    held?.release();
-    if (output) removeCoverageOutput(output);
-  }
-  const lineOf = (entry) => { const at = entry.lastIndexOf(":"); return [entry.slice(0, at), Number(entry.slice(at + 1))]; };
-  // #778: the reused tests keep the coverage the earlier passed gate recorded, less every file changed since that head, so
-  // a changed file is covered only by a test this run executed, at its current positions. A test this run reports
-  // replaces a reused test of the same id.
-  const changedSince = new Set(reused?.changedSince ?? []);
-  const keptLines = (lines) => Object.fromEntries(Object.entries(lines ?? {}).filter(([file]) => !changedSince.has(file)));
-  const freshIds = new Set(report.tests.map((test) => test.id));
-  const reusedTests = (reused?.tests ?? []).filter((test) => !freshIds.has(test.id)).map((test) => ({ ...test, lines: keptLines(test.lines) }));
-  const merged = [...report.tests, ...reusedTests];
-  const hit = unionRanges("lines", merged.map((test) => test.lines));
-  // A fresh report without executable lines falls back to the non-blank-line rule for every changed line: the recorded
-  // set says nothing of a file only this run's tests loaded, so it is used alone only when no test ran fresh.
-  const freshExecutable = report.executableLines ?? null;
-  const reusedExecutable = reused?.executableLines ? keptLines(reused.executableLines) : null;
-  const executable = reusedExecutable === null ? freshExecutable
-    : freshExecutable !== null ? unionRanges("lines", [freshExecutable, reusedExecutable])
-      : report.tests.length ? null : reusedExecutable;
-  // A record without executable lines says nothing of the files only its reused tests hit: each such file the fresh set
-  // does not name is checked by the non-blank-line rule, as a full run would check its lines, and the record keeps no
-  // executable set, so the next gate applies the same rule.
-  const unknownExecutable = new Set(reusedExecutable === null && executable !== null
-    ? reusedTests.flatMap((test) => Object.keys(test.lines ?? {})).filter((file) => !Object.hasOwn(executable, file)) : []);
-  const reported = new Set([...Object.keys(hit), ...Object.keys(executable ?? {})]);
-  const testFiles = merged.map((test) => test.file);
-  const changed = changedLines(projectRoot, baseRef);
-  const changedList = [];
-  for (const path of paths.filter((candidate) => reported.has(candidate))) {
-    let text = null;
-    try { text = readFileSync(resolve(projectRoot, path), "utf8").split("\n"); } catch {}
-    for (const line of [...(changed.get(path) ?? [])].sort((a, b) => a - b)) {
-      const entry = `${path}:${line}`;
-      if (executable && !unknownExecutable.has(path) ? hasLine(executable, path, line) : (text && text[line - 1] !== undefined && text[line - 1].trim() !== "")) changedList.push(entry);
-    }
-  }
-  const isHit = (entry) => { const [file, line] = lineOf(entry); return hasLine(hit, file, line); };
-  const hitLines = changedList.filter((entry) => isHit(entry));
-  const uncovered = changedList.filter((entry) => !isHit(entry));
-  const capped = (list) => list.slice(0, MAX_COVERAGE_ENTRIES);
-  // `reportTests` and `executableLines` are what this run's coverage now holds: the record of the gate keeps them.
-  return { status: "checked", reported, testFiles, uncovered,
-    coverage: { changedLines: capped(changedList), hitLines: capped(hitLines), uncovered: capped(uncovered),
-      counts: { changedLines: changedList.length, hitLines: hitLines.length, uncovered: uncovered.length } },
-    reportTests: merged.map(({ id, file, lines, dependenciesKnown, reads }) => ({ id, file, lines, ...(typeof dependenciesKnown === "boolean" ? { dependenciesKnown } : {}),
-      ...(reads?.length ? { reads } : {}) })),
-    executableLines: unknownExecutable.size ? null : executable };
+  return { ...env, ...extra };
 }
-/** Loads the selection model configuration, failing as `stage_models_invalid`. */
-function selectionModels(projectRoot) {
-  try { return loadStageModels(projectRoot).config; } catch (error) {
-    if (error instanceof StageModelsError) fail("stage_models_invalid", error.message);
-    throw error;
-  }
-}
+
+/**
+ * Runs the steering validations of one gate and writes `.nmg-sdlc/verification/<issue>.json` (or `full.json`).
+ *
+ * Selection is deterministic (#820): the opted-in suites run the tests `selectTests` picks, through the project's
+ * per-test coverage command, so one run gives each test's result and its coverage; that coverage updates the repository's
+ * test map. A test whose dependencies have the content they had when it last passed is not run again. Validations run
+ * concurrently where steering allows (#801), machine failures are remediated and retried in place (#797), and commands
+ * that report cases rerun only failed and affected cases, retrying a failed case once (#799).
+ */
 export async function runSteeringValidations({ projectRoot, issue, specDir, baseRef = "main", verificationRunId = null, signal, spawnCommand,
-  tier: requestedTier = "pre-merge", acquireSlot = acquireHeavySlot, runCoverage = runCoverageCommand, runSelection, models, selectOnly = false,
-  limits = {}, reuse = true, onExplain = () => {}, stage = null, previewOnly = false } = {}) {
+  tier: requestedTier = "pre-merge", acquireSlot = acquireHeavySlot, runCoverage = runCoverageCommand, reuse = true, stage = null,
+  namedTests = {}, onExplain = () => {}, limits = {}, sleep = pause } = {}) {
   const root = resolve(projectRoot);
-  // The implement worker's run leaves each `preparedBy: "verify"` validation for verify, which prepares it; no other stage is named.
   const implementStage = stage === "implement";
-  // `pre-merge` runs the untiered and `change` validations; `full` runs only the `full` ones.
   const tier = requestedTier === "full" ? "full" : "change";
   const recordedTier = tier === "full" ? "full" : "pre-merge";
-  // A full run belongs to a commit, not an issue: it has no spec, no base to diff against, and ignores changed-path conditions.
   const whole = tier === "full" && (issue === undefined || issue === null);
   const key = whole ? "full" : issue;
-  // A preview answers the pre-merge gate of one issue: it runs no validation and writes no gate artifact.
-  const previewing = previewOnly === true;
-  if (previewing && (tier !== "change" || whole)) fail("invalid_arguments", "a gate preview covers the pre-merge gate of one issue");
+  const logDir = `.nmg-sdlc/verification/${key}`;
   let runtime;
   try {
     runtime = await loadSteeringRuntime(root);
-    // Read before this run overwrites the artifact. Only a pre-merge gate reuses: a full run is a deliberate rerun.
-    const prior = reuse && tier === "change" && !whole && !selectOnly ? priorPassedResults(root, key) : new Map();
-    // A passed result recorded at an ancestor head is carried forward when nothing it depends on changed since.
-    const carry = prior.size ? carryContext(root, key, runtime, specDir) : null;
-    // The per-test coverage record of that gate (#778), read before this run removes it.
-    const priorRecord = carry ? readTestReuse(root, key) : null;
     const startedAt = Date.now();
-    // A stale local default branch would count the default branch's newer commits as this change (#767).
     const diffBase = whole ? baseRef : freshestBaseRef(root, baseRef);
     const paths = whole ? [] : changedPaths(root, diffBase);
-    // A fallback path whose only change is the project version step is no change for the selection: it needs no
-    // test, surface or coverage. Conditions and the recorded changed paths still see it.
-    const versionOnly = whole || !runtime.selection ? []
-      : versionOnlyChanges(root, diffBase, paths.filter((path) => matches(path, fallbackPathsOf(runtime))));
-    const selectionPaths = versionOnly.length ? paths.filter((path) => !versionOnly.includes(path)) : paths;
+    const headSha = headShaOf(root);
+    const clean = dirtyIdentity(root).treeState === "clean";
+    const prior = !whole && reuse && tier === "change" ? priorArtifact(root, key) : null;
+    const sincePrior = prior ? (prior.identity?.headSha === headSha ? [] : changedSince(root, prior.identity?.headSha)) : null;
     const applies = (validation) => runsInTier(runtime.tiered, validation, tier)
       && ((whole && validation.when.kind === "changed_paths") || evaluateCondition(validation.when, { projectRoot: root, paths }));
-    // Prints the selection explanation through `onExplain` and returns it. A throw there never changes the gate's result.
-    const explain = (build) => { let text = null; try { text = build(); onExplain(text); } catch { /* printing is advisory */ } return text; };
-    const resultById = new Map();
-    const base = (validation) => ({ id: validation.id, provider: validation.provider, required: validation.required,
-      tier: validation.tier ?? null, selection: null });
+    const explain = (text) => { try { onExplain(text); } catch { /* printing is advisory */ } };
+    const base = (validation) => ({ id: validation.id, provider: validation.provider, required: validation.required, tier: validation.tier ?? null, selection: null });
     const verificationOf = () => (verificationRunId && !whole ? { runId: verificationRunId, issue: Number(issue),
-      specPath: relative(root, resolve(specDir)).split("\\").join("/") } : null);
-    const boundSources = (validation) => runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).flatMap((surface) => surface.sources ?? []);
-    // Whether a change to `path` could change the validation's result, by what the project declares for it: its
-    // `changed_paths` condition and the sources of its surfaces. A validation that declares neither depends on every path.
-    const dependsOn = (validation, path) => {
-      const conditioned = validation.when.kind === "changed_paths";
-      const sources = boundSources(validation);
-      if (!conditioned && !sources.length) return true;
-      return (conditioned && matches(path, validation.when.include) && !(validation.when.exclude && matches(path, validation.when.exclude)))
-        || matches(path, sources);
-    };
-    // A passed result of this validation, with this configuration, that ran on the clean tree of the carried head.
-    const earlierOf = (validation) => {
-      const earlier = carry ? prior.get(validation.id) : null;
-      if (!earlier || !(validation.provider === "builtin.command" || !String(validation.provider).startsWith("builtin."))) return null;
-      const recorded = earlier.entry.result.identity;
-      if (recorded?.headSha !== carry.fromHeadSha || recorded.treeState !== "clean"
-        || recorded.validationConfigHash !== hash(canonicalJson(validation))) return null;
-      return earlier;
-    };
-    // The earlier result, when nothing the validation depends on changed since the carried head. A changed fallback path
-    // is no reason by itself: only the validation's declared paths and surface sources count (#778, AC1).
-    const carriable = (validation) => {
-      const earlier = earlierOf(validation);
-      return earlier && !carry.paths.some((path) => dependsOn(validation, path)) ? earlier : null;
-    };
-    const carried = (validation, earlier, recorded = {}) => {
-      const requestIdentity = identity(root, specDir, runtime, validation);
-      const from = earlier.entry.carried?.fromHeadSha ?? carry.fromHeadSha;
-      return { ...base(validation), applicable: true, effectiveStatus: "passed", ...recorded,
-        reused: { generatedAt: earlier.generatedAt }, carried: { fromHeadSha: from, generatedAt: earlier.generatedAt },
-        request: { ...earlier.entry.request, identity: requestIdentity, verification: verificationOf() },
-        result: { ...earlier.entry.result, identity: requestIdentity } };
-    };
-    // Nothing a validation could depend on changed since a whole passed gate: every applicable result is carried,
-    // and the selection that gate checked stands, so no selection call and no coverage run is made.
-    if (carry && !carry.paths.length && carry.artifact.ceiling === null && carry.artifact.coverage?.complete === true
-      && !carry.artifact.selection?.rejection) {
-      const entries = runtime.validations.map((validation) => {
-        if (!applies(validation)) return { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null };
-        // An implement run leaves a verify-prepared validation for verify, so no earlier passed result stands in for it.
-        if (implementStage && validation.preparedBy === PREPARED_BY_VERIFY) return null;
-        const earlier = carriable(validation);
-        return earlier ? carried(validation, earlier, earlier.entry.selection ? { selection: earlier.entry.selection } : {}) : null;
-      });
-      const coverage = validationResultCoverage(runtime.validations, entries.filter(Boolean));
-      if (entries.every(Boolean) && coverage.complete && verificationCeiling(entries, coverage) === null) {
-        const artifact = { schemaVersion: 1, issue: Number(issue), generatedAt: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(),
-          durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef, ...(runtime.tiered ? { tier: recordedTier } : {}),
-          ceiling: null, changedPaths: paths, coverage,
-          carried: { fromHeadSha: carry.fromHeadSha, generatedAt: carry.artifact.generatedAt ?? null, changedSince: carry.changedSince },
-          // The earlier run's reuse plan names tests that ran or were reused at that head, not at this one: a whole carry
-          // runs and reuses no test, so the carried selection drops it (#778).
-          ...(carry.artifact.selection ? { selection: { ...withoutReuse(carry.artifact.selection), ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
-          results: entries };
-        const carriedText = explain(() => explainSelection({ issue, runtime, paths, selectionPaths, versionOnly, applies, carriedFrom: carry.fromHeadSha }));
-        if (previewing) {
-          return { preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, carriedFrom: carry.fromHeadSha }),
-            explanation: carriedText };
-        }
-        carryTestReuse(root, key, priorRecord, carry, artifact.identity.headSha);
-        writeVerificationArtifact(root, key, artifact);
-        return artifact;
-      }
-    }
-    // Change selection: one Claude call before any validation runs, so a concurrent batch never waits on it.
-    let selection = null;
-    let rejection = null;
-    let docsOnly = false;
-    if (tier === "change" && !whole && runtime.selection) {
-      selection = await resolveChangeSelection({ projectRoot: root, issue, baseRef: diffBase, paths: selectionPaths, runtime, signal, limits: limits.selection,
-        models: models ?? selectionModels(root), ...(runSelection ? { runSelection } : {}) });
-      // A failed selection selects nothing and is rejected: no failure runs every test in its place.
-      if (selection.mode === "failed") rejection = rejectionOf("selection_failed");
-      else if (selection.mode === "selected") {
-        const isDoc = (path) => matches(path, runtime.selection.docPaths ?? []);
-        const missingSurfaces = selection.requiredSurfaces.filter((id) => !selection.surfaces.includes(id));
-        if (missingSurfaces.length) rejection = rejectionOf("selection_surface_missing", { missingSurfaces });
-        else if (!selection.tests.length && !selection.surfaces.length) {
-          // A path the change deletes leaves nothing to cover (and its surface was checked above), so only the
-          // remaining paths outside docPaths need a selection. Without docPaths, every remaining path does.
-          const code = selectionPaths.filter((path) => !isDoc(path) && existsSync(resolve(root, path)));
-          docsOnly = !code.length;
-          if (!docsOnly) rejection = rejectionOf("selection_empty_code_change", { unaccounted: code });
-        }
-      }
-    }
-    const selectedSurfaces = !selection ? null : docsOnly ? [] : selection.surfaces;
-    const boundSurfaces = (validation) => runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).map((surface) => surface.id);
-    const optedIn = (validation) => Boolean(selection) && validation.selection === true;
-    const surfaceBound = (validation) => Boolean(selection) && boundSurfaces(validation).length > 0;
-    // The tests the earlier gate ran for an opted-in validation: null for every test (a gate recorded before every
-    // run was selected), otherwise the selected ones.
-    const earlierTests = (earlier) => (carry.artifact.selection?.mode === "all" ? null
-      : earlier.entry.selection?.reason === "selected" ? carry.artifact.selection?.tests ?? [] : []);
-    // An opted-in validation is carried only when the earlier gate ran every test this run would give it.
-    const selectionCarries = (validation, earlier) => {
-      if (!optedIn(validation)) return true;
-      const ran = earlierTests(earlier);
-      if (ran === null) return true;
-      if (selection.mode !== "selected") return false;
-      return selection.tests.filter((test) => dependsOn(validation, String(test).split("::")[0])).every((test) => ran.includes(test));
-    };
-    // What the record of the last passed gate lets this run reuse, test by test (#778). Only a run of selected tests with no
-    // rejection, and with an earlier carry context and record, reuses anything; every other run gets no plan.
-    const reusePlan = carry && priorRecord && selection?.mode === "selected" && !rejection && selection.tests.length
-      ? planTestReuse({ carry, record: priorRecord, current: { steeringHash: runtime.steeringHash, specHash: specDir ? specHash(specDir) : null },
-        earlierSelection: carry.artifact.selection, selectedTests: selection.tests,
-        optedIn: runtime.validations.filter((validation) => optedIn(validation) && validation.afterCoverage !== true && applies(validation)),
-        earlierPassed: (validation) => Boolean(earlierOf(validation)),
-        configuration: ((coverageFiles, fallbacks) => (path) => coverageFiles.has(path) || matches(path, fallbacks))(
-          coverageConfigurationPaths(root), fallbackPathsOf(runtime)) })
-      : null;
-    // The coverage the reused tests keep, for the coverage check of this run.
-    // Two selected ids of one file share its report entries, so each entry is kept once, by its report id.
-    const reuseInput = reusePlan && !reusePlan.doubt ? { tests: [...new Map(reusePlan.reused.flatMap(({ test }) => priorRecord.tests[test].report)
-      .map((item) => [item.id, item])).values()],
-      executableLines: priorRecord.executableLines ?? null, changedSince: carry.changedSince } : null;
-    // The validations the carry sends forward, as execute decides them: a rejection that fails the validation keeps it from being carried.
-    const carriedBy = Object.fromEntries(runtime.validations.flatMap((validation) => {
-      if (!applies(validation)) return [];
-      // An implement run leaves a verify-prepared validation for verify before any carry is considered.
-      if (implementStage && validation.preparedBy === PREPARED_BY_VERIFY) return [];
-      if (rejection && (optedIn(validation) || surfaceBound(validation))) return [];
-      // An opted-in validation with no selected test passes as selection_empty before any carry is considered.
-      if (optedIn(validation) && selection.mode !== "failed" && (docsOnly || !selection.tests.length)) return [];
-      const ahead = carriable(validation);
-      if (!ahead || (optedIn(validation) && !selectionCarries(validation, ahead))) return [];
-      if (surfaceBound(validation) && !boundSurfaces(validation).some((id) => selectedSurfaces?.includes(id))) return [];
-      return [[validation.id, ahead.entry.carried?.fromHeadSha ?? carry.fromHeadSha]];
-    }));
-    const explanation = explain(() => explainSelection({ issue: whole ? null : issue, runtime, paths, selectionPaths, versionOnly, applies, selection,
-      selectedSurfaces, docsOnly, rejection, reuse: reusePlan, carried: carriedBy }));
-    if (selectOnly) return { selection, explanation };
-    if (previewing) {
-      return { selection, explanation, preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, selection, selectedSurfaces,
-        reuse: reusePlan, carried: carriedBy }) };
-    }
-    const affected = (validation) => optedIn(validation) || (surfaceBound(validation) && rejection?.reasonCode !== "selection_uncovered");
-    const resultSelection = (reason) => ({ provider: `claude:${selection.model}`, reason, fallbackPath: selection.fallbackPath, selectedCount: selection.tests.length });
-    const requestFor = (validation) => providerRequest({
-      schemaVersion: 1,
-      validationId: validation.id,
-      projectRoot: root,
-      logDir: `.nmg-sdlc/verification/${key}`,
-      config: structuredClone(validation.config),
-      ...(optedIn(validation) && selection.mode === "selected" && selection.tests.length ? { command: { args: validation.config.args.concat(runsFor(validation).map((test) => rebaseTestId(test, validation.config.cwd))) } } : {}),
-      ...(selection ? { changedPaths: [...paths], selection: { mode: selection.mode, reason: docsOnly ? "selection_empty" : selection.reason, surfaces: [...selectedSurfaces] } } : {}),
-      identity: identity(root, specDir, runtime, validation),
-      verification: verificationOf(),
+      specPath: specDir ? relative(root, resolve(specDir)).split("\\").join("/") : null } : null);
+    const requestFor = (validation, { args = null, env = {} } = {}) => providerRequest({
+      schemaVersion: 1, validationId: validation.id, projectRoot: root, logDir, config: structuredClone(validation.config),
+      ...(args ? { command: { args } } : {}), ...(Object.keys(env).length ? { extraEnv: env } : {}),
+      identity: identity(root, specDir, runtime, validation), verification: verificationOf(),
     }, signal, spawnCommand);
-    // The tests a validation runs in this gate: the selected tests, or for an opted-in validation without `afterCoverage` the
-    // tests the reuse plan reruns (#778). An `afterCoverage` validation always runs every selected test.
-    const runsFor = (validation) => (reusePlan && validation.afterCoverage !== true ? reusePlan.run : selection?.tests ?? []);
-    // The tests an opted-in validation ran and reused in this gate, when the plan reuses on evidence (#778).
-    const reuseTests = (validation) => (reusePlan && !reusePlan.doubt && validation.afterCoverage !== true
-      ? { tests: { ran: [...reusePlan.run], reused: reusePlan.reused.map(({ test }) => test) } } : {});
-    // Whether the reuse plan leaves an opted-in validation no selected test to run, so its earlier passed result stands.
-    const reuseOnly = (validation) => Boolean(reusePlan) && !reusePlan.doubt && !reusePlan.run.length && optedIn(validation) && validation.afterCoverage !== true;
-    // Runs one applicable validation: its selection, its heavy-job slot, then the provider.
-    const execute = async (validation, deferred = false) => {
-      const request = requestFor(validation);
-      const reason = !optedIn(validation) ? null : selection.mode === "failed" ? selection.reason
-        : docsOnly || !selection.tests.length ? "selection_empty" : selection.reason;
-      const selectionOnly = optedIn(validation) ? { selection: resultSelection(reason) } : {};
-      const recorded = optedIn(validation) ? { ...selectionOnly, ...reuseTests(validation) } : {};
-      const unselected = surfaceBound(validation) && !boundSurfaces(validation).some((id) => selectedSurfaces.includes(id));
-      if (rejection && affected(validation)) {
-        const summary = rejectionSummary(rejection);
-        return { ...base(validation), applicable: true, effectiveStatus: "failed", ...(optedIn(validation) ? recorded : { selection: resultSelection(rejection.reasonCode) }), request,
-          result: resultEnvelope("failed", summary, request.identity, [{ kind: "selection", summary, headSha: request.identity.headSha }]) };
+
+    // --- Selection --------------------------------------------------------------------------------------------------
+    const opted = runtime.validations.filter((validation) => validation.selection === true && applies(validation) && !(implementStage && validation.preparedBy === PREPARED_BY_VERIFY));
+    const coverageRun = opted.filter((validation) => validation.afterCoverage !== true);
+    let coverageConfig = null;
+    let coverageState = null;
+    try {
+      const loaded = loadTestCoverageConfig(root);
+      if (loaded.missing) coverageState = "steering/test-coverage.json is missing"; else coverageConfig = loaded.config;
+    } catch (error) { coverageState = `steering/test-coverage.json is invalid: ${String(error.message).slice(0, 300)}`; }
+    let selection = null;
+    let map = { version: 1, tests: {} };
+    if (tier === "change" && !whole && runtime.selection && opted.length) {
+      map = coverageConfig ? readTestMap(root) : map;
+      selection = selectTests({ root, runtime, paths, map, named: namedTests });
+      if (!coverageConfig && !selection.whole && (selection.tests.length || Object.keys(selection.ruleTests).length)) {
+        // Without a per-test coverage command nothing records which test reaches which file, so the suites run whole.
+        selection = { ...selection, whole: true, wholeReasons: [...selection.wholeReasons, `no_coverage_command: ${coverageState}`] };
       }
-      if (unselected) {
-        return { ...base(validation), applicable: true, effectiveStatus: "passed", selection: resultSelection("surface_not_selected"), request,
-          result: resultEnvelope("passed", "no bound surface is selected for this change", request.identity,
-            [{ kind: "selection", summary: "surface_not_selected: no bound surface selected", headSha: request.identity.headSha }]) };
+      // A new file is placed in the map before any test runs; the run's own coverage then replaces the placement.
+      const provisional = Object.entries(selection.provisional);
+      if (provisional.length && coverageConfig) {
+        recordTestMap(root, provisional.map(([test, files]) => ({ id: test, file: testIdPath(test) ?? test,
+          lines: Object.fromEntries([...(map.tests[test]?.deps ?? []), ...files].map((file) => [file, []])), dependenciesKnown: false })));
       }
-      // Not run and not deferred: verify prepares and runs it at the head that merges. It takes no heavy-job slot.
+    }
+    // Per-test reuse: a selected test whose dependencies have the content they had when it passed is not run again.
+    const salt = `${runtime.steeringHash}\0${coverageConfig ? canonicalJson(coverageConfig) : ""}`;
+    const reusedTests = [];
+    let toRun = selection && !selection.whole ? [...selection.tests] : [];
+    if (selection && !selection.whole && reuse && coverageConfig && toRun.length) {
+      const results = readTestResults(root);
+      const known = toRun.filter((test) => map.tests[test]?.known && results[test]?.status === "passed");
+      const ids = contentIds(root, known.flatMap((test) => map.tests[test].deps));
+      for (const test of known) {
+        if (results[test].digest === dependencyDigest(map.tests[test].deps, ids, salt)) reusedTests.push(test);
+      }
+      toRun = toRun.filter((test) => !reusedTests.includes(test));
+    }
+    if (selection) for (const line of selectionLines(selection, { reused: reusedTests })) explain(`#${issue}: ${line}`);
+
+    // --- Running one validation -------------------------------------------------------------------------------------
+    const environmentCodes = (validation) => validation.environmentExitCodes ?? DEFAULT_ENVIRONMENT_EXIT_CODES;
+    const runPreflight = async (validation, command) => {
+      const request = requestFor({ ...validation, id: `${validation.id}.${command}`, config: { ...validation[command], env: validation[command].env ?? [] } });
+      const result = await commandProvider(request);
+      return result.status === "passed";
+    };
+    /** Whether a provider result says the machine, not the change, failed. */
+    const environmental = (validation, result) => result?.status === "environment_failed"
+      || (validation.provider === "builtin.command" && result?.status === "failed" && environmentCodes(validation).includes(result.evidence?.[0]?.exitCode));
+    /** Runs a provider with preflight, environment classification and bounded remediation and retry (#797). */
+    const attempt = async (validation, request) => {
+      const retries = validation.environmentRetries ?? DEFAULT_ENVIRONMENT_RETRIES;
+      const notes = [];
+      for (let attemptNumber = 0; ; attemptNumber += 1) {
+        let result;
+        if (validation.preflight && !(await runPreflight(validation, "preflight"))) {
+          result = resultEnvelope("environment_failed", `preflight failed for ${validation.id}`, request.identity, [{ kind: "preflight", summary: "preflight command did not pass" }]);
+        } else {
+          result = await invokeProvider(runtime, validation, request);
+          if (!String(validation.provider).startsWith("builtin.")) result = validateProviderResult(result, request.identity);
+        }
+        if (!environmental(validation, result)) return { result, environment: notes.length ? { failures: notes } : null };
+        notes.push(result.summary);
+        if (attemptNumber >= retries || signal?.aborted) {
+          const log = result.evidence?.[0]?.artifact;
+          return { result: resultEnvelope("incomplete", `environment_failed: ${validation.id} failed for the machine ${notes.length} time${notes.length === 1 ? "" : "s"}${log ? `; log: ${log}` : ""}`,
+            request.identity, result.evidence ?? []), environment: { failures: notes, exhausted: true } };
+        }
+        if (validation.remediate) await runPreflight(validation, "remediate");
+        await sleep(ENVIRONMENT_BACKOFF_MS[attemptNumber] ?? 60_000);
+      }
+    };
+    const heavyFor = async (validation, label = validation.id, cost = validation.heavy) => {
+      if (!(cost === true || Number.isSafeInteger(cost))) return null;
+      return acquireSlot({ label: whole ? `${label} (full)` : `${label} (#${issue})`, projectRoot: root, issue: whole ? null : Number(issue),
+        cost: cost === true ? null : cost, signal });
+    };
+    const caseFile = (validation) => resolve(root, logDir, `${validation.id}.cases.json`);
+    /** Runs one ordinary validation (not the coverage run). */
+    const execute = async (validation) => {
       if (implementStage && validation.preparedBy === PREPARED_BY_VERIFY) {
-        return { ...base(validation), applicable: true, effectiveStatus: LEFT_FOR_VERIFY, preparedBy: PREPARED_BY_VERIFY, request, result: null };
+        return { ...base(validation), applicable: true, effectiveStatus: LEFT_FOR_VERIFY, preparedBy: PREPARED_BY_VERIFY, request: requestFor(validation), result: null };
       }
-      if (deferred) {
-        const defer = resultEnvelope("incomplete", "deferred until required local validations pass", request.identity);
-        return { ...base(validation), applicable: true, effectiveStatus: "incomplete", request, result: defer };
+      // A surface-bound validation runs only when a changed path reaches one of its surfaces.
+      const bound = runtime.surfaces.filter((surface) => surface.validations.includes(validation.id));
+      if (!whole && tier === "change" && bound.length && !paths.some((path) => bound.some((surface) => matches(path, surface.sources)))) {
+        const request = requestFor(validation);
+        return { ...base(validation), applicable: true, effectiveStatus: "passed", selection: { reason: "surface_not_selected" }, request,
+          result: resultEnvelope("passed", "no bound surface is reached by this change", request.identity, [{ kind: "selection", summary: "surface_not_selected", headSha }]) };
       }
-      let result;
-      let pool = null;
+      const earlier = prior?.results.find((entry) => entry.id === validation.id && entry.applicable);
+      const sameConfig = earlier?.result?.identity?.validationConfigHash === hash(canonicalJson(validation))
+        && earlier?.result?.identity?.steeringHash === runtime.steeringHash;
+      // A passed result carries to this head when nothing it depends on changed since the head it passed at.
+      if (earlier?.effectiveStatus === "passed" && earlier.result?.status === "passed" && sameConfig && clean && sincePrior
+        && !["builtin.artifact", "builtin.external-evidence"].includes(validation.provider)
+        && !sincePrior.some((path) => dependsOnPath(runtime, validation, path))) {
+        const request = requestFor(validation);
+        return { ...base(validation), applicable: true, effectiveStatus: "passed", request,
+          carried: { fromHeadSha: earlier.carried?.fromHeadSha ?? prior.identity.headSha, generatedAt: prior.generatedAt ?? null },
+          result: { ...earlier.result, identity: request.identity }, ...(earlier.cases ? { cases: earlier.cases } : {}) };
+      }
+      const missing = missingCapabilities(runtime, validation.requires);
+      if (missing.length > 0) {
+        const request = requestFor(validation);
+        const summary = `unavailable_here: this host lacks ${missing.join(", ")}`;
+        return { ...base(validation), applicable: true, effectiveStatus: "incomplete", unavailableHere: { missing }, request,
+          result: resultEnvelope("incomplete", summary, request.identity, [{ kind: "host", summary }]) };
+      }
+      // Case plan (#799): rerun the failed cases and every case whose sources changed since it passed.
+      const command = validation.provider === "builtin.command";
+      const ruleTests = selection?.ruleTests?.[validation.id] ?? [];
+      let onlyCases = null;
+      let keptCases = [];
+      if (command && earlier?.cases?.length && sameConfig && sincePrior) {
+        const fallback = fallbackPathsOf(runtime);
+        const doubt = sincePrior.some((path) => matches(path, fallback));
+        const affected = earlier.cases.filter((item) => doubt || item.status !== "passed" || !item.sources.length
+          || sincePrior.some((path) => matches(path, item.sources)));
+        keptCases = earlier.cases.filter((item) => !affected.includes(item)).map((item) => ({ ...item, passedAt: item.passedAt ?? prior.identity.headSha }));
+        if (!affected.length && !ruleTests.length) {
+          const request = requestFor(validation);
+          return { ...base(validation), applicable: true, effectiveStatus: "passed", request, cases: keptCases,
+            carried: { fromHeadSha: prior.identity.headSha, generatedAt: prior.generatedAt ?? null, cases: keptCases.length },
+            result: resultEnvelope("passed", `no case is affected since ${prior.identity.headSha.slice(0, 12)}`, request.identity, [{ kind: "cases", summary: `${keptCases.length} cases reused` }]) };
+        }
+        onlyCases = affected.map((item) => item.id);
+      }
+      const args = command && ruleTests.length && !onlyCases ? validation.config.args.concat(ruleTests.map((test) => rebaseTestId(test, validation.config.cwd))) : null;
+      const env = command ? { [CASE_RESULTS_ENV]: caseFile(validation), ...(onlyCases ? { [ONLY_CASES_ENV]: onlyCases.join("\n") } : {}) } : {};
+      if (command) rmSync(caseFile(validation), { force: true });
+      const request = requestFor(validation, { args, env });
       let held = null;
+      let pool = null;
       const began = Date.now();
       try {
-        if (reason === "selection_empty") {
-          result = resultEnvelope("passed", "the selection selected no tests for this change", request.identity,
-            [{ kind: "selection", summary: "selection_empty: 0 tests selected", headSha: request.identity.headSha }]);
-        } else {
-          // A result that passed for this exact request is not run again: a rerun at an unchanged head repeats only
-          // what did not pass. The selected tests always run, because this run's coverage checks read them, and a
-          // built-in artifact or external-evidence check reads files outside the identity.
-          const ahead = carriable(validation);
-          // A validation carried whole ran no test in this gate, so it records no per-test reuse.
-          if (ahead && selectionCarries(validation, ahead)) return carried(validation, ahead, selectionOnly);
-          // An opted-in validation the reuse plan leaves nothing to run (#778) stands on its earlier passed result, which the
-          // plan checked to exist; it records that it ran none of the selected tests. The carry above normally takes this
-          // case first (a plan runs nothing only when no counted path changed), so this guard only keeps a validation from
-          // being started with no test ids, which would run its whole suite.
-          if (reuseOnly(validation)) return carried(validation, prior.get(validation.id), recorded);
-          const earlier = prior.get(validation.id);
-          if (earlier && (validation.provider === "builtin.command" || !String(validation.provider).startsWith("builtin."))
-            && !(optedIn(validation) && selection.mode === "selected")
-            && canonicalJson(earlier.entry.result.identity) === canonicalJson(request.identity)
-            && comparableRequest(earlier.entry.request) === comparableRequest(request)) {
-            return { ...base(validation), applicable: true, effectiveStatus: "passed", ...recorded,
-              reused: { generatedAt: earlier.generatedAt }, request, result: earlier.entry.result };
+        held = await heavyFor(validation);
+        if (held) pool = { slot: held.slot, waitedMs: held.waitedMs, ...(validation.heavy !== true && Number.isSafeInteger(held.cost) ? { cost: held.cost } : {}) };
+        let { result, environment } = await attempt(validation, request);
+        if (result.status === "skipped" || result.status === "not_applicable") result = resultEnvelope("incomplete", "applicable provider attempted to skip", request.identity);
+        let cases = command ? readCaseResults(caseFile(validation)) : null;
+        let flaky = [];
+        // One immediate retry of the failed cases alone (#799 AC3); a pass on retry is flaky, never a code failure.
+        const failedCases = cases?.filter((item) => item.status === "failed").map((item) => item.id) ?? [];
+        if (result.status === "failed" && failedCases.length && !environment?.exhausted) {
+          rmSync(caseFile(validation), { force: true });
+          const retryRequest = requestFor(validation, { env: { [CASE_RESULTS_ENV]: caseFile(validation), [ONLY_CASES_ENV]: failedCases.join("\n") } });
+          const retry = await invokeProvider(runtime, validation, retryRequest);
+          const retried = readCaseResults(caseFile(validation)) ?? [];
+          const passedOnRetry = failedCases.filter((id) => retried.some((item) => item.id === id && item.status === "passed"));
+          if (retry.status === "passed" && passedOnRetry.length === failedCases.length) {
+            flaky = passedOnRetry;
+            cases = cases.map((item) => (flaky.includes(item.id) ? { ...item, status: "passed", flaky: true } : item));
+            result = resultEnvelope("passed", `${result.summary}; passed on retry: ${flaky.join(", ")} (flaky)`, request.identity, [...result.evidence, ...retry.evidence]);
           }
-          // A validation whose host requirement is missing runs nothing and is never passed: it stays incomplete.
-          const missing = missingCapabilities(runtime, validation.requires);
-          if (missing.length > 0) {
-            const summary = `unavailable_here: this host lacks ${missing.join(", ")}`;
-            return { ...base(validation), applicable: true, effectiveStatus: "incomplete", ...recorded, unavailableHere: { missing }, request,
-              result: resultEnvelope("incomplete", summary, request.identity, [{ kind: "host", summary }]) };
-          }
-          if (validation.heavy === true || Number.isSafeInteger(validation.heavy)) {
-            held = await acquireSlot({ label: whole ? `${validation.id} (full)` : `${validation.id} (#${issue})`, projectRoot: root, issue: whole ? null : Number(issue),
-              cost: validation.heavy === true ? null : validation.heavy, signal });
-            pool = { slot: held.slot, waitedMs: held.waitedMs, ...(validation.heavy !== true && Number.isSafeInteger(held.cost) ? { cost: held.cost } : {}) };
-          }
-          result = validateProviderResult(await invokeProvider(runtime, validation, request), request.identity);
-          if (result.status === "skipped" || result.status === "not_applicable") result = resultEnvelope("incomplete", "applicable provider attempted to skip", request.identity);
         }
+        const recordedCases = cases ? [...keptCases.filter((item) => !cases.some((ran) => ran.id === item.id)),
+          ...cases.map((item) => ({ ...item, passedAt: item.status === "passed" ? headSha : null }))] : null;
+        return { ...base(validation), applicable: true, effectiveStatus: result.status, ...(pool ? { heavy: pool } : {}), durationMs: Date.now() - began, request, result,
+          ...(onlyCases ? { selection: { reason: "cases", cases: onlyCases } } : ruleTests.length ? { selection: { reason: "rule", tests: ruleTests } } : {}),
+          ...(recordedCases ? { cases: recordedCases } : {}), ...(flaky.length ? { flaky } : {}), ...(environment ? { environment } : {}) };
       } catch (error) {
-        result = resultEnvelope("incomplete", error.reasonCode ?? `provider crashed: ${error.message}`, request.identity);
+        const result = resultEnvelope("incomplete", error.reasonCode ?? `provider crashed: ${error.message}`, request.identity);
+        return { ...base(validation), applicable: true, effectiveStatus: "incomplete", durationMs: Date.now() - began, request, result };
       } finally {
         held?.release();
       }
-      return { ...base(validation), applicable: true, effectiveStatus: result.status, ...recorded, ...(pool ? { heavy: pool } : {}), durationMs: Date.now() - began, request, result };
     };
-    // An opted-in `afterCoverage: true` validation runs tests the coverage command does not report (a device run, a
-    // deployed stack). When this run checks the selection it waits behind those checks, so uncovered changed lines
-    // are reported before it starts instead of after it ends. A run that makes no selection checks runs it in place.
-    const checksSelection = selection?.mode === "selected" && !rejection && !docsOnly;
-    const afterChecks = (validation) => checksSelection && optedIn(validation) && validation.afterCoverage === true;
-    // Phase 1: run required local builtin.command validations, and those opted into the selection, first.
-    // Whether every required local result passed: the required commands, and then the selection checks of them.
-    let requiredLocalPassed = true;
-    // The ceiling the selection itself sets: a rejection fails the gate even when it fails no applicable validation,
-    // and a selection whose checks could not run (an opted-in result that did not pass) never passes it.
-    let selectionCeiling = null;
-    // The coverage check this run made, when it was checked: the record of the gate keeps its coverage (#778).
-    let checkedCoverage = null;
-    // A required result that is not yet passing defers the project providers. One left for verify is not a failure to wait on.
-    const unfinished = (entry) => entry.effectiveStatus !== "passed" && entry.effectiveStatus !== LEFT_FOR_VERIFY;
-    // A log an earlier failed coverage command left belongs to that run, whether or not this run reaches the coverage
-    // command: drop it before this run records anything (#759).
-    // The record of the last passed gate is removed here too: only a passing, checked run writes a new one (#778).
-    if (!previewing && !selectOnly) { removeCoverageLog(root, `.nmg-sdlc/verification/${key}`); removeTestReuse(root, key); }
-    for (const validation of runtime.validations) {
-      if (!applies(validation)) {
-        resultById.set(validation.id, { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null });
-        continue;
+
+    /** The coverage run: every opted-in suite's selected tests in one run of the project's per-test coverage command, which
+     * gives each test's result and its coverage at once (#820 AC2). Returns one entry per opted-in validation. */
+    const coverageGroup = async () => {
+      const entries = new Map();
+      const passedEntry = (validation, summary, extra = {}) => {
+        const request = requestFor(validation);
+        return { ...base(validation), applicable: true, effectiveStatus: "passed", request, ...extra,
+          result: resultEnvelope("passed", summary, request.identity, [{ kind: "selection", summary, headSha }]) };
+      };
+      if (!selection) {
+        // Full tier, or a manifest without selection: the opted-in validations run as ordinary commands.
+        for (const validation of coverageRun) entries.set(validation.id, await execute(validation));
+        return entries;
       }
-      if (afterChecks(validation)) continue;
-      if (validation.provider === "builtin.command" && (validation.required || optedIn(validation))) {
-        const entry = await execute(validation);
-        resultById.set(validation.id, entry);
-        if (validation.required && unfinished(entry)) requiredLocalPassed = false;
-      }
-    }
-    // The selection checks: changed lines covered by the selected tests, then every changed path accounted for.
-    // Both run only once the selected tests and every required local command passed: a failing test, coverage
-    // command or other required command is an ordinary failure for the implementation to repair, never a selection
-    // rejection.
-    if (checksSelection) {
-      const opted = runtime.validations.filter((validation) => optedIn(validation) && resultById.get(validation.id)?.applicable);
-      const ran = opted.map((validation) => resultById.get(validation.id)).filter((entry) => entry.selection?.reason === "selected");
-      // The applicable validations still waiting behind the checks; they run the selected tests when there are any.
-      const waiting = runtime.validations.filter((validation) => afterChecks(validation) && !resultById.has(validation.id));
-      let checks = requiredLocalPassed && ran.every((entry) => entry.effectiveStatus === "passed");
-      let reportPaths = new Set();
-      let reportTestFiles = [];
-      // What the coverage check found, for the results of the validations that run after it.
-      let checked = null;
-      if (checks && (ran.length || (waiting.length && selection.tests.length))) {
-        const envKeys = [...new Set([...opted, ...waiting].flatMap((validation) => validation.config?.env ?? []))];
-        checked = await coverageCheck({ projectRoot: root, logDir: `.nmg-sdlc/verification/${key}`, issue, baseRef: diffBase, paths,
-          tests: reusePlan ? reusePlan.run : selection.tests, envKeys, runCoverage, acquireSlot, signal, limits: limits.coverage, reused: reuseInput });
-        if (checked.status === "failed" || checked.status === "incomplete") {
-          checks = false;
-          for (const entry of ran) {
-            entry.effectiveStatus = checked.status;
-            entry.selection = { ...entry.selection, reason: checked.status === "failed" ? "coverage_failed" : "coverage_cancelled" };
-            entry.result = resultEnvelope(checked.status, checked.summary, entry.request.identity,
-              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, failures: checked.failures ?? [], headSha: entry.request.identity.headSha }]);
-          }
-        } else if (checked.status === "skipped") {
-          for (const entry of ran) entry.result.evidence.push({ kind: "selection", summary: checked.summary, headSha: entry.request.identity.headSha });
-        } else {
-          reportPaths = checked.reported;
-          reportTestFiles = checked.testFiles;
-          checkedCoverage = checked;
-          for (const entry of ran) entry.coverage = checked.coverage;
-          if (checked.uncovered.length) rejection = rejectionOf("selection_uncovered", { uncovered: checked.uncovered });
+      if (!selection.whole && !toRun.length) {
+        for (const validation of coverageRun) {
+          entries.set(validation.id, passedEntry(validation, reusedTests.length
+            ? `every selected test's dependencies are unchanged since it passed (${reusedTests.length} reused)`
+            : "selection_empty: no test is selected for this change", { selection: { reason: reusedTests.length ? "reused" : "selection_empty", tests: [], reused: reusedTests } }));
         }
+        return entries;
       }
-      if (checks && !rejection) {
-        const chosen = runtime.surfaces.filter((surface) => selection.surfaces.includes(surface.id));
-        const unaccounted = unaccountedPaths({ paths: selectionPaths, reportPaths, testPaths: [...selectedTestPaths(selection.tests), ...reportTestFiles],
-          surfaceSources: chosen.flatMap((surface) => surface.sources),
-          docPaths: runtime.selection.docPaths ?? [],
-          fallbackPaths: fallbackPathsOf(runtime),
-          exists: (path) => existsSync(resolve(root, path)) });
-        if (unaccounted.length) rejection = rejectionOf("selection_unaccounted", { unaccounted });
-      }
-      if (rejection) {
-        const summary = rejectionSummary(rejection);
-        // Uncovered lines fail the opted-in results; unaccounted paths also fail the surface-bound ones already run.
-        const hit = runtime.validations.filter((validation) => resultById.get(validation.id)?.applicable
-          && (optedIn(validation) || (rejection.reasonCode !== "selection_uncovered" && surfaceBound(validation)))).map((validation) => resultById.get(validation.id));
-        for (const entry of hit) {
-          entry.effectiveStatus = "failed";
-          if (!entry.selection) entry.selection = resultSelection(rejection.reasonCode);
-          entry.result = resultEnvelope("failed", summary, entry.request.identity, [...(entry.result?.evidence ?? []), { kind: "selection", summary, headSha: entry.request.identity.headSha }]);
+      if (!coverageConfig) {
+        for (const validation of coverageRun) {
+          const entry = await execute(validation);
+          entries.set(validation.id, { ...entry, selection: { reason: "whole", wholeReasons: selection.wholeReasons } });
         }
+        return entries;
       }
-      // The validations that waited now run, one at a time in manifest order. A rejection fails each without
-      // running it, and so does a coverage command that failed or was cancelled: the selection is unchecked.
-      for (const validation of waiting) {
-        let entry;
-        if (!rejection && (checked?.status === "failed" || checked?.status === "incomplete")) {
-          const request = requestFor(validation);
-          entry = { ...base(validation), applicable: true, effectiveStatus: checked.status,
-            selection: resultSelection(checked.status === "failed" ? "coverage_failed" : "coverage_cancelled"), request,
-            result: resultEnvelope(checked.status, checked.summary, request.identity,
-              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, failures: checked.failures ?? [], headSha: request.identity.headSha }]) };
-        } else {
-          entry = await execute(validation);
-          if (!rejection && entry.selection?.reason === "selected" && entry.result) {
-            if (checked?.status === "checked") entry.coverage = checked.coverage;
-            else if (checked?.status === "skipped") entry.result.evidence.push({ kind: "selection", summary: checked.summary, headSha: entry.request.identity.headSha });
-            ran.push(entry);
-          }
-        }
-        resultById.set(validation.id, entry);
-      }
-      if (!rejection) for (const entry of ran) {
-        if (entry.effectiveStatus !== "passed") selectionCeiling = worseCeiling(selectionCeiling, entry.effectiveStatus === "incomplete" ? "Incomplete" : "Fail");
-      }
-      // A required result the checks failed defers the project providers, as a failed local command does.
-      if (runtime.validations.some((validation) => validation.required && resultById.get(validation.id)?.applicable
-        && unfinished(resultById.get(validation.id)))) requiredLocalPassed = false;
-    }
-    // Phase 2: non-local-required applicable validations. Unflagged ones run one at a time in manifest order;
-    // the `concurrent: true` ones all start together at the first one's position. `execute` never rejects,
-    // so every batch member settles and records its own result.
-    const deferred = (validation) => !String(validation.provider).startsWith("builtin.") && !requiredLocalPassed;
-    const pending = runtime.validations.filter((validation) => !resultById.has(validation.id));
-    const batch = pending.filter((validation) => validation.concurrent === true);
-    let batchRun = false;
-    for (const validation of pending) {
-      if (validation.concurrent !== true) {
-        resultById.set(validation.id, await execute(validation, deferred(validation)));
-      } else if (!batchRun) {
-        batchRun = true;
-        await Promise.all(batch.map((member) => execute(member, deferred(member)).then((entry) => resultById.set(member.id, entry))));
-      }
-    }
-    // A request's changed paths are recorded once, at the artifact's top level, so the artifact stays bounded.
-    const results = runtime.validations.map((v) => resultById.get(v.id)).filter(Boolean)
-      .map((entry) => (entry.request && Object.hasOwn(entry.request, "changedPaths") ? { ...entry, request: withoutChangedPaths(entry.request) } : entry));
-    const coverage = validationResultCoverage(runtime.validations, results);
-    if (rejection) selectionCeiling = worseCeiling(selectionCeiling, "Fail");
-    const leftForVerify = results.filter((entry) => entry.effectiveStatus === LEFT_FOR_VERIFY).map((entry) => entry.id);
-    const artifact = { schemaVersion: 1, issue: whole ? null : Number(issue), generatedAt: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(), durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef: whole ? null : baseRef, ...(runtime.tiered || whole ? { tier: recordedTier } : {}), ceiling: worseCeiling(verificationCeiling(results, coverage), selectionCeiling), changedPaths: paths, coverage,
-      ...(leftForVerify.length ? { leftForVerify } : {}),
-      ...(runtime.validations.length === 0 ? { warnings: noValidationWarnings() } : {}),
-      ...(selection ? { selection: { prompt: selection.prompt, model: selection.model, effort: selection.effort, mode: selection.mode,
-        reason: docsOnly ? "selection_empty" : selection.reason, fallbackPath: selection.fallbackPath, fallbackPaths: selection.fallbackPaths ?? [],
-        attempts: selection.attempts ?? null, tests: selection.tests, surfaces: selectedSurfaces,
-        requiredSurfaces: selection.requiredSurfaces, guidanceSupplied: selection.guidanceSupplied, reused: selection.reused, detail: selection.detail, rejection,
-        ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}), ...(reusePlan ? { reuse: reusePlan } : {}) } } : {}),
-      results };
-    // The record for the next run (#778): a passing, checked gate of selected tests on a clean tree keeps its per-test coverage.
-    // A reused test keeps the head it passed at; a test this run executed passed at this head. A record that cannot be
-    // built or written is removed (writeTestReuse never throws), so it never turns a passing gate into a runtime error.
-    if (checkedCoverage && selection?.mode === "selected" && !rejection && !docsOnly && selectionCeiling === null
-      && runtime.validations.filter((validation) => optedIn(validation) && resultById.get(validation.id)?.applicable)
-        .every((validation) => resultById.get(validation.id).effectiveStatus === "passed")
-      && dirtyIdentity(root).treeState === "clean") {
+      const envKeys = [...new Set(coverageRun.flatMap((validation) => validation.config?.env ?? []))];
+      const output = createCoverageOutput();
+      const began = Date.now();
+      let held = null;
+      const cost = coverageConfig.coverage.heavy ?? coverageRun.map((validation) => validation.heavy).find((value) => value === true || Number.isSafeInteger(value));
       try {
-        const passedAt = (test) => reusePlan?.reused.find((entry) => entry.test === test)?.fromHeadSha ?? artifact.identity.headSha;
-        const tests = Object.fromEntries(selection.tests.map((test) => {
-          const file = testIdPath(test);
-          return [test, { passedAt: passedAt(test), report: file === null ? [] : checkedCoverage.reportTests.filter((item) => item.file === file) }];
-        }));
-        writeTestReuse(root, key, { schemaVersion: 1, headSha: artifact.identity.headSha, steeringHash: artifact.identity.steeringHash,
-          specHash: artifact.identity.specHash, tests, executableLines: checkedCoverage.executableLines ?? null });
-      } catch { removeTestReuse(root, key); }
+        held = await heavyFor({ id: "coverage" }, "tests", cost);
+        const runOnce = async (tests, all) => runCoverage(coverageConfig.coverage.program, [...coverageConfig.coverage.args, ...tests], {
+          cwd: root, env: runCoverageEnv(envKeys, { [COVERAGE_OUTPUT_ENV]: output.file, [COVERAGE_DEPENDENCIES_ENV]: "1", ...(all ? { [COVERAGE_ALL_ENV]: "1" } : {}) }),
+          timeout: limits.coverage?.timeoutMs ?? COVERAGE_TIMEOUT_MS, signal });
+        let ran = await runOnce(selection.whole ? [] : toRun, selection.whole);
+        let report = null;
+        let reportError = null;
+        try { report = ran.cancelled || ran.timedOut ? null : readCoverageRun({ outputFile: output.file, stdout: ran.stdout }); }
+        catch (error) { report = null; reportError = error?.message ?? String(error); }
+        let failedTests = report ? failedReportTests(report) : [];
+        const flaky = [];
+        // One retry of the failed tests alone; a pass on retry is flaky, recorded, and not a code failure.
+        if (report && ran.status !== 0 && failedTests.length && !signal?.aborted) {
+          rmSync(output.file, { force: true });
+          const retry = await runOnce(failedTests, false);
+          let retried = null;
+          try { retried = readCoverageRun({ outputFile: output.file, stdout: retry.stdout }); } catch { retried = null; }
+          if (retried && retry.status === 0) {
+            flaky.push(...failedTests);
+            report = { ...report, tests: report.tests.map((test) => retried.tests.find((item) => item.id === test.id) ?? test) };
+            failedTests = [];
+            ran = { ...ran, status: 0 };
+          }
+        }
+        const log = writeCommandLog({ projectRoot: root, logDir, validationId: COVERAGE_LOG_ID }, tailBounded(ran.stdout), ran.stderr, `== status ==\n${ran.status}\n`);
+        const status = ran.cancelled ? "incomplete" : ran.status === 0 && report ? "passed" : report || typeof ran.status === "number" ? "failed" : "incomplete";
+        const ranIds = report ? report.tests.map((test) => test.id) : [];
+        // The map and the per-test results learn from this run, whatever its outcome.
+        if (report) {
+          try {
+            recordTestMap(root, report.tests);
+            const deps = report.tests.map((test) => ({ test, deps: testDependencies(test) }));
+            const ids = contentIds(root, deps.flatMap((item) => item.deps));
+            recordTestResults(root, deps.filter(({ test }) => test.dependenciesKnown === true).map(({ test, deps: list }) => ({ id: test.id,
+              digest: dependencyDigest(list, ids, salt), status: failedTests.includes(test.id) ? "failed" : "passed", headSha })));
+          } catch { /* the map is an optimisation: a write failure never changes the gate */ }
+        }
+        const failures = extractFailures(`${tailBounded(ran.stdout)}\n${ran.stderr}`.replace(TERMINAL_CODE, ""));
+        const summary = status === "passed" ? `ran ${ranIds.length} test${ranIds.length === 1 ? "" : "s"}${reusedTests.length ? `, reused ${reusedTests.length}` : ""}${flaky.length ? `; flaky: ${flaky.join(", ")}` : ""}`
+          : status === "incomplete" ? `tests did not finish${ran.cancelled ? " (cancelled)" : ran.timedOut ? " (timed out)" : ""}`
+            : reportError && ran.status === 0 ? `coverage_failed: coverage report invalid: ${reportError}${log ? `; log: ${log}` : ""}`
+              : `tests failed${failedTests.length ? `: ${failedTests.slice(0, 20).join(", ")}` : ` (command exited ${ran.status})`}${log ? `; log: ${log}` : ""}`;
+        for (const validation of coverageRun) {
+          const request = requestFor(validation, { args: [...coverageConfig.coverage.args, ...(selection.whole ? [] : toRun)] });
+          entries.set(validation.id, { ...base(validation), applicable: true, effectiveStatus: status, durationMs: Date.now() - began, request,
+            ...(held ? { heavy: { slot: held.slot, waitedMs: held.waitedMs } } : {}),
+            selection: { reason: selection.whole ? "whole" : "selected", tests: selection.whole ? [] : toRun, reused: reusedTests,
+              ...(selection.whole ? { wholeReasons: selection.wholeReasons } : {}) },
+            ...(flaky.length ? { flaky } : {}), ...(failedTests.length ? { failedTests } : {}),
+            result: resultEnvelope(status, summary, request.identity, [{ kind: "command", summary, artifact: log, headSha, failures, exitCode: ran.status }]) });
+        }
+        explain(`#${issue}: ${summary}`);
+        return entries;
+      } finally {
+        held?.release();
+        removeCoverageOutput(output);
+      }
+    };
+
+    // --- Scheduling (#801) ----------------------------------------------------------------------------------------
+    const results = new Map();
+    for (const validation of runtime.validations) {
+      if (!applies(validation)) results.set(validation.id, { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null });
     }
+    const pending = runtime.validations.filter((validation) => !results.has(validation.id));
+    const grouped = new Set(selection || tier === "change" ? coverageRun.map((validation) => validation.id) : []);
+    const done = new Map();
+    // Flagged (concurrent) validations run together; an unflagged one runs alone, after every flagged one that is
+    // ready has finished (#580 AC2).
+    const lane = { shared: 0, exclusive: false, waiting: [] };
+    const grant = () => {
+      const shared = lane.waiting.filter((entry) => entry.concurrent);
+      if (!lane.exclusive && shared.length) {
+        lane.waiting = lane.waiting.filter((entry) => !entry.concurrent);
+        for (const entry of shared) { lane.shared += 1; entry.start(); }
+        return;
+      }
+      if (!lane.exclusive && lane.shared === 0 && lane.waiting.length) {
+        lane.exclusive = true;
+        lane.waiting.shift().start();
+      }
+    };
+    const inLane = (concurrent, work) => new Promise((resolveTurn, rejectTurn) => {
+      lane.waiting.push({ concurrent, start: () => {
+        Promise.resolve().then(work).then(resolveTurn, rejectTurn).finally(() => {
+          if (concurrent) lane.shared -= 1; else lane.exclusive = false;
+          grant();
+        });
+      } });
+      queueMicrotask(grant);
+    });
+    const requiredLocal = pending.filter((validation) => validation.provider === "builtin.command" && validation.required);
+    const finished = (id) => done.get(id) ?? Promise.resolve();
+    const unfinished = (entry) => entry && entry.effectiveStatus !== "passed" && entry.effectiveStatus !== LEFT_FOR_VERIFY;
+    let groupPromise = null;
+    const startGroup = () => {
+      groupPromise ??= inLane(coverageRun.every((validation) => validation.concurrent === true), async () => {
+        const entries = await coverageGroup();
+        for (const [id, entry] of entries) results.set(id, entry);
+      });
+      return groupPromise;
+    };
+    for (const validation of pending) {
+      if (grouped.has(validation.id)) { done.set(validation.id, Promise.resolve().then(() => startGroup())); continue; }
+    }
+    for (const validation of pending) {
+      if (grouped.has(validation.id)) continue;
+      const projectProvider = !String(validation.provider).startsWith("builtin.");
+      const waitFor = [...(validation.after ?? []), ...(projectProvider ? requiredLocal.map((item) => item.id) : [])];
+      done.set(validation.id, (async () => {
+        await Promise.all(waitFor.map((id) => finished(id)));
+        // A project provider waits for the required local commands, and does not start when one did not pass.
+        if (projectProvider && requiredLocal.some((item) => unfinished(results.get(item.id)))) {
+          const request = requestFor(validation);
+          results.set(validation.id, { ...base(validation), applicable: true, effectiveStatus: "incomplete", request,
+            result: resultEnvelope("incomplete", "deferred until required local validations pass", request.identity) });
+          return;
+        }
+        const concurrent = validation.concurrent === true || validation.afterCoverage === true;
+        results.set(validation.id, await inLane(concurrent, () => {
+          if (!signal?.aborted) return execute(validation);
+          const request = requestFor(validation);
+          return { ...base(validation), applicable: true, effectiveStatus: "incomplete", request,
+            result: resultEnvelope("incomplete", "command cancelled", request.identity) };
+        }));
+      })());
+    }
+    await Promise.all([...done.values()]);
+
+    const ordered = runtime.validations.map((validation) => results.get(validation.id)).filter(Boolean);
+    const coverage = validationResultCoverage(runtime.validations, ordered);
+    const leftForVerify = ordered.filter((entry) => entry.effectiveStatus === LEFT_FOR_VERIFY).map((entry) => entry.id);
+    const environmentFailed = ordered.filter((entry) => entry.environment?.exhausted).map((entry) => entry.id);
+    const flaky = ordered.flatMap((entry) => (entry.flaky ?? []).map((test) => `${entry.id}: ${test}`));
+    const artifact = { schemaVersion: 1, issue: whole ? null : Number(issue), generatedAt: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(),
+      durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef: whole ? null : baseRef, stage: stage ?? "gate",
+      ...(runtime.tiered || whole ? { tier: recordedTier } : {}), ceiling: verificationCeiling(ordered, coverage), changedPaths: paths, coverage,
+      ...(leftForVerify.length ? { leftForVerify } : {}),
+      ...(environmentFailed.length ? { environmentFailed } : {}),
+      ...(flaky.length ? { flaky } : {}),
+      ...(runtime.validations.length === 0 ? { warnings: noValidationWarnings() } : {}),
+      ...(selection ? { selection: { whole: selection.whole, wholeReasons: selection.wholeReasons, tests: selection.tests, reasons: selection.reasons,
+        unmapped: selection.unmapped, ran: selection.whole ? "all" : toRun, reused: reusedTests, ruleTests: selection.ruleTests,
+        ...(coverageState ? { coverageState } : {}) } } : {}),
+      results: ordered };
     writeVerificationArtifact(root, key, artifact);
     return artifact;
   } catch (error) {
-    if (selectOnly || previewing) throw error;
-    removeTestReuse(root, key);
     const artifact = {
       schemaVersion: 1,
       issue: whole ? null : Number(issue),
@@ -1199,10 +918,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       identity: setupIdentity(root, specDir, runtime),
       ceiling: "Incomplete",
       changedPaths: [],
-      runtimeError: {
-        reasonCode: error.reasonCode ?? "steering_result_invalid",
-        summary: error.message,
-      },
+      runtimeError: { reasonCode: error.reasonCode ?? "steering_result_invalid", summary: error.message },
       results: [],
     };
     writeVerificationArtifact(root, key, artifact);

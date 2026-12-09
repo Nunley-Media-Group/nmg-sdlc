@@ -29,6 +29,7 @@ import {
 } from './issue-dependencies.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { backfillSpecCreatedLabels } from './spec-created-label.mjs';
+import { REDESIGN_UPGRADES } from './upgrade-redesign.mjs';
 import { completeStageModels, refreshStageModelDefaults, STAGE_MODEL_DEFAULTS, STAGE_MODELS_PATH, staleStageDefaults, validateStageModels } from './sdlc-models.mjs';
 import { NMG_SDLC_IGNORE_LINE } from './nmg-sdlc-ignore.mjs';
 import { canonicalSnippetRecord, createInitializePlan, steeringSourceDigest } from './sdlc-steering.mjs';
@@ -1641,7 +1642,7 @@ function detectSteeringRuntime(root) {
   if (legacy.length === 0) return null;
   const consumersByRole = {
     product: ['sdlc-draft-issue', 'sdlc-write-spec'],
-    tech: ['sdlc-write-spec', 'worker:implement', 'worker:verify', 'worker:deliver'],
+    tech: ['sdlc-write-spec', 'worker:implement', 'worker:verify'],
     structure: ['sdlc-write-spec', 'worker:implement', 'worker:verify'],
   };
   const snippets = legacy.map(({ role, path: source }) => ({
@@ -2910,6 +2911,11 @@ function detectUpgrade(root, { run, includeIssueDependencies = run === defaultRu
   if (sdlcModels) items.push(sdlcModels);
   const sdlcModelsDefaults = detectSdlcModelsDefaults(rootAbs);
   if (sdlcModelsDefaults) items.push(sdlcModelsDefaults);
+  // The 5.0 redesign's migrations (#815): each is offered on its own and applied only when approved.
+  for (const upgrade of REDESIGN_UPGRADES) {
+    const item = upgrade.detect(rootAbs);
+    if (item) items.push(item);
+  }
   const testLayers = detectTestLayers(rootAbs);
   if (testLayers) items.push(testLayers);
   const verificationScope = detectVerificationScope(rootAbs);
@@ -3276,7 +3282,7 @@ function applyUpgrade(root, approvedItemIds = [], run, {
 
   // Split cumulative packages before renaming their shared legacy source.
   const order = (a, b) => {
-    const pri = (k) => ({ packaging: 0, 'legacy-layout': 1, 'steering-runtime': 2, 'publication-files': 3, 'cumulative-split': 4, 'directory-rename': 5, 'epic-flatten': 6, 'spike-flatten': 7, 'spike-remove': 7, 'spike-issue-form': 7, 'agents-spike-language': 7, 'agents-host-language': 7.5, 'agents-to-claude-md': 7.75, 'frontmatter-fix': 8, 'v2-cleanup': 9, 'runtime-state-v4': 9.5, 'nmg-sdlc-ignore': 10, 'steering-v4-host-language': 10.5, 'contributing-v4-host-language': 10.5, 'changelog-create': 10.75, 'sdlc-models': 10.8, 'sdlc-models-defaults': 10.81, 'test-layers': 10.82, 'verification-scope': 10.83, 'issue-dependencies': 11, 'already-current': 99 }[k] ?? 50);
+    const pri = (k) => ({ packaging: 0, 'legacy-layout': 1, 'steering-runtime': 2, 'publication-files': 3, 'cumulative-split': 4, 'directory-rename': 5, 'epic-flatten': 6, 'spike-flatten': 7, 'spike-remove': 7, 'spike-issue-form': 7, 'agents-spike-language': 7, 'agents-host-language': 7.5, 'agents-to-claude-md': 7.75, 'frontmatter-fix': 8, 'v2-cleanup': 9, 'runtime-state-v4': 9.5, 'nmg-sdlc-ignore': 10, 'steering-v4-host-language': 10.5, 'contributing-v4-host-language': 10.5, 'changelog-create': 10.75, 'sdlc-models': 10.8, 'sdlc-models-defaults': 10.81, 'sdlc-models-legacy': 10.815, 'changelog-fragments': 10.816, 'concurrent-validations': 10.817, 'implement-model': 10.818, 'test-layers': 10.82, 'verification-scope': 10.83, 'issue-dependencies': 11, 'already-current': 99 }[k] ?? 50);
     return pri(a.kind) - pri(b.kind);
   };
   const toApply = [...report.items].filter((it) => approvedSet.has(it.id));
@@ -3330,6 +3336,8 @@ function applyUpgrade(root, approvedItemIds = [], run, {
       res = applySdlcModels(rootAbs, item);
     } else if (item.kind === 'sdlc-models-defaults') {
       res = applySdlcModelsDefaults(rootAbs, item);
+    } else if (REDESIGN_UPGRADES.some((upgrade) => upgrade.kind === item.kind)) {
+      res = REDESIGN_UPGRADES.find((upgrade) => upgrade.kind === item.kind).apply(rootAbs, item);
     } else if (item.kind === 'test-layers') {
       res = applyTestLayers(rootAbs, item, kept);
     } else if (item.kind === 'verification-scope') {

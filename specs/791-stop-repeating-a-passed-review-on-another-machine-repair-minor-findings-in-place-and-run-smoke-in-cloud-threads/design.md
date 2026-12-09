@@ -28,7 +28,7 @@ After a finalize with `repairInPlace`, the review worker (verify-code Phase 1, `
 2. Runs the narrow checks that cover the changed files (the tests the spec's tasks and feature files name for them). The pre-merge validations stay with the gate.
 3. A finding whose repair needs any other file is not repaired: the worker files a follow-up issue with `gh api --method POST repos/{owner}/{repo}/issues` (title from the finding, body with the finding, its files, the reviewed head and `Follow-up from #N`) and passes it to `settle` as `--follow-up <id>=<issue url>`.
 4. Commits the repair with subject `fix: repair minor review findings for #N` through the implement publication helper (`sdlc-safe-recoveries.mjs bind --step implement --subject ...`, commit, push, `reconcile`), the same boundary write-code uses, so denied paths and scope are checked.
-5. Runs `node "/root/.claude/plugins/synced/f44b475c-2582-4488-a48a-57844aa661d6_4652cac7-bd25-4ec1-b47c-31cb03759003/nmg-sdlc/scripts/sdlc-review.mjs" settle --issue N --spec specs/N-SLUG [--follow-up ID=URL ...] [--controller-run-id R]` and prints its `NMG_SDLC_HANDOFF:` line.
+5. Runs `node "<plugin-root>/scripts/sdlc-review.mjs" settle --issue N --spec specs/N-SLUG [--follow-up ID=URL ...] [--controller-run-id R]` and prints its `NMG_SDLC_HANDOFF:` line.
 
 ### settle
 

@@ -170,7 +170,7 @@ Apply worthwhile behavior-preserving cleanup to the changed implementation surfa
 
 - Surface: `automated simplify stage`
 - Sources: `workflows/simplify/`
-- Verification: `scripts/__tests__/simplify-contract.test.mjs`
+- Verification: `scripts/__tests__/sdlc-prompt-snippets.test.mjs`
 
 Acceptance:
 
@@ -184,8 +184,8 @@ Acceptance:
 Start one explicit executable issue on a clean linked branch after proving dependencies.
 
 - Surface: `automated start stage`
-- Sources: `workflows/start-issue/`
-- Verification: `scripts/__tests__/start-issue-selection-contract.test.mjs`
+- Sources: `scripts/start-issue.mjs`
+- Verification: `scripts/__tests__/start-issue-controller.test.mjs`
 
 Acceptance:
 

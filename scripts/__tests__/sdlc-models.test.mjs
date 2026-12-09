@@ -49,10 +49,8 @@ describe('@SCN001 The new default applies when the file is absent: plugin defaul
   it('@SCN001 implement runs on sonnet at high and verify on opus at medium, with default meaning no --effort flag', () => {
     expect(STAGE_MODEL_DEFAULTS).toEqual({
       version: 1,
-      start: { model: 'haiku', effort: 'default' },
       implement: { model: 'sonnet', effort: 'high' },
       verify: { model: 'opus', effort: 'medium' },
-      deliver: { model: 'haiku', effort: 'xhigh' },
       repair: { model: 'opus', effort: 'default' },
     });
     expect(Object.isFrozen(STAGE_MODEL_DEFAULTS)).toBe(true);
@@ -78,9 +76,12 @@ describe('model validation (FR5, AC7)', () => {
 describe('validateStageModels (AC8)', () => {
   it('returns the dotted keys a valid partial file is missing', () => {
     expect(validateStageModels({ version: 1, verify: { model: 'sonnet', effort: 'max' } }).missing)
-      .toEqual(['start', 'implement', 'deliver', 'repair']);
-    expect(validateStageModels({ version: 1, deliver: { model: 'haiku' } }).missing)
-      .toEqual(['start', 'implement', 'verify', 'deliver.effort', 'repair']);
+      .toEqual(['implement', 'repair']);
+    expect(validateStageModels({ version: 1, repair: { model: 'haiku' } }).missing)
+      .toEqual(['implement', 'verify', 'repair.effort']);
+    // Legacy start and deliver entries (#816) are validated when present, never reported missing.
+    expect(validateStageModels({ ...STAGE_MODEL_DEFAULTS, start: { model: 'haiku', effort: 'default' }, deliver: { model: 'haiku' } }).missing).toEqual([]);
+    expect(() => validateStageModels({ ...STAGE_MODEL_DEFAULTS, deliver: { model: 'gpt 5' } })).toThrow(/deliver/);
     expect(validateStageModels({ ...STAGE_MODEL_DEFAULTS }).missing).toEqual([]);
   });
 
@@ -118,10 +119,10 @@ describe('loadStageModels (FR4, AC6, AC8)', () => {
     const root = project({ [STAGE_MODELS_PATH]: json({ version: 1, verify: { model: 'sonnet', effort: 'max' } }) });
     const result = loadStageModels(root);
     expect(result.missing).toBe(false);
-    expect(result.missingKeys).toEqual(['start', 'implement', 'deliver', 'repair']);
+    expect(result.missingKeys).toEqual(['implement', 'repair']);
     expect(result.config.verify).toEqual({ model: 'sonnet', effort: 'max' });
     expect(result.config.implement).toEqual(STAGE_MODEL_DEFAULTS.implement);
-    expect(result.warning).toBe('Warning: steering/sdlc-models.json is missing start, implement, deliver, repair; using plugin defaults for them. Run /sdlc-upgrade-project to complete it.');
+    expect(result.warning).toBe('Warning: steering/sdlc-models.json is missing implement, repair; using plugin defaults for them. Run /sdlc-upgrade-project to complete it.');
   });
 
   it('fails closed on invalid JSON and on a symlinked file', () => {
@@ -142,19 +143,19 @@ describe('completeStageModels (AC1, AC3, FR3)', () => {
   it('creates the file with plugin defaults when absent', () => {
     const root = project({});
     expect(completeStageModels(root)).toEqual({ ok: true, changed: true, status: 'created',
-      added: ['version', 'start', 'implement', 'verify', 'deliver', 'repair'] });
+      added: ['version', 'implement', 'verify', 'repair'] });
     expect(fs.readFileSync(modelsFile(root), 'utf8')).toBe(DEFAULTS_TEXT);
   });
 
   it('adds only missing keys to a partial file and keeps every project value and key order', () => {
     const partial = { version: 1, start: { model: 'haiku', effort: 'default' }, implement: { model: 'haiku', effort: 'xhigh' },
-      verify: { model: 'sonnet', effort: 'max' }, deliver: { model: 'haiku' } };
+      verify: { model: 'sonnet', effort: 'max' }, deliver: { model: 'haiku' }, repair: { model: 'opus' } };
     const root = project({ [STAGE_MODELS_PATH]: json(partial) });
-    expect(completeStageModels(root)).toEqual({ ok: true, changed: true, status: 'completed', added: ['deliver.effort', 'repair'] });
+    expect(completeStageModels(root)).toEqual({ ok: true, changed: true, status: 'completed', added: ['repair.effort'] });
     const after = JSON.parse(fs.readFileSync(modelsFile(root), 'utf8'));
     expect(Object.keys(after)).toEqual(['version', 'start', 'implement', 'verify', 'deliver', 'repair']);
     expect(after.verify).toEqual({ model: 'sonnet', effort: 'max' });
-    expect(after.deliver).toEqual({ model: 'haiku', effort: 'xhigh' });
+    expect(after.deliver).toEqual({ model: 'haiku' });
     expect(after.repair).toEqual(STAGE_MODEL_DEFAULTS.repair);
   });
 
@@ -202,7 +203,7 @@ describe('sdlc-models upgrade item (AC3)', () => {
     const partial = json({ version: 1, verify: { model: 'sonnet', effort: 'max' } });
     const root = project({ 'VERSION': '0.1.0\n', [STAGE_MODELS_PATH]: partial });
     const item = detectUpgrade(root, { run: noNetworkRun }).items.find((candidate) => candidate.id === 'sdlc-models');
-    expect(item).toMatchObject({ action: 'complete', missingKeys: ['start', 'implement', 'deliver', 'repair'] });
+    expect(item).toMatchObject({ action: 'complete', missingKeys: ['implement', 'repair'] });
     const applied = applyUpgrade(root, [item.id], noNetworkRun).results.find((result) => result.id === 'sdlc-models');
     expect(applied).toEqual({ id: 'sdlc-models', status: 'applied', updated: [STAGE_MODELS_PATH] });
     expect(JSON.parse(fs.readFileSync(modelsFile(root), 'utf8')).verify).toEqual({ model: 'sonnet', effort: 'max' });
@@ -240,10 +241,8 @@ describe('superseded defaults refresh (#810 AC1-AC4, FR2, FR3; #568 AC1-AC4 for 
     applyUpgrade(root, ['sdlc-models'], noNetworkRun);
     expect(JSON.parse(fs.readFileSync(modelsFile(root), 'utf8'))).toEqual({
       version: 1,
-      start: { model: 'haiku', effort: 'default' },
       implement: { model: 'sonnet', effort: 'high' },
       verify: { model: 'opus', effort: 'medium' },
-      deliver: { model: 'haiku', effort: 'xhigh' },
       repair: { model: 'opus', effort: 'default' },
     });
   });

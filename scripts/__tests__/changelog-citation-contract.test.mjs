@@ -17,14 +17,13 @@ describe('hand-written CHANGELOG entries cite their issue (#514)', () => {
   ])('%s states the end-with-(#N) citation rule', (relative) => {
     const text = read(relative);
     expect(text).toMatch(citationRule);
-    expect(text).toContain('[Unreleased]');
   });
 
-  test('references/versioning.md documents the generated-line roll', () => {
+  test('references/versioning.md documents fragments and the release (#822)', () => {
     const text = read('references/versioning.md');
-    expect(text).toContain('`- <issue title> (#N)`');
-    expect(text).toContain('without adding');
-    expect(text).toContain('otherwise it adds the generated line');
+    expect(text).toContain('`changes/<N>.md`');
+    expect(text).toContain('`<!-- kind: major|minor|patch -->`');
+    expect(text).toContain('commits `chore: release vX.Y.Z`');
   });
 
   test('CLAUDE.md states the rule inside the Commit & CHANGELOG Conventions section', () => {

@@ -228,9 +228,9 @@ describe('@SCN004 opt-in heavy marks', () => {
 describe('@SCN005 waiters on the board and test isolation', () => {
   it('shows a heavy-job wait on the issue row', () => {
     const now = 1_000_000;
-    expect(boardLines({ issues: [{ issue: 9, stage: 'verify', queuePosition: null, updatedAt: now - 5_000, controllerAlive: true,
-      heavySlots: [], heavyWaits: [{ position: 2, label: 'coverage (#9)', waitingMs: 65_000 }] }], leftoverWorktrees: [] }, now))
-      .toEqual(['#9 verify · not queued · updated 5s ago · controller running · waiting for heavy job 2 (coverage (#9), 1m 05s)']);
+    expect(boardLines({ schemaVersion: 2, issues: [{ issue: 9, stage: 'verify', updatedAt: now - 5_000, running: true,
+      heavySlots: [], heavyWaits: [{ position: 2, label: 'coverage (#9)', waitingMs: 65_000 }] }], mergeLock: null }, now))
+      .toEqual(['#9 verify · updated 5s ago · controller running · waiting for heavy job 2 (coverage (#9), 1m 05s)']);
   });
 
   it('runs every test with a throwaway host state directory, never the real ~/.nmg-sdlc', () => {

@@ -7,12 +7,12 @@
  * JSON stdout. Never force-push. Never git add -A. Spec PRs must not close the issue.
  */
 
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, relative, resolve } from 'node:path';
 
 import { isSpecApproved, resolveSpecDir, specStatus } from './issue-spec-scope.mjs';
-import { applySpecCreatedLabel, issueHasSpecCreatedLabel } from './spec-created-label.mjs';
+import { SMALL_LABELS, applySpecCreatedLabel, issueHasSpecCreatedLabel, issueIsSmall } from './spec-created-label.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { parseDeliveryTaskFileLines } from './sdlc-safe-recoveries.mjs';
 import { ensureWorktree, fastForwardPrimary, primaryCheckout, removeWorktree, specBranchName } from './sdlc-worktree.mjs';
@@ -195,6 +195,18 @@ function candidates(argv) {
   ok({ candidates: rows });
 }
 
+/** `spec-shape N`: whether issue N takes the one-file spec on its implementation branch (a `bug`, `small` or
+ * `size:small` issue) or the feature spec published in its own pull request (#824). */
+function specShape(argv) {
+  const number = argv.length === 1 && /^#?[1-9]\d*$/.test(argv[0]) ? Number(argv[0].replace('#', '')) : null;
+  if (number === null) fail('invalid_arguments', { detail: 'Usage: spec-shape <N>' });
+  const issue = readJson(run('gh', ['issue', 'view', String(number), '--json', 'number,title,labels']), 'issues_unreadable');
+  if (!issue || !Array.isArray(issue.labels)) fail('issues_unreadable', { detail: `issue #${number} is unreadable` });
+  const small = issueIsSmall(issue);
+  process.stdout.write(`${JSON.stringify({ ok: true, issue: number, shape: small ? 'one-file' : 'feature',
+    labels: issue.labels.map((label) => String(label?.name ?? label)).filter((name) => SMALL_LABELS.includes(name.toLowerCase())) })}\n`);
+}
+
 function missingSpecCreated(argv) {
   if (argv.length !== 0) {
     fail('invalid_arguments', { detail: 'Usage: missing-spec-created' });
@@ -219,7 +231,8 @@ function missingSpecCreated(argv) {
 
   const unique = new Map();
   for (const issue of issues) {
-    if (!issueHasSpecCreatedLabel(issue) && !unique.has(issue.number)) {
+    // A small issue's spec is one file written on its implementation branch, so write-spec does not offer it (#824).
+    if (!issueHasSpecCreatedLabel(issue) && !issueIsSmall(issue) && !unique.has(issue.number)) {
       unique.set(issue.number, issue.title);
     }
   }
@@ -316,6 +329,8 @@ function requirePublishablePackage(tree, dir, issueN) {
       ...(elsewhere ? { detail: 'the approved package is in the invoking checkout; write it under specDir' } : {}),
     });
   }
+  // tasks.md is optional (#824 AC2); when present its task file lines must still parse.
+  if (!existsSync(join(tree.path, dir, 'tasks.md'))) return;
   try {
     parseDeliveryTaskFileLines(readFileSync(join(tree.path, dir, 'tasks.md'), 'utf8'), {
       spec: `${dir}/tasks.md`,
@@ -635,6 +650,10 @@ async function main(argv = process.argv.slice(2)) {
     missingSpecCreated(rest);
     return;
   }
+  if (command === 'spec-shape') {
+    specShape(rest);
+    return;
+  }
   if (command === 'prepare') {
     prepare(rest);
     return;
@@ -648,7 +667,7 @@ async function main(argv = process.argv.slice(2)) {
     return;
   }
   fail('invalid_arguments', {
-    detail: 'Usage: node scripts/publish-approved-spec.mjs <discover|candidates|missing-spec-created|prepare|commit-push|merge> ...',
+    detail: 'Usage: node scripts/publish-approved-spec.mjs <discover|candidates|missing-spec-created|spec-shape|prepare|commit-push|merge> ...',
   });
 }
 

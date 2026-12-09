@@ -1,7 +1,8 @@
 export const STAGE_MODELS_PATH: "steering/sdlc-models.json";
-export const STAGE_NAMES: readonly ["start", "implement", "verify", "deliver", "repair"];
+export const STAGE_NAMES: readonly ["implement", "verify", "repair"];
+export const LEGACY_STAGE_NAMES: readonly ["start", "deliver"];
 export const TOP_LEVEL_KEYS: readonly string[];
-export const OPTIONAL_TOP_LEVEL_KEYS: readonly ["selection", "review"];
+export const OPTIONAL_TOP_LEVEL_KEYS: readonly ["selection", "review", "start", "deliver"];
 
 export type StageName = (typeof STAGE_NAMES)[number];
 export type StageEffort = "low" | "medium" | "high" | "xhigh" | "max" | "default";
@@ -9,10 +10,8 @@ export type StageEntry = { model: string; effort: StageEffort };
 
 export const STAGE_MODEL_DEFAULTS: {
   readonly version: 1;
-  readonly start: StageEntry;
   readonly implement: StageEntry;
   readonly verify: StageEntry;
-  readonly deliver: StageEntry;
   readonly repair: StageEntry;
 };
 

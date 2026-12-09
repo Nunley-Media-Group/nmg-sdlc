@@ -2,10 +2,13 @@
 // Node-free: no imports, so the hooks module can load it inside Claude Code's plugin environment.
 
 export const STAGE_MODELS_PATH = 'steering/sdlc-models.json';
-export const STAGE_NAMES = Object.freeze(['start', 'implement', 'verify', 'deliver', 'repair']);
+// The headless controller starts only implement and review workers (#816); start and deliver are scripted, so their
+// entries are legacy: accepted and validated when present, never required or added, and ignored.
+export const STAGE_NAMES = Object.freeze(['implement', 'verify', 'repair']);
+export const LEGACY_STAGE_NAMES = Object.freeze(['start', 'deliver']);
 export const TOP_LEVEL_KEYS = Object.freeze(['version', ...STAGE_NAMES]);
 /** Optional top-level entries: validated when present, never reported missing, never added by completion. */
-export const OPTIONAL_TOP_LEVEL_KEYS = Object.freeze(['selection', 'review']);
+export const OPTIONAL_TOP_LEVEL_KEYS = Object.freeze(['selection', 'review', ...LEGACY_STAGE_NAMES]);
 const ENTRY_KEYS = Object.freeze(['model', 'effort']);
 const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'default']);
 const MODEL_ALIASES = Object.freeze(['haiku', 'sonnet', 'opus', 'fable', 'opusplan', 'best',
@@ -16,10 +19,8 @@ const PROVIDER_MODEL_ID = /^[^/\s-][^/\s]*\/\S+$/;
 /** Plugin defaults. `default` effort means no `--effort` flag, so the worker keeps the user's Claude Code effort. */
 export const STAGE_MODEL_DEFAULTS = Object.freeze({
   version: 1,
-  start: Object.freeze({ model: 'haiku', effort: 'default' }),
   implement: Object.freeze({ model: 'sonnet', effort: 'high' }),
   verify: Object.freeze({ model: 'opus', effort: 'medium' }),
-  deliver: Object.freeze({ model: 'haiku', effort: 'xhigh' }),
   repair: Object.freeze({ model: 'opus', effort: 'default' }),
 });
 
@@ -75,6 +76,7 @@ export function validateStageModels(value) {
   }
   if (Object.hasOwn(value, 'selection')) validateEntry('selection', value.selection, []);
   if (Object.hasOwn(value, 'review')) validateEntry('review', value.review, []);
+  for (const name of LEGACY_STAGE_NAMES) if (Object.hasOwn(value, name)) validateEntry(name, value[name], []);
   return { missing };
 }
 

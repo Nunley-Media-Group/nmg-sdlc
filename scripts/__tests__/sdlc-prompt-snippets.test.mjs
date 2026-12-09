@@ -87,35 +87,17 @@ describe('prompt snippet registry', () => {
     expect(consumers).toEqual(['sdlc-draft-issue', 'sdlc-write-spec']);
   });
 
-  it('renders the exact worker header', () => {
-    const registry = defaultPromptRegistry(repoRoot);
-    const rendered = renderPrompt(registry, {
-      consumer: 'worker:start',
-      vars: {
-        step: 'start',
-        issue: '42',
-        controllerRunId: 'run-42',
-        handoffPath: '.nmg-sdlc/handoffs/42-start.json',
-      },
+  it('renders the headless worker header', () => {
+    const rendered = renderPrompt(defaultPromptRegistry(repoRoot), {
+      consumer: 'worker:verify',
+      vars: { step: 'verify', issue: '42', handoffPath: '.nmg-sdlc/handoffs/42-verify.json' },
     });
-    expect(rendered.text).toBe([
-      'nmg-sdlc start worker for #42: a stage subagent started by /sdlc-execute.',
-      'Execute this inlined workflow for #42 without questions: never call AskUserQuestion, EnterPlanMode, or ExitPlanMode.',
-      'Write and validate the handoff, then stop.',
-      '',
-      '$ARGUMENTS: #42',
-      'Controller run id: run-42',
-      'Handoff path: .nmg-sdlc/handoffs/42-start.json',
-      'Before printing the marker, run: node ' + '<plugin-root>' + '/scripts/sdlc-execute.mjs validate-handoff --file .nmg-sdlc/handoffs/42-start.json',
-      'Only after validation succeeds print exactly: NMG_SDLC_HANDOFF: .nmg-sdlc/handoffs/42-start.json',
-      'Before ending any turn while a background command for this step is still running, write .nmg-sdlc/handoffs/42-start.json.waiting naming that command on the first line, with a line `expected-minutes: N` for how long it should still take; the controller keeps this session open and you are resumed when it finishes. The file covers one wait: the controller removes it when your next turn starts, whatever resumed you, so a file you wrote earlier being gone is expected. If a command is still running when that turn ends, write the file again first. Ending a turn with neither the handoff nor that file means the step stopped.',
-      'Before you write that file, and each time you write it again to wait longer, confirm the command is making progress, not only that its process is alive: its output or log is growing, per-case results are appearing, and it is not queued behind a lock that no live process holds. When it is not progressing, stop it, find the cause, and rerun it instead of waiting. A wait older than its expected duration is reported to the supervising session as overdue, and you are told to diagnose it.',
-      "Before you start a single command you expect to run longer than 30 minutes, make sure the change needs it to work properly and that no faster command proves the same thing; then run it, with a waiting file that gives its expected minutes. The supervising session is told about it every hour. Never start one that builds for or publishes to a shared or production system, or spends money, unless the spec's tasks name it: report it in the handoff as needing a decision, with what it is for and how long it takes. The registered pre-merge validation runner (sdlc-verify-steering.mjs) is the project's own gate, so run it when the workflow says to.",
-      'This checkout is shared with the controller, which depends on its current branch and HEAD. Never switch its branch or move HEAD to read another ref, such as the default branch: read other refs with `git show <ref>:<path>`, `git diff <ref>...HEAD`, or a separate `git worktree`. Only the start stage checks out the issue branch it creates.',
-      '',
-      pluginPathsNote(['start-issue']),
-      workflowBody('start-issue', repoRoot),
-    ].join('\n'));
+    expect(rendered.text.startsWith([
+      'nmg-sdlc verify worker for #42, started headless by the execute controller (`claude -p`).',
+      'Work through this inlined workflow for #42 without questions: never call AskUserQuestion, EnterPlanMode, or ExitPlanMode. No person is watching this session.',
+      'Write the handoff to .nmg-sdlc/handoffs/42-verify.json as the workflow describes, then stop.',
+    ].join('\n'))).toBe(true);
+    expect(rendered.text).toContain(workflowBody('verify-code', repoRoot));
   });
 
   it('renders the worker header for a production UUID and multi-digit issue', () => {
@@ -130,7 +112,7 @@ describe('prompt snippet registry', () => {
         handoffPath,
       },
     });
-    expect(rendered.text).toContain(`Handoff path: ${handoffPath}`);
+    expect(rendered.text).toContain(`Write the handoff to ${handoffPath} as the workflow describes`);
   });
 
   it('renders and materializes the steering command controller paths', () => {
@@ -155,19 +137,19 @@ describe('prompt snippet registry', () => {
     expect(implement.indexOf(note)).toBeLessThan(implement.indexOf('# Write Code'));
 
     const fragments = pluginPromptFragments();
-    for (const consumer of ['sdlc-draft-issue', 'sdlc-write-spec', 'sdlc-execute', 'sdlc-status', 'worker:start', 'worker:verify', 'worker:deliver']) {
+    for (const consumer of ['sdlc-draft-issue', 'sdlc-write-spec', 'sdlc-execute', 'sdlc-status', 'worker:implement', 'worker:verify']) {
       expect(fragments.some(({ id }) => id === `plugin.paths.${consumer.replace(':', '-')}`)).toBe(true);
     }
   });
 
   it('forbids every execute worker from moving the shared checkout to read another ref (#491)', () => {
-    for (const step of ['start', 'implement', 'verify', 'deliver']) {
+    for (const step of ['implement', 'verify']) {
       const text = renderPrompt(defaultPromptRegistry(repoRoot), {
         consumer: `worker:${step}`,
         vars: { step, issue: '7', controllerRunId: 'run-7', handoffPath: `.nmg-sdlc/handoffs/7-${step}.json` },
       }).text;
-      expect(text).toContain('Never switch its branch or move HEAD to read another ref, such as the default branch');
-      expect(text).toContain('`git show <ref>:<path>`, `git diff <ref>...HEAD`, or a separate `git worktree`');
+      expect(text).toContain('Never switch its branch or move HEAD to read another ref');
+      expect(text).toContain('`git show <ref>:<path>` or `git diff <ref>...HEAD`');
     }
   });
 
@@ -346,18 +328,18 @@ describe('prompt snippet registry', () => {
   it('writes provenance sidecars below the requested project root', () => {
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-provenance-'));
     const { provenance } = renderPrompt(defaultPromptRegistry(repoRoot), {
-      consumer: 'worker:start',
+      consumer: 'worker:implement',
       vars: {
-        step: 'start',
+        step: 'implement',
         issue: '42',
         controllerRunId: 'run-42',
-        handoffPath: '.nmg-sdlc/handoffs/42-start.json',
+        handoffPath: '.nmg-sdlc/handoffs/42-implement.json',
       },
     });
     writePromptProvenance(projectRoot, provenance);
     const sidecar = path.join(
       projectRoot,
-      '.nmg-sdlc/prompt-provenance/worker-start.json',
+      '.nmg-sdlc/prompt-provenance/worker-implement.json',
     );
     expect(JSON.parse(fs.readFileSync(sidecar, 'utf8'))).toEqual(provenance);
     expectReason('provenance_write_failed', () => writePromptProvenance(

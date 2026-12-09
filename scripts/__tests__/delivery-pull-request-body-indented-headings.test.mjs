@@ -6,7 +6,7 @@ import {
 } from '../contribution-evidence.mjs';
 
 const REPORT_HEADING = '### Results (`npm test` passed)';
-const CHANGED_PATHS = ['scripts/sdlc-deliver.mjs', 'VERSION', 'package.json', '.claude-plugin/plugin.json'];
+const CHANGED_PATHS = ['scripts/sdlc-deliver.mjs', 'changes/42.md', 'package.json', '.claude-plugin/plugin.json'];
 const GATE_HEADING_RULE = /^\s*#{1,6}\s+(.+?)\s*$/;
 const INDENTED_HEADINGS = [
   ['four spaces', `    ${REPORT_HEADING}`],

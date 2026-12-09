@@ -114,12 +114,12 @@ describe("@SCN021 plugin controller path resolution", () => {
       fs.mkdirSync(sourceDir, { recursive: true });
       fs.writeFileSync(extension, "export const INTERACTIVE_COMMANDS = [];\n");
       const options = { env: {}, importMetaUrl: pathToFileURL(extension).href };
-      expect(() => resolvePluginController("sdlc-deliver.mjs", options))
-        .toThrow("controller unresolved: sdlc-deliver.mjs");
+      expect(() => resolvePluginController("sdlc-release.mjs", options))
+        .toThrow("controller unresolved: sdlc-release.mjs");
 
-      const controller = path.join(root, "scripts", "sdlc-deliver.mjs");
-      fs.copyFileSync(path.join(repoRoot, "scripts", "sdlc-deliver.mjs"), controller);
-      expect(resolvePluginController("sdlc-deliver.mjs", options)).toBe(controller);
+      const controller = path.join(root, "scripts", "sdlc-release.mjs");
+      fs.copyFileSync(path.join(repoRoot, "scripts", "sdlc-release.mjs"), controller);
+      expect(resolvePluginController("sdlc-release.mjs", options)).toBe(controller);
     } finally {
       fs.rmSync(fixture, { recursive: true, force: true });
     }

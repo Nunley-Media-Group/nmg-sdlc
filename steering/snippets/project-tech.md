@@ -16,10 +16,11 @@ Native plan-mode interactive commands
 draft-issue → write-spec → onboard-project / upgrade-project / steering / run-retro
         │
         ▼
-/sdlc-execute (hooks module, outside plan mode, supervising session)
+/sdlc-execute → scripts/sdlc-execute.mjs (headless controller, one per issue)
         │
-        ├── hooks-module stage subagents (nmg-sdlc:execute-<entry>)
-        ├── .nmg-sdlc/run.json + handoffs
+        ├── start and deliver: scripts
+        ├── implement and review: `claude -p` workers (agents/spec-implementer.md, agents/architecture-reviewer.md)
+        ├── <git-common-dir>/nmg-sdlc/: run records, stop reports, merge lock, ledger, test map
         └── GitHub issue/PR evidence
 
 Contract scripts
@@ -45,7 +46,7 @@ Interactive skills interview with `AskUserQuestion`, write the plan to the plan-
 | Workflow and reference contracts | Markdown + YAML frontmatter | Rendered by `src/sdlc-commands.mjs` and `scripts/sdlc-render-prompt.mjs` |
 | Automated commands | `commands/*.md` | Claude Code plugin commands |
 | Subagents | `agents/*.md` | Claude Code plugin subagents (`nmg-sdlc:<name>`) |
-| Delivery supervisor | `scripts/sdlc-execute.mjs` controller | Claude Code sessions running `/sdlc-execute`, with hooks-module stage subagents (`nmg-sdlc:execute-<entry>`); no external CLI |
+| Delivery controller | `scripts/sdlc-execute.mjs` | A plain Node process, one per issue; its implement and review workers are `claude -p` sessions; no hooks module or host session needed |
 | BDD specifications | Gherkin | Gherkin 6+ |
 | Contract and inspection scripts | Node.js ESM | Node.js 20+ |
 | Test suite | Jest ESM | Jest 29+ |
@@ -73,7 +74,7 @@ Runtime scripts should remain zero-dependency outside Node built-ins. Jest is a 
 
 ## Versioning
 
-`VERSION` is the single version source. Stack-specific files declared below are synchronized during `open-pr`.
+`VERSION` is the single version source. Issue branches never change it: `scripts/sdlc-release.mjs` synchronizes the stack-specific files declared below when it cuts a release (#822).
 
 | File | Path | Notes |
 |------|------|-------|
@@ -81,28 +82,19 @@ Runtime scripts should remain zero-dependency outside Node built-ins. Jest is a 
 | `package.json` | `version` | Node package metadata version |
 | `.claude-plugin/plugin.json` | `version` | Claude Code plugin manifest version |
 
-Never pin a live version number in this snippet. `open-pr` keeps `VERSION` and every declared stack-specific mirror synchronized.
+Never pin a live version number in this snippet. The release keeps `VERSION` and every declared stack-specific mirror synchronized.
 
 ### Version Bump Classification
 
+Each delivery adds a changelog fragment, `changes/<N>.md`: bullets that end with the exact citation `(#N)` (a single trailing period is allowed), with an optional first line `<!-- kind: major|minor|patch -->`. Without that line the kind comes from the issue's labels:
+
 | Label | Bump Type | Description |
 |-------|-----------|-------------|
+| `breaking` | major | Breaking change; write migration notes in the fragment |
 | `bug` | patch | Backwards-compatible defect fix |
-| `enhancement` | minor | Backwards-compatible capability |
+| anything else | minor | Backwards-compatible capability |
 
-Default unmatched issues to minor. Never infer major. A leftover `spike` label is unmatched.
-
-Approved major note used by `open-pr`: a line in the approved spec `requirements.md` or `design.md` matching `^\*\*Version bump\*\*:\s*major\s*$` (case-insensitive). If the issue title or body contains `BREAKING` and that line is absent, fail closed with `reasonCode: major_bump_required`. There is no `--major` CLI flag and no interactive version gate.
-
-`open-pr` reads this table, updates `VERSION`, each declared stack file at its configured field, and `CHANGELOG.md`, then includes all version artifacts in the delivery commit.
-
-The delivery stage continues through checks, review remediation, exact-head merge, and issue closure. A prepared or open PR is not a successful terminal state.
-
-Breaking changes still use the accepted bump unless the approved major note is present. Mark them under `### Changed (BREAKING)` and provide migration notes.
-
-### Changelog Entries
-
-Each `CHANGELOG.md` `[Unreleased]` bullet written for issue #N must end with the exact citation `(#N)`; a single trailing period is allowed. Delivery skips its generated `- <issue title> (#N)` line only when a rolled bullet contains `(#N)`, so a bullet without the citation produces a duplicate entry.
+`node scripts/sdlc-release.mjs [--dry-run] [--push]` assembles every fragment into a new `CHANGELOG.md` section (`Changed (BREAKING)`, `Added`, `Fixed`), bumps by the highest kind, updates `VERSION` and the mirrors, removes the fragments, and commits `chore: release vX.Y.Z` with a tag. Only that commit changes `VERSION` or `CHANGELOG.md`; the contribution gate refuses either in any other pull request.
 
 ---
 
@@ -130,16 +122,14 @@ WORKFLOW.md frontmatter declares only `name` and `description`.
 
 Files under `agents/` are installable Claude Code plugin subagents, addressed as `nmg-sdlc:<name>`. Required frontmatter: `name` and `description`. Optional: `tools`. Agent files declare no `model` or `effort`.
 
-Each agent body is the system prompt of its stage subagent. `/sdlc-execute` registers it as `execute-<entry>` with the model and effort that `steering/sdlc-models.json` sets for that stage, so the stage's model and effort come from that file, not from the agent file.
+Each agent body is the system prompt of a controller worker. `scripts/sdlc-execute.mjs` passes it to `claude -p` with the model and effort that `steering/sdlc-models.json` sets for that role, so the worker's model and effort come from that file, not from the agent file.
 
-| File | Stage | Stage subagent |
-|------|-------|----------------|
-| `agents/starter.md` | start | `execute-start` |
-| `agents/spec-implementer.md` | implement | `execute-implement` |
-| `agents/architecture-reviewer.md` | verify | `execute-verify` |
-| `agents/deliverer.md` | deliver | `execute-deliver` |
+| File | Worker | Model entry |
+|------|--------|-------------|
+| `agents/spec-implementer.md` | implement, and every repair (the same session resumed) | `implement`, `repair` |
+| `agents/architecture-reviewer.md` | review, and its one re-check | `review`, otherwise `verify` |
 
-`/sdlc-execute` does not call the `Agent` tool for pipeline steps. The hooks module starts each stage as a background `nmg-sdlc:execute-<entry>` subagent, and that subagent's own context is the isolation boundary.
+Start and deliver are scripts (`scripts/start-issue.mjs` and the controller's own deliver step), so they have no agent file.
 
 ### Plugin Manifest
 
@@ -148,10 +138,10 @@ Each agent body is the system prompt of its stage subagent. `/sdlc-execute` regi
 | Location | `.claude-plugin/plugin.json` with `name: "nmg-sdlc"` |
 | Marketplace | Listed in the separate `Nunley-Media-Group/nmg-plugins` marketplace repository; this repository ships no `marketplace.json` |
 | Hooks | `hooks/hooks.json` declares the single hooks module `./register.ts` |
-| Commands | `commands/*.md` are the four file-backed automated commands (`/sdlc-status`, `/sdlc-verify-code`, `/sdlc-open-pr`, `/sdlc-verify-full`), generated by `renderAutomatedCommandMarkdown`; never hand-edit them; interactive commands and `/sdlc-execute` are registered by the hooks module, never as command files |
+| Commands | `commands/*.md` are the four file-backed automated commands (`/sdlc-status`, `/sdlc-verify-code`, `/sdlc-open-pr`, `/sdlc-verify-full`), generated by `renderAutomatedCommandMarkdown`; never hand-edit them; interactive commands, `/sdlc-execute` and `/sdlc-board` are registered by the hooks module, never as command files |
 | Workflows | package-root `workflows/` is bundled workflow files the renderer and execute helper read; do not keep a `skills/` directory |
 | Agents | package-root `agents/*.md`, discovered as plugin subagents |
-| Version | Semver synchronized with `VERSION` by delivery in `package.json` and `.claude-plugin/plugin.json` |
+| Version | Semver synchronized with `VERSION` by `scripts/sdlc-release.mjs` in `package.json` and `.claude-plugin/plugin.json` |
 | Validation | `node scripts/verify-plugin-surface.mjs --root . --label repository` |
 
 Do not add an `omp` key to `package.json` or restore `src/extension.ts`.
@@ -163,8 +153,8 @@ Do not add an `omp` key to `package.json` or restore `src/extension.ts`.
 | Responsibility | Behavior |
 |----------------|----------|
 | Interactive commands | Registers the six interactive `/sdlc-*` commands; running one renders its workflow, runs builtin `/plan`, then submits the workflow as the person's prompt. Without a UI (`claude -p`, the SDK) it prints `Run /<command> in the TUI.` and exits 2 |
-| Execute model gate | `/sdlc-execute` runs only on an Opus or Fable session model, with no model override; any other or unreadable model gets the switch-to-Opus refusal before rendering, so no Git or GitHub call runs. The session supervises the detached controller through `sdlc-execute.mjs supervise`; `NMG_SDLC_EXECUTE_WORKER` ends its turn, and check-in reports arrive as prompts |
-| Execute stages | The hooks module starts each delivery stage as a background `nmg-sdlc:execute-<entry>` subagent with the model and effort from `steering/sdlc-models.json`; `/sdlc-execute` runs in the TUI or headless under `claude -p` | Run stage work outside those subagents, or enter plan mode for `/sdlc-execute` |
+| Execute | Registers `/sdlc-execute`, which renders its workflow and submits it without plan mode; the workflow starts the headless controller in the background and reports its result. There is no model gate and no supervision: the controller makes every routine decision |
+| write-spec one-file answer | `/sdlc-write-spec #N` for a `bug`, `small` or `size:small` issue answers with the command to run (`/sdlc-execute #N`) and enters no plan mode, from `publish-approved-spec.mjs spec-shape N` (#824) |
 | Delivery board | Registers `/sdlc-board`, which draws the rows of `scripts/sdlc-board.mjs --json` in the `sdlc-board` pane and redraws them every 3 seconds while it is open; a surface that cannot place the pane gets the same rows as the command's text. It enters no plan mode, has no model gate, starts no model turn, and leaves a running command's model override and next-command suggestion in place |
 | Plugin root | Rewrites `<plugin-root>`, `${NMG_SDLC_PLUGIN_ROOT}`, and `$NMG_SDLC_PLUGIN_ROOT` in Bash commands (unquoted, double-quoted, single-quoted, and glob operands alike), and a leading placeholder in Read paths and in the `path` of Glob and Grep calls, to the installed plugin's absolute path |
 | write-spec Continue | Records a merged publication from the verbatim `publish-approved-spec.mjs merge` Bash result only during a write-spec run the hooks module started (the typed or pasted `/sdlc-write-spec` command, or its own Continue prompt); a write-spec render with `--gates decision-cards` ends that run. Once the turn of a recorded publication ends with an empty prompt box it re-enters plan mode with the Continue prompt |
@@ -257,7 +247,7 @@ Every executable issue acceptance criterion has a corresponding Gherkin scenario
 | Skill fixtures | Deterministic artifact/rubric runner | `scripts/__fixtures__/skill-exercise/` |
 | Live skill proof | Disposable project via `claude -p --plugin-dir <checkout>` | Verification evidence |
 | Installed-surface proof | Fresh install or actual upgrade root | Release verification evidence |
-| Consumer-project smoke | Clone `Nunley-Media-Group/nmg-sdlc-smoke`, provision a fresh issue with an Approved spec unless an explicit queue is set, and run this checkout's execute controller for that queue | Steering validation `repository.nmg-sdlc-smoke` |
+| Consumer-project smoke | `node scripts/smoke-headless.mjs --repository Nunley-Media-Group/nmg-sdlc-smoke`: a disposable clone, a new `small` fixture issue, and one headless controller delivery | Full-tier validation `repository.headless-smoke.full` |
 
 ### Disposable Exercise Pattern
 
@@ -270,7 +260,7 @@ Every executable issue acceptance criterion has a corresponding Gherkin scenario
 
 Do not pollute production repositories to prove issue/PR content. When a remote mutation is not essential, evaluate the exact command/body artifact through a deterministic fixture.
 
-The live smoke gate may mutate only `Nunley-Media-Group/nmg-sdlc-smoke`, and only through the real `/sdlc-draft-issue`, `/sdlc-write-spec`, and `/sdlc-execute` workflows and their stage subagents; the provider never performs ad-hoc GitHub writes. Without an explicit queue, the verify worker provisions the smoke issue before the registered gates run, as the `project.smoke` snippet (`steering/snippets/project-smoke.md`, routed only to `worker:verify`) directs: it reuses the open, undelivered issue in `.nmg-sdlc/smoke/provisioned.json`, or drives the real `/sdlc-draft-issue` with `config.provision.need` and `/sdlc-write-spec #N` in an interactive `claude --plugin-dir <checkout>` session inside a detached tmux session, answering each dialog itself, and writes the record once N has `spec-created` and a merged spec PR. The provider never drafts or specifies an issue: it delivers the recorded issue, and a missing, invalid or stale record fails with `nmg-sdlc-smoke smoke issue not provisioned`. `tmux` is required only on machines that verify nmg-sdlc itself. Operators never provision smoke issues or answer smoke gates. `NMG_SDLC_SMOKE_ISSUES` is only an optional explicit override. Delivered issues are terminal and must not be reused.
+The headless smoke may mutate only `Nunley-Media-Group/nmg-sdlc-smoke`: it files one `small` fixture issue there (so its spec is one file written on the implementation branch) and delivers it with `node scripts/sdlc-execute.mjs #N` from this checkout, with no hooks module and no host session. It passes when the controller exits 0, the pull request is merged, the issue is closed, and the run record and the time ledger record the delivery. `--issue N` delivers an existing fixture issue instead. Delivered issues are terminal and must not be reused.
 
 ### Smoke Experiment Scope and Progress
 
@@ -281,7 +271,7 @@ The smoke repository is a verification surface for **nmg-sdlc**, not an addition
 3. Run one configured experiment at a time. A subsequent attempt requires a concrete changed plugin fix or hypothesis and its expected observation. An unchanged failure, repeated remediation packet, consumed issue queue, or lack of new diagnostic evidence is a stop, not permission to retry.
 4. An unrelated smoke-project failure is outside the plugin worker's repair authority. Record its exact evidence and the unproved plugin acceptance criterion; do not launch fresh repair sessions to fix that smoke defect. Keep the gate non-passing and use an intervention handoff when no authorized in-scope repair remains.
 5. A plugin defect remains in scope: fix it, prove the failing boundary with a focused reproduction, and rerun only the necessary live experiment under these progress limits. Never declare smoke success from unit tests, status output, old merged PRs, or a manually manufactured passed handoff.
-6. Preserve failed experiment evidence. Cancellation closes only invocation-owned controllers and stage subagents. Never stop unrelated sessions or processes as experiment cleanup.
+6. Preserve failed experiment evidence. Cancellation closes only invocation-owned controllers and their workers. Never stop unrelated sessions or processes as experiment cleanup.
 
 These limits (one-at-a-time changed-input progress) apply inside a worker as well as across controller remediation sessions. They do not impose a wall-clock deadline on a healthy observable command and do not bypass any exact-head, credential, approval, or human-review requirement.
 
@@ -291,7 +281,7 @@ These limits (one-at-a-time changed-input progress) apply inside a worker as wel
 - A staged-release fixture proves the packaged candidate only.
 - A clean installed root plus fresh session proves discovery behavior.
 - An actual consumer-project upgrade proves cleanup and preservation behavior.
-- A passed `repository.nmg-sdlc-smoke` result proves that this invocation recorded each configured issue's linked-PR baseline, observed the delivery head SHA before merge, and then observed a linked PR outside that baseline whose `headRefOid` exactly matches that SHA in GitHub `MERGED` state with the issue `CLOSED`.
+- A passed `repository.headless-smoke.full` result proves that this checkout's controller delivered one fresh smoke issue end to end: its pull request is GitHub `MERGED`, the issue is `CLOSED`, and the run record and ledger name that delivery.
 - GitHub checks and mergeability are separate from local test success.
 
 Never infer a stronger layer from a weaker one.
@@ -302,12 +292,12 @@ Never infer a stronger layer from a weaker one.
 
 Before writing a passed implement handoff, at the head that will be pushed:
 
-1. Run the registered validations with the write-code workflow's `--stage implement` command. It runs the Jest tests the selection call names for this change, the repository contract tests (`repository.contract-tests`), and the checks CI used to run: `node scripts/check-test-layers.mjs --root .` (`repository.test-layers`), `node scripts/verify-plugin-surface.mjs --root . --label repository --claude-validate` (`repository.plugin-surface`) and `node scripts/verify-current-specs.mjs` (`repository.current-specs`). The gate runs the same validations and carries the passed results. Do not run the whole contract suite, `npm --prefix scripts test`, here: no stage and no CI job runs it before merge, because a green gate at the exact head is the merge evidence and the gate runs only selected tests. When the selection misses a test your change obviously affects, add that test file to a narrow run, not the whole suite.
-2. Run `claude plugin test .` when `hooks/`, `src/host-events.mjs`, `src/execute-host.mjs`, `src/stage-models.mjs`, `src/execute-report-cards.mjs`, `src/*.d.mts` or `tsconfig.json` changed. The gate runs it as `repository.plugin-tests` on the same paths.
-3. `repository.version` (`node scripts/check-version-bump.mjs`) is `preparedBy: "verify"`: the version is prepared at the head of the merge queue, after implement, so the runner lists it under `leftForVerify` here and the gate runs it.
+1. Run the registered validations with `sdlc-verify-steering.mjs --stage implement`. It runs the Jest tests the test map selects for this change (#820), the repository contract tests (`repository.contract-tests`), and the checks CI used to run: `node scripts/check-test-layers.mjs --root .` (`repository.test-layers`), `node scripts/verify-plugin-surface.mjs --root . --label repository --claude-validate` (`repository.plugin-surface`) and `node scripts/verify-current-specs.mjs` (`repository.current-specs`). The gate runs the same validations and reuses the tests whose dependencies are unchanged. Do not run the whole contract suite here: a green gate at the exact head is the merge evidence. When you add a source file, name the tests that prove it in the handoff, so the selection places the new file before any test runs.
+2. Run `claude plugin test .` when `hooks/`, `src/host-events.mjs`, `src/execute-host.mjs`, `src/stage-models.mjs`, `src/*.d.mts` or `tsconfig.json` changed. The gate runs it as `repository.plugin-tests` on the same paths.
+3. Add the changelog fragment `changes/<N>.md`. Never change `VERSION`, `package.json`'s version, `.claude-plugin/plugin.json`'s version or `CHANGELOG.md`: a release does.
 4. Check every file you changed against the `## File-Size and Code-Shape Conventions` of structure steering.
 
-Repair every failure before the handoff and name each command and its result in the handoff summary. These runs do not replace the gate, which runs the registered validations again at the queue head.
+Repair every failure before the handoff and name each command and its result in the handoff summary. These runs do not replace the gate, which runs the registered validations again at the head that merges.
 
 ### Repository Contract Tests
 
@@ -323,15 +313,15 @@ CI is not a second opinion on the gate. `.github/workflows/` keeps only what the
 
 | Gate | Condition | Action | Pass Criteria |
 |------|-----------|--------|---------------|
-| Contract tests | `scripts/__tests__/` exists | `repository.tests` (`change` tier, `selection: true`): the gate runs only the tests the `gate:selection` Claude call selects, then `node scripts/jest-per-test-coverage.mjs <tests>` (from `steering/test-coverage.json`) to prove they hit every changed executable line; a `selection.fallbackPaths` change is named to the call, which selects its tests like any other change, and the gate never runs `cd scripts && npm test` in full (the selection has no `all` answer, and a call that fails 3 times is a `selection_failed` rejection) | Exit 0; no unexpected skips or orphaned imports; no selection rejection |
-| Live smoke project | Always, scoped to the selected surfaces: smoke is bound to the `draft-issue`, `write-spec`, `onboard-project`, `upgrade-project`, `steering`, `run-retro` and `execute` surfaces, passes as `surface_not_selected` when none is selected, requires a passed head-bound `.nmg-sdlc/smoke/surfaces/<surface>.json` record for each selected interactive surface, and runs the delivery below only when `execute` is selected | Use the explicit queue in `NMG_SDLC_SMOKE_ISSUES` when set; otherwise deliver the issue the verify worker recorded in `.nmg-sdlc/smoke/provisioned.json` (a missing, invalid or stale record fails with `nmg-sdlc-smoke smoke issue not provisioned`); clone `https://github.com/Nunley-Media-Group/nmg-sdlc-smoke.git` without shallow history; record each configured issue's exact closing-PR baseline; then run `/sdlc-execute` once for the configured issues in order in a headless session, `claude -p --session-id &lt;uuid&gt; --plugin-dir &lt;plugin-root&gt; --model opus "/sdlc-execute #N [...]"`, and read its result with `claude -p --resume &lt;uuid&gt; "/sdlc-execute --result"` (a rerun after execute delivered only a leading part of the queue resumes the undelivered remainder in the retained clone under the same invocation token), with cwd set to the clone and `NMG_SDLC_SMOKE_OWNED=1`; read each workflow-recorded pre-merge delivery proof before accepting controller success | For every configured issue, an exact closing PR outside the pre-run baseline is GitHub `MERGED`, its number and `headRefOid` exactly equal the invocation's pre-merge delivery proof, and the issue is GitHub `CLOSED`; a nonzero headless execute exit may pass only when all current-invocation proof is exact; pre-existing merged PRs and status JSON cannot pass |
-| Hooks module tests | A changed path matches `hooks/**`, `src/host-events.mjs`, `src/execute-host.mjs`, `src/stage-models.mjs`, `src/execute-report-cards.mjs`, `src/*.d.mts` or `tsconfig.json`: the hooks module, the `src` modules it and `hooks/register.test.ts` import, and the type-check configuration they run under | `repository.plugin-tests` (`change` tier, `when: changed_paths`): `claude plugin test .` from the repository root, which runs `hooks/register.test.ts`, the only home of the hooks-module scenarios, outside Jest | Exit 0; every test passes |
+| Contract tests | `scripts/__tests__/` exists | `repository.tests` (`change` tier, `selection: true`): the gate runs the tests the test map selects (changed tests, tests that depend on a changed path, and tests placed for a new file before any test runs), then `node scripts/jest-per-test-coverage.mjs <tests>` (from `steering/test-coverage.json`), whose report updates the test map; a `selection.fallbackPaths` change, a missing map or an unmapped source file runs the whole suite | Exit 0; no unexpected skips or orphaned imports |
+| Headless smoke | Full tier only (`/sdlc-verify-full`) | `repository.headless-smoke.full`: `node scripts/smoke-headless.mjs --repository Nunley-Media-Group/nmg-sdlc-smoke` | Exit 0: the fixture issue's pull request is merged, the issue closed, and the run record and ledger name the delivery |
+| Hooks module tests | A changed path matches `hooks/**`, `src/host-events.mjs`, `src/execute-host.mjs`, `src/stage-models.mjs`, `src/*.d.mts` or `tsconfig.json`: the hooks module, the `src` modules it and `hooks/register.test.ts` import, and the type-check configuration they run under | `repository.plugin-tests` (`change` tier, `when: changed_paths`): `claude plugin test .` from the repository root, which runs `hooks/register.test.ts`, the only home of the hooks-module scenarios, outside Jest | Exit 0; every test passes |
 | Skill inventory | Skill/reference/agent surface changed | `node scripts/skill-inventory-audit.mjs --check` | Exit 0 and baseline current |
 | Repository contract tests | Always | `repository.contract-tests`: `npm test -- 'contract\.test\.mjs$' 'repository-surfaces\.test\.mjs$' 'readme-requirements-projects\.test\.mjs$'` from `scripts/`, beside the selected tests | Exit 0 |
 | Kept test layers | Always | `repository.test-layers`: `node scripts/check-test-layers.mjs --root .` | Exit 0 |
 | Claude Code plugin surface | Always | `repository.plugin-surface`: `node scripts/verify-plugin-surface.mjs --root . --label repository --claude-validate` | Exit 0 |
 | Current specs | Always | `repository.current-specs`: `node scripts/verify-current-specs.mjs` | Exit 0 |
-| Version moved | Always, at the gate (`preparedBy: "verify"`) | `repository.version`: `node scripts/check-version-bump.mjs`; a change to only specs, CI, tests, docs or the top-level Markdown files needs no bump | Exit 0 |
+| Changelog fragment | Any pull request but a release | The contribution gate: `changes/<N>.md` present, and no change to `VERSION` or `CHANGELOG.md` | The gate passes |
 | Skill creator validation | Skill-bundled files changed in a worker | Invoke the `skill-creator` skill with the `Skill` tool, then validate each affected bundle as directed | All affected bundles satisfy the skill-creator contract |
 | Skill exercise | Changed skill has a deterministic fixture | `node scripts/skill-exercise-runner.mjs --skill <name>` | Exit 0 and rubric satisfied |
 | Prompt quality | Skill contract changed | Review against Prompt Quality Criteria | Every criterion satisfied |
@@ -341,29 +331,17 @@ Exercise live proof uses `claude -p --plugin-dir <checkout>` loading this reposi
 
 ### Scoped Selection
 
-`steering/manifest.json` declares the top-level `selection` (`docPaths`, `fallbackPaths`, `coveragePaths`) and a `surfaces` map covering every tracked file under `workflows/`, `agents/`, `references/`, `commands/`, `hooks/` and `.claude-plugin/`. The verify worker runs `sdlc-verify-steering.mjs --mode select` first, so the selected interactive smoke surfaces can be driven live before the gate; the gate reuses that stored selection. The gate checks it: a surface matching a changed path outside `docPaths` must be selected (`selection_surface_missing`), only a docs-only change may select nothing (`selection_empty_code_change`), the selected tests must cover every changed executable line (`selection_uncovered`), and every changed path must be accounted for (`selection_unaccounted`). A rejection is a `selection_escalation`, not a code defect: report it, never edit source or steering to pass it, and let the supervising session redispatch with guidance. A new tracked plugin file needs a surface, or `scripts/__tests__/repository-surfaces.test.mjs` fails.
+`steering/manifest.json` declares the top-level `selection` (`docPaths`, `fallbackPaths`, `coveragePaths`) and a `surfaces` map covering every tracked file under `workflows/`, `agents/`, `references/`, `commands/`, `hooks/` and `.claude-plugin/`. A new tracked plugin file needs a surface, or `scripts/__tests__/repository-surfaces.test.mjs` fails. The selection is the test map's (#820), as `references/steering-schema.md` describes under Scoped Selection: no model call, and the same change always selects the same tests.
 
-`steering/snippets/project-selection.md` is routed to `gate:selection`: it tells the selection call that test ids are repository-relative `scripts/__tests__/<name>.test.mjs` files.
+This repository's lists:
 
-A changed `fallbackPaths` file runs only the tests the selection call names for it and selects no smoke surface by itself (#643): the selection call chooses surfaces, and every surface whose sources match a changed path is required. `hooks/register.ts` and `hooks/hooks.json` are sources of every interactive surface and of `execute`, because the hooks module registers and gates all of them, and `steering/extensions/**` is a source of `execute`, because it holds the smoke provider. A change to `.gitignore`, `tsconfig.json`, `scripts/package.json`, `steering/manifest.json`, `src/*.d.mts` or `hooks/register.test.ts` therefore drives only the surfaces the change affects.
+- `fallbackPaths` holds `hooks/**`, `tsconfig.json`, `.gitignore`, `steering/manifest.json`, the Jest package files (`scripts/package.json`, `scripts/package-lock.json`), `src/*.d.mts`, and the per-test coverage probes `scripts/jest-child-process-probe.cjs` and `scripts/jest-resolve-probe.cjs`: a change to any of them runs the whole suite.
+- `coveragePaths` adds `scripts/__tests__/**`.
+- `package.json` and `.claude-plugin/plugin.json` are `docPaths`, so a release commit selects no test.
 
-A gate rerun at an unchanged head reuses the results that passed (`reused` in the gate artifact), and the smoke provider accepts an interactive surface record from an earlier head while only tests, specs, documentation and the version changed since; `project-smoke.md` gives the rule.
+The per-test coverage command (#778), `scripts/jest-per-test-coverage.mjs`, reports each test's `file`, `lines` and `reads`, which the gate writes to the test map. Its Jest setup file, `scripts/jest-child-process-probe.cjs`, records in `reads` each path a test reads, opens, checks, lists, resolves, watches or copies through `fs` and `fs.promises`; its Jest resolver, `scripts/jest-resolve-probe.cjs`, records each module file Jest resolves for the test. It reports `dependenciesKnown: false` when a test starts a child process, a worker thread or a cluster worker, or reaches files the probes cannot see; such a test is never reused.
 
-This repository's lists differ from the #584 design in three places:
-
-- `fallbackPaths` adds `src/*.d.mts`. The type declarations feed only `tsc` checks of `hooks/register.ts`, which no Jest test exercises, so the selection call names the tests that read the changed declarations. It also adds `scripts/jest-child-process-probe.cjs` and `scripts/jest-resolve-probe.cjs`, the Jest setup file and resolver of the per-test coverage command (#778): Jest leaves both out of coverage, and they shape every coverage run, so the selection call names the tests that exercise them.
-- `coveragePaths` adds `scripts/__tests__/**`. Test files are executable code the coverage report never records as covered lines; in a gate run a changed test file is accounted for only when it is selected.
-- `package.json` and `.claude-plugin/plugin.json` move from `fallbackPaths` to `docPaths`, and `.claude-plugin/**` leaves `fallbackPaths` (owner decision), so the version commit delivery prepares at the queue head no longer forces the whole suite and every smoke surface. `.claude-plugin/plugin.json` stays a `plugin-host` source (every tracked plugin file maps to a surface), but a doc path requires no surface, so a docs-only change, the version commit included, may select nothing. `project-selection.md` tells the selection call to select the tests that read the changed field and the `plugin-host` surface when either manifest changes beyond its `version` field.
-
-AC5a narrows in one place, a recorded implementation deviation pending owner confirmation: a `selection: true` validation may not also be named in a surface's `validations`. The steering runtime rejects that manifest (`steering_manifest_invalid`), because an unselected surface would otherwise pass the opted-in validation as `surface_not_selected` and skip the tests Claude selected. Every other validation, of any provider kind, follows AC5a.
-
-The `verification-scope` detection lists tracked paths, plus `steering/test-coverage.json` and the files its commands name while they are still untracked, as AC11 states. Other untracked files, such as those an earlier item of the same upgrade apply creates, never fail its apply.
-
-Path accounting follows the #584 accounting list, with one clarification: a path the change deletes is accounted for, because nothing of it is left to cover (a surface its sources match must still be selected), so a deletion-only change may also select nothing. A validation's own `fallbackPaths` add to the manifest list only when that validation opts in with `selection: true`: one that does not opt in runs its full command anyway. A fallback path is context for the selection call, which accounts for it by its choice; it never runs the whole suite. A selection rejection (including `selection_failed`, when the call failed on all 3 attempts), or an opted-in result that did not pass (so the selection went unchecked), caps the gate's ceiling even when no required result failed. Selected path-shaped test ids are read from the project root and rebased onto each opted-in command's `cwd` when appended (`repository.tests` runs from `scripts/`); the coverage command `scripts/jest-per-test-coverage.mjs` reads each id as a path without a `::` suffix, `./`, `.` segments or a trailing `/`.
-
-The per-test coverage command (#778), `scripts/jest-per-test-coverage.mjs`, reports each test's dependencies for the reuse plan of `references/steering-schema.md` ("Reuse across heads") when the gate sets `NMG_SDLC_COVERAGE_DEPENDENCIES=1`. Its Jest setup file, `scripts/jest-child-process-probe.cjs`, records in `reads` each path a test reads, opens, checks (exists, stat, statfs, access), lists (readdir, opendir), resolves (realpath, readlink), watches (watch, watchFile), loads as an env file (`process.loadEnvFile`) or copies, links or renames from, through `fs` and `fs.promises` (a `fs.ReadStream` subclass included), together with its real path when a symbolic link leads elsewhere. Its Jest resolver, `scripts/jest-resolve-probe.cjs`, records each module file Jest resolves for the test, because Jest loads modules through its own file system: a test that only resolves a file (`require.resolve`, `import.meta.resolve`, `createRequire(...).resolve`) or loads a JSON module leaves no coverage line. The command also adds its own files (itself, its probes, the Jest configuration, the modules they load and the `scripts/` package files) to every test's `reads`. It reports `dependenciesKnown: false` when a test starts a child process, a worker thread or a cluster worker, copies a directory, makes a relative symbolic link, uses `fs.glob` or `module.findPackageJSON`, fails to resolve a relative or absolute module path or a `file:` URL, checks or lists the repository root, lists or watches a directory above it recursively, touches a path under `.git` (git state changes with every head) or a repository path holding a backslash, or loses its reads log. Recording fails closed: a path the log cannot hold marks the test, and when the mark cannot be written either the call that would use the path throws, so the test fails instead of being reused. A file read through none of these calls (a `node:sqlite` database, for example) is not recorded; a change to it still reruns every selected test unless another selected test placed it.
-
-`repository.tests` and `repository.plugin-tests` are `change`-tier validations, which makes the manifest tiered. `repository.tests.full`, `repository.plugin-tests.full` and `repository.nmg-sdlc-smoke.full` are the `full`-tier copies that `/sdlc-verify-full` runs, so a full run still runs the whole Jest suite, the hooks-module tests and a full smoke delivery without any selection or path condition.
+`repository.tests` and `repository.plugin-tests` are `change`-tier validations, which makes the manifest tiered. `repository.tests.full`, `repository.plugin-tests.full` and `repository.headless-smoke.full` are the `full`-tier copies that `/sdlc-verify-full` runs: the whole Jest suite, the hooks-module tests and one headless smoke delivery.
 
 ### Condition Evaluation
 
@@ -371,7 +349,7 @@ The per-test coverage command (#778), `scripts/jest-per-test-coverage.mjs`, repo
 - A missing applicable fixture is a named verification gap, not an implicit pass.
 - A command pass must include exit status and relevant output summary.
 - Published-install acceptance criteria remain incomplete until the published artifact exists.
-- Clone, cancellation, process-loss, launch, or cleanup failure on the live smoke gate is `Incomplete`; policy failures or missing delivery proof are `Fail`, and `/sdlc-status --json` output is never pass evidence.
+- A smoke run that cannot clone, file its issue or start the controller is `Incomplete`; a controller stop or missing delivery proof is `Fail`, and `/sdlc-status --json` output is never pass evidence.
 
 ### Contract Framework
 
@@ -426,15 +404,13 @@ The per-test coverage command (#778), `scripts/jest-per-test-coverage.mjs`, repo
 | Variable | Purpose |
 |----------|---------|
 | `GITHUB_TOKEN` | Authenticated GitHub operations and private marketplace access |
-| `NMG_SDLC_SMOKE_OWNED` | Must be `1` only while the verification-owned controller mutates `Nunley-Media-Group/nmg-sdlc-smoke`; it authorizes no other repository or mutation path |
-| `NMG_SDLC_SMOKE_ISSUES` | Optional explicit comma- or whitespace-separated smoke issue numbers with approved specs; when unset the always-on smoke gate provisions its own fresh issue. Never reuse delivered issues |
 
 ### Optional
 
 | Variable | Purpose |
 |----------|---------|
 | `NMG_SDLC_PUBLICATION_POLL_MS` | Positive whole number of milliseconds between two readiness looks of `publish-approved-spec.mjs merge`; any other value or unset means 5000. Set only by the helper's tests |
-| `NMG_SDLC_WORKER_PERMISSION_MODE` | Permission mode for execute stage subagents: one of `default`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`; any other value or unset means `auto` |
+| `NMG_SDLC_WORKER_PERMISSION_MODE` | Permission mode for the controller's `claude -p` workers: one of `default`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`; any other value or unset means `auto` |
 
 No environment variable changes interactive plan-mode behavior or broadens mutation scope.
 

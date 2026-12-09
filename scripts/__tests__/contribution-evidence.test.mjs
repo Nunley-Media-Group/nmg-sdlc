@@ -53,7 +53,7 @@ test('local GitHub adapter returns changed paths through listFiles and paginate'
 
 describe('@SCN004 delivery contribution evidence', () => {
   test('builds a body that maps implementation and version paths through the canonical gate', async () => {
-    const changedPaths = ['scripts/sdlc-deliver.mjs', 'VERSION', 'package.json'];
+    const changedPaths = ['scripts/sdlc-deliver.mjs', 'changes/42.md', 'package.json'];
     const body = buildDeliveryPullRequestBody({
       issue: 42,
       specRelative: 'specs/42-delivery',
@@ -65,7 +65,7 @@ describe('@SCN004 delivery contribution evidence', () => {
   });
 
   test('reports missing steering and unmatched paths in the former generated body', async () => {
-    const changedPaths = ['scripts/sdlc-deliver.mjs', 'VERSION', 'package.json'];
+    const changedPaths = ['scripts/sdlc-deliver.mjs', 'changes/42.md', 'package.json'];
     const body = 'Closes #42\n\nSpec: specs/42-delivery/\n\n## Verification\n`specs/42-delivery/verification-report.md`\n';
     const result = await evaluate(body, changedPaths);
 

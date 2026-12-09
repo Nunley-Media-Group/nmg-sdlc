@@ -25,7 +25,7 @@ describe('@SCN003 contribution guide contract', () => {
     expect(contract).toContain('SDLC-Exception: docs-only');
     expect(contract).not.toContain('epics cannot be started');
     expect(contract).not.toContain('$nmg-sdlc:');
-    expect(contract).toContain('runs Claude Code stage subagents through implementation, verification, and delivery');
+    expect(contract).toContain('which starts the headless controller: implement, review and gate in parallel, one repair round, and merge');
     expect(contract).not.toContain('Herdr Claude worker panes');
     expect(contract).not.toMatch(/\bomp\b/i);
   });

@@ -9,7 +9,9 @@ import { withRestFallback } from '../src/gh-rest.mjs';
 export const SPEC_CREATED_LABEL = 'spec-created';
 
 const LABEL_DESCRIPTION = 'Has an nmg-sdlc spec package';
-const REQUIRED_SPEC_FILES = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
+// design.md and tasks.md are optional in a feature spec (#824 AC2).
+const REQUIRED_SPEC_FILES = ['requirements.md', 'feature.gherkin'];
+const OPTIONAL_SPEC_FILES = ['design.md', 'tasks.md'];
 
 function spawnDefaultRun(command, args, options = {}) {
   return spawnSync(command, args, { encoding: 'utf8', ...options });
@@ -35,6 +37,15 @@ function parseJsonResult(result, message) {
 
 function labelName(label) {
   return typeof label === 'string' ? label : label?.name;
+}
+
+/** Labels whose issues take the one-file spec (`specs/{N}-{slug}/spec.md`) on the implementation branch, with no spec
+ * pull request (#824). */
+export const SMALL_LABELS = Object.freeze(['bug', 'small', 'size:small']);
+
+/** True when the issue carries one of SMALL_LABELS. */
+export function issueIsSmall(issue) {
+  return Array.isArray(issue?.labels) && issue.labels.some((label) => SMALL_LABELS.includes(String(labelName(label)).toLowerCase()));
 }
 
 export function issueHasSpecCreatedLabel(issue) {
@@ -68,7 +79,9 @@ export function listIssueOwnedSpecNumbers(root) {
     if (directories.length !== 1) continue;
     const specDir = path.join(specsDir, directories[0]);
     const issuePattern = new RegExp(`^\\*\\*Issue\\*\\*:\\s*#${issue}\\s*$`, 'm');
-    const complete = REQUIRED_SPEC_FILES.every((name) => {
+    // Every required file must name the issue, and so must design.md and tasks.md when the package has them.
+    const present = [...REQUIRED_SPEC_FILES, ...OPTIONAL_SPEC_FILES.filter((name) => fs.existsSync(path.join(specDir, name)))];
+    const complete = present.every((name) => {
       try {
         return issuePattern.test(fs.readFileSync(path.join(specDir, name), 'utf8'));
       } catch {

@@ -20,7 +20,7 @@ describe('@SCN012 v4 SDLC pipeline surface', () => {
   });
 
   test('automated skills never call AskUserQuestion', () => {
-    for (const name of ['start-issue', 'write-code', 'verify-code', 'open-pr']) {
+    for (const name of ['write-code', 'verify-code', 'open-pr']) {
       const source = read(`workflows/${name}/WORKFLOW.md`);
       expect(source).not.toContain('request_user_input');
       expect(source).not.toMatch(/\bask\b/);
@@ -37,18 +37,11 @@ describe('@SCN012 v4 SDLC pipeline surface', () => {
   test('empty execute uses issue-only multi-select Continue semantics', () => {
     // The section lives in the workflow; the stale duplicate reference file was removed (#764).
     const workflow = read('workflows/execute/WORKFLOW.md');
-    const selection = workflow.slice(workflow.indexOf('## Select specified issues'));
+    const selection = workflow.slice(workflow.indexOf('## Select issues'));
     expect(fs.existsSync(path.join(repoRoot, 'workflows', 'execute', 'references', 'selection.md'))).toBe(false);
-    expect(selection).not.toContain('--retain-worker');
-
-    expect(selection).toContain('one `AskUserQuestion` call with one question that sets `multiSelect: true`');
-    expect(selection).toContain('Do not mark any option ` (Recommended)`');
+    expect(selection).toContain('`multiSelect: true`');
     expect(selection).toContain('`Stop — run nothing`');
-    expect(selection).not.toContain('`ask`');
     expect(selection).toContain('four lowest-numbered issues');
-    expect(selection).toContain('There is no Cancel chip');
-    expect(selection).toContain('Invalid Other or an empty union reopens the same question');
-    expect(selection).toContain('separate `#N` tokens in the resolved order');
-    expect(selection).not.toContain('Cancel — start nothing');
+    expect(selection).toContain('list-specified');
   });
 });

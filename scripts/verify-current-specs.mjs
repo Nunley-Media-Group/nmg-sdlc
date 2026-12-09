@@ -5,7 +5,18 @@ import { fileURLToPath } from 'node:url';
 import { AUTOMATED_COMMANDS, INTERACTIVE_COMMANDS } from '../src/sdlc-commands.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 
-const REQUIRED_ARTIFACTS = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
+// A feature spec is requirements.md and feature.gherkin, with design.md and tasks.md when the change spans components;
+// a bug or small change is one spec.md (#824). Every file present must still name the issue.
+const FEATURE_ARTIFACTS = ['requirements.md', 'feature.gherkin'];
+const OPTIONAL_ARTIFACTS = ['design.md', 'tasks.md'];
+const ONE_FILE_ARTIFACT = 'spec.md';
+
+function specArtifacts(directoryPath) {
+  if (fs.existsSync(path.join(directoryPath, ONE_FILE_ARTIFACT)) && !fs.existsSync(path.join(directoryPath, 'requirements.md'))) {
+    return [ONE_FILE_ARTIFACT];
+  }
+  return [...FEATURE_ARTIFACTS, ...OPTIONAL_ARTIFACTS.filter((name) => fs.existsSync(path.join(directoryPath, name)))];
+}
 
 export const CURRENT_SPEC_DIRECTORIES = [
   '1-run-retro-skill',
@@ -33,7 +44,6 @@ const WORKFLOW_CAPABILITY = new Map([
   ['onboard-project', 'onboard-project'],
   ['open-pr', 'open-pr'],
   ['run-retro', 'run-retro'],
-  ['start-issue', 'start-issue'],
   ['simplify', 'simplify'],
   ['status', 'status'],
   ['steering', 'steering'],
@@ -147,7 +157,7 @@ export function verifySpecArchive(specsRoot, requiredDirectories = CURRENT_SPEC_
       continue;
     }
     const directoryPath = path.join(specsRoot, directory);
-    for (const artifact of REQUIRED_ARTIFACTS) {
+    for (const artifact of specArtifacts(directoryPath)) {
       const artifactPath = path.join(directoryPath, artifact);
       if (!fs.existsSync(artifactPath)) {
         errors.push(`Missing ${directory}/${artifact}`);
@@ -159,8 +169,8 @@ export function verifySpecArchive(specsRoot, requiredDirectories = CURRENT_SPEC_
         : [...text.matchAll(/^\*\*Issue\*\*:\s*#?([1-9]\d*)\s*$/gm)];
       const hasIssue = issueMatches.length > 0 && issueMatches.every((match) => Number(match[1]) === issue);
       if (!hasIssue) errors.push(`${directory}/${artifact} lacks singular **Issue**: #${issue}`);
-      if (artifact === 'requirements.md' && !text.includes('**Status**: Approved')) {
-        errors.push(`${directory}/requirements.md is not Approved`);
+      if ((artifact === 'requirements.md' || artifact === ONE_FILE_ARTIFACT) && !text.includes('**Status**: Approved')) {
+        errors.push(`${directory}/${artifact} is not Approved`);
       }
       const proseText = stripFencedCode(text);
       for (const [pattern, label] of STALE_PATTERNS) {

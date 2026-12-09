@@ -15,7 +15,21 @@ import { isCliEntry } from './plugin-controller-path.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 const { join } = path;
-const REQUIRED_SPEC_FILES = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
+/** The two spec shapes (#824): one file for a bug or small change, written on the implementation branch, and the
+ * person-approved feature spec. `design.md` and `tasks.md` are optional in the feature shape. */
+export const SPEC_SHAPES = Object.freeze({ 'one-file': Object.freeze(['spec.md']), feature: Object.freeze(['requirements.md', 'feature.gherkin']) });
+export const OPTIONAL_SPEC_FILES = Object.freeze(['design.md', 'tasks.md']);
+/** The shape a spec directory's file names make, or null. */
+export function specShapeOf(names) {
+  const set = new Set(names);
+  if (set.has('spec.md')) return 'one-file';
+  if (SPEC_SHAPES.feature.every((name) => set.has(name))) return 'feature';
+  return null;
+}
+/** The files a spec of `shape` must declare its issue in: its shape's files plus any optional file present. */
+function declaredSpecFiles(shape, names) {
+  return [...SPEC_SHAPES[shape], ...(shape === 'feature' ? OPTIONAL_SPEC_FILES.filter((name) => names.includes(name)) : [])];
+}
 
 
 
@@ -72,14 +86,20 @@ function readFrontmatterStatusAndIssue(filePath, expectedIssue) {
   }
 }
 
+/** Whether the spec in `specDir` is ready to implement: a one-file spec declares its issue; a feature spec's files
+ * each declare the issue and `Approved`. */
 export function isSpecApproved(specDir, issueN) {
   if (!specDir || !existsSync(specDir)) return false;
-  return REQUIRED_SPEC_FILES.every((name) => {
+  let names;
+  try { names = readdirSync(specDir); } catch { return false; }
+  const shape = specShapeOf(names);
+  if (!shape) return false;
+  return declaredSpecFiles(shape, names).every((name) => {
     const info = readFrontmatterStatusAndIssue(join(specDir, name), issueN);
     return info.present === true
       && info.error !== true
       && info.issueOk === true
-      && info.status === 'approved';
+      && (shape === 'one-file' || info.status === 'approved');
   });
 }
 
@@ -106,13 +126,18 @@ function matchingIssueBranches(shortRefs, issueN, remotePrefix) {
 }
 
 function specApprovedOnRef(root, ref, specRel, issueN) {
-  return REQUIRED_SPEC_FILES.every((file) => {
+  const listing = spawnSync('git', ['-C', root, 'ls-tree', '--name-only', `${ref}:${specRel}`], { encoding: 'utf8' });
+  if (listing.status !== 0) return false;
+  const names = listing.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+  const shape = specShapeOf(names);
+  if (!shape) return false;
+  return declaredSpecFiles(shape, names).every((file) => {
     const result = spawnSync('git', ['-C', root, 'show', `${ref}:${specRel}/${file}`], {
       encoding: 'utf8',
     });
     if (result.status !== 0) return false;
     const info = parseFrontmatterStatusAndIssue(result.stdout, issueN);
-    return info.issueOk === true && info.status === 'approved';
+    return info.issueOk === true && (shape === 'one-file' || info.status === 'approved');
   });
 }
 

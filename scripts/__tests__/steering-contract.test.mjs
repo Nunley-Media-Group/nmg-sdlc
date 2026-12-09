@@ -75,7 +75,7 @@ describe('@SCN013 repo steering contract (v4)', () => {
     expect(steering).toContain('ExitPlanMode');
     expect(steering).toContain('invoke the `skill-creator` skill with the `Skill` tool');
     expect(steering).toContain('claude -p --plugin-dir <checkout>');
-    expect(steering).toContain('The hooks module starts each stage as a background `nmg-sdlc:execute-<entry>` subagent');
+    expect(steering).toContain('passes it to `claude -p` with the model and effort that `steering/sdlc-models.json` sets for that role');
     expect(steering).toContain('NMG_SDLC_WORKER_PERMISSION_MODE');
     expect(steering).not.toContain('NMG_SDLC_AUTOPILOT');
   });
@@ -116,12 +116,12 @@ describe('@SCN013 repo steering contract (v4)', () => {
 
   test('agent files declare no model or effort, and steering names the stage settings file', () => {
     const tech = read('steering/snippets/project-tech.md');
-    for (const name of ['starter', 'spec-implementer', 'architecture-reviewer', 'deliverer']) {
+    for (const name of ['spec-implementer', 'architecture-reviewer']) {
       const source = read(`agents/${name}.md`);
       expect(frontmatterKeys(source)).toEqual(['name', 'description']);
       expect(source).not.toMatch(/^model:/m);
       expect(source).not.toMatch(/^effort:/m);
-      expect(source).toContain('`/sdlc-execute` registers this body as the system prompt of its stage subagent, and the stage\'s model and effort come from `steering/sdlc-models.json`.');
+      expect(source).toContain('The model and effort come from `steering/sdlc-models.json`');
     }
     const structure = read('steering/snippets/project-structure.md');
     expect(tech).toContain('`steering/sdlc-models.json`');
@@ -129,42 +129,6 @@ describe('@SCN013 repo steering contract (v4)', () => {
     expect(structure).not.toMatch(/Optional: `model`/);
     expect(tech).not.toMatch(/^\| `agents\/[a-z-]+\.md` \| `[a-z-]+` \| `(haiku|sonnet|opus)` \|/m);
     expect(tech).not.toContain('SDLC_MODELS');
-  });
-
-  test('routes the smoke provisioning snippet only to the verify worker (#538)', () => {
-    const manifest = JSON.parse(read('steering/manifest.json'));
-    const entry = manifest.snippets.find(({ id }) => id === 'project.smoke');
-    expect(entry).toEqual({
-      id: 'project.smoke',
-      path: 'steering/snippets/project-smoke.md',
-      consumers: ['worker:verify'],
-      slot: 'body',
-      order: 510,
-    });
-    const smoke = manifest.validations.find(({ id }) => id === 'repository.nmg-sdlc-smoke');
-    expect(smoke.config.provision.record).toBe('.nmg-sdlc/smoke/provisioned.json');
-
-    const snippet = read('steering/snippets/project-smoke.md');
-    for (const required of [
-      'tmux new-session', 'tmux capture-pane', '/sdlc-draft-issue', '/sdlc-write-spec',
-      '.nmg-sdlc/smoke/provisioned.json', 'nmg-sdlc-smoke smoke issue not provisioned',
-      '**Environmental:**', '**nmg-sdlc defect:**', 'NMG_SDLC_SMOKE_ISSUES',
-    ]) {
-      expect(snippet).toContain(required);
-    }
-    for (const heading of ['Reuse', 'Clone', 'Draft', 'Specify', 'Clean up', 'Classify failures', 'Bound the work']) {
-      expect(snippet).toMatch(new RegExp(`^## \\d\\. ${heading}$`, 'm'));
-    }
-    expect(snippet).not.toContain('NMG_SDLC_AUTOPILOT');
-
-    const marker = '# nmg-sdlc Smoke Provisioning';
-    const rendered = (step) => renderPrompt(defaultPromptRegistry(repoRoot, { projectRoot: repoRoot }), {
-      consumer: `worker:${step}`,
-      vars: { step, issue: '7', controllerRunId: 'run-7', handoffPath: `.nmg-sdlc/handoffs/7-${step}.json` },
-    }).text;
-    expect(rendered('verify')).toContain(marker);
-    expect(rendered('implement')).not.toContain(marker);
-    expect(rendered('deliver')).not.toContain(marker);
   });
 
 });

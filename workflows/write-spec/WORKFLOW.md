@@ -76,16 +76,22 @@ Use the budget to resolve every material product decision and acceptance oracle.
 
 The continue/finish question is canned, does not consume this budget, and each later issue receives a fresh three-ask budget. There are no review gates, epic roles, or umbrella packages.
 
-## Feature / Bug package
+## Spec shape
+
+The amount of spec follows the size of the change (#824):
+
+- **One file, no spec pull request.** An issue labelled `bug`, `small` or `size:small` gets one file, `specs/{N}-{slug}/spec.md`, written by `/sdlc-execute` as the first commit on the implementation branch. Write-spec asks nothing and writes nothing for it: print `#N is labelled <label>, so its spec is one file that /sdlc-execute #N writes on the implementation branch. Run /sdlc-execute #N.` and stop. The bare picker does not offer these issues.
+- **Feature.** Every other issue keeps a person-approved spec in its own pull request: `requirements.md` and `feature.gherkin`. Add `design.md` and `tasks.md` only when the change spans more than one component or the person asks for them.
+
+## Feature package
 
 Read these packaged templates at runtime, then fill them only from the retained or rewritten eligible slice, repository evidence, and implementation-relevant steering:
 
 - `workflows/write-spec/templates/requirements.md`
-- `workflows/write-spec/templates/design.md`
-- `workflows/write-spec/templates/tasks.md`
 - `workflows/write-spec/templates/feature.gherkin`
+- `workflows/write-spec/templates/design.md` and `workflows/write-spec/templates/tasks.md`, only when the package includes them
 
-The plan Approach includes the complete planned contents of `requirements.md`, `design.md`, `tasks.md`, and `feature.gherkin`. Requirements use singular `**Issue**: #N`, `**Status**: Draft`, and the appropriate `# Requirements:` or `# Defect Report:` heading with `**Related Spec**` when applicable.
+The plan Approach includes the complete planned contents of every file in the package. Requirements use singular `**Issue**: #N`, `**Status**: Draft`, and the appropriate `# Requirements:` or `# Defect Report:` heading with `**Related Spec**` when applicable.
 
 Every file, including `feature.gherkin` and defect variants, carries:
 
@@ -96,7 +102,7 @@ Every file, including `feature.gherkin` and defect variants, carries:
 **Author**: ...
 ```
 
-Approval rewrites `**Status**` to `Approved` on all four files. Defect `tasks.md` and defect Gherkin use only `Draft | Approved`, never Planning, In Progress, Complete, or In Review.
+Approval rewrites `**Status**` to `Approved` on every file in the package. Defect `tasks.md` and defect Gherkin use only `Draft | Approved`, never Planning, In Progress, Complete, or In Review.
 
 `**File(s)**:` is optional planning metadata. When present, use the shared canonical grammar: repository-relative paths enclosed in backticks, with multiple entries separated by commas or semicolons. Bounded directory and glob entries are allowed. Optional parenthetical notes may follow an entry; use `(delivery-owner only)` only for an exclusively delivery-owned entry. Never use `**Files**:`, duplicate the declaration, prefix entries with operation prose, join alternatives with `or`, or use placeholders. `parseDeliveryTaskFileLines` may validate declarations, but Acceptance—not `File(s)`—defines task executability and implement/fix mutation authority.
 
@@ -110,14 +116,14 @@ The plan contains:
 
 - issue N, slug, title, `classification: feature|bug`, and `targetDir`;
 - the current complete `published[]` list;
-- the full planned contents of all four files;
+- the full planned contents of every file in the package, and why `design.md` and `tasks.md` are or are not included;
 - singular Issue and Approved-on-approval frontmatter rules;
 - helper commands and existing publication rules; and
 - an `Execute Feasibility` table with exact columns `Item`, `Behavior or task`, `Owning stage`, `Mutation/artifact`, `Evidence kind and identity`, `External prerequisite`, and `Disposition`.
 
 Cover every proposed AC, FR, task, and scenario in that table. Use only `retain`, `rewrite`, `omit`, or `control-plane`. Every retained row names an execute-owned realization and proof stage, permitted repository mutation or narrow artifact, accepted evidence identity, and a resolved prerequisite. Use exact paths when known; otherwise the only permitted write-spec placeholder is `outcome-authorized repository mutation; concrete path derived from Acceptance`, and only when no denied or read-only path is required. Evidence must name an AC-linked local test task/command, exact manifest validation/provider id, exact allowlisted PR-check identity, or terminal control proof. `External prerequisite` is exactly `none`, `available:<identity>`, or `unresolved:<description>`; retained rows permit only `none` or repository-proven `available:` values.
 
-Before writing the plan or calling `ExitPlanMode`, audit the complete planned contents of `requirements.md`, `design.md`, `tasks.md`, and `feature.gherkin`. Reject retained rows with blank or unresolved ownership, mutation authority, proof, or prerequisite. Only retained or rewritten content enters the files. The feasibility table, omitted rows, and control-plane rows remain plan-only. No material product choice is deferred to execute.
+Before writing the plan or calling `ExitPlanMode`, audit the complete planned contents of every file in the package. Reject retained rows with blank or unresolved ownership, mutation authority, proof, or prerequisite. Only retained or rewritten content enters the files. The feasibility table, omitted rows, and control-plane rows remain plan-only. No material product choice is deferred to execute.
 
 Every selected issue uses its own plan and its own `ExitPlanMode` call. Discovery and Interview are read-only. Do not run `prepare`; create a worktree or branch; write files; commit; push; create or merge a pull request; or apply labels for N before that issue's plan is approved.
 
@@ -128,7 +134,7 @@ Plan approval in the `ExitPlanMode` dialog starts this execution. Approval may c
 Exact order after this issue's plan approval:
 
 1. `node "<plugin-root>/scripts/publish-approved-spec.mjs" prepare --issue N --name {N}-{slug}` (`{N}-{slug}` = basename of `targetDir`). It creates, or reuses, the spec worktree on branch `spec/{N}-{slug}` from the remote default branch and returns its absolute `worktree` path and `specDir` (`<worktree>/specs/{N}-{slug}`). `prepare` creates `specDir`, so `specDir` exists after `prepare` succeeds. The current checkout is never switched and need not be clean. Failure → stop, do not write files.
-2. Write/overwrite the four spec files in `specDir`, inside the spec worktree and never in the current checkout, with `**Status**: Approved` (existing frontmatter and Change History rules). Fail closed if any written `**Issue**` ≠ `#N`. Never write into a directory whose leading number ≠ `N`.
+2. Write/overwrite the package's spec files in `specDir`, inside the spec worktree and never in the current checkout, with `**Status**: Approved` (existing frontmatter and Change History rules). Fail closed if any written `**Issue**` ≠ `#N`. Never write into a directory whose leading number ≠ `N`.
 3. `node "<plugin-root>/scripts/publish-approved-spec.mjs" commit-push --issue N --dir specs/{N}-{slug}`, run from the current checkout; the helper commits and pushes in the spec worktree. Failure → stop; leave the spec worktree, branch, and files. Commit subject is exactly `docs: approve spec for #N`.
 4. `node "<plugin-root>/scripts/publish-approved-spec.mjs" merge --issue N --dir specs/{N}-{slug}`. Run it as the entire `Bash` call, verbatim and with `run_in_background: true`: no prefix, suffix, `;` or `&&` chaining, pipe, redirection, or `echo "exit=$?"`, since the `Bash` result already reports a non-zero exit. Backgrounding is what stops a slow CI wait from ending at the foreground `Bash` timeout. Wait for the task's completion notification with no timeout, polling, or stall rule: CI always ends in success or failure and the helper exits on either. Then read the task's complete output with a separate call. The nmg-sdlc hooks module recognizes the publication from that JSON's `issue` and `dir` fields, whether they arrive in the merge call or the read. Require and parse the complete JSON response even on non-zero exit. If the response is malformed, or non-zero without `merged: true`, print its `reasonCode` (for example `pr_scope_invalid` when the spec PR changes a file outside `specs/{N}-{slug}/`) and stop; leave the spec worktree, branch, and files for the next run to reuse. A response with `merged: true` means publication succeeded even when labeling failed: append `N` to `published[]` exactly once, print the PR number and `reasonCode`, run the matching remediation from `references/publish.md`, and report any remediation failure without rewriting or republishing the package. After the merge the helper removes the spec worktree and its branch and fast-forwards the primary checkout only when that is safe; it never checks out the default branch, and neither do you.
 5. If `N` was not already recorded from a post-merge failure, append it to in-memory `published[]`.

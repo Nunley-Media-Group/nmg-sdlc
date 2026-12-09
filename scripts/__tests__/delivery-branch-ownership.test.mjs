@@ -20,7 +20,7 @@ describe('@SCN001 Pull-request activity is information, and human review becomes
 });
 
 describe('@SCN002 Only stage workers push to a delivery branch', () => {
-  it.each(['workflows/execute/WORKFLOW.md', 'agents/deliverer.md', 'references/projects-orchestration.md', 'README.md'])('%s', (file) => {
+  it.each(['workflows/execute/WORKFLOW.md', 'references/projects-orchestration.md', 'README.md'])('%s', (file) => {
     const text = read(file);
     expect(text).toContain(RULE);
     expect(text).toMatch(/auto-fix/);
@@ -28,9 +28,9 @@ describe('@SCN002 Only stage workers push to a delivery branch', () => {
 });
 
 describe('@SCN003 The deliver stage still polls and remediates through the controller', () => {
-  it('keeps the 30-second loop and remediation', () => {
+  it('polls the checks and repairs bot threads and CI failures (#821)', () => {
     const readme = read('README.md');
-    expect(readme).toContain('unbounded 30-second observation loop');
-    expect(readme).toContain("the deliver stage still waits on checks with its 30-second loop, fixes bot review threads and CI failures through the controller's remediation");
+    expect(readme).toContain('Pending checks are polled every 20 seconds for up to an hour');
+    expect(readme).toContain('it fixes bot review threads and CI failures through a repair, and it stops for a person\'s review');
   });
 });

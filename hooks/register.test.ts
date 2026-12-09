@@ -1,17 +1,6 @@
 import type { On } from 'claude-code'
 import { describe, expect, mock, test, type Engine } from 'claude-code/testing'
-import {
-  activityRecord,
-  backgroundTaskOf,
-  deliverySnapshot,
-  emptyAgentRecord,
-  executeResultPath,
-  recordBackgroundStart,
-  recordStepStart,
-  recordToolCall,
-  recordTurnEnd,
-} from '../src/execute-host.mjs'
-import { registeredCommandValidations, registeredValidationMatch } from '../src/host-events.mjs'
+import { boardLines } from '../src/execute-host.mjs'
 
 const ROOT_TOKEN = '<plugin-root>'
 const FINISHED = 'Finished — stop writing specs'
@@ -120,6 +109,9 @@ type World = {
   remoteRuns: string[][]
   // The text each `prompt.fill` was given, in order (#690).
   fills: string[]
+  // How `publish-approved-spec.mjs spec-shape N` answers, and the issues it was asked about, in order (#824 AC5).
+  specShape: { exitCode: number; stdout: string }
+  specShapeRuns: string[]
   clock: ReturnType<typeof mock.clock>
 }
 
@@ -153,6 +145,7 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
     board: { exitCode: 0, stdout: boardJson([]) }, boardRuns: [], paneSeat: true, opens: [], closes: [],
     invalidations: [],
     remote: { exitCode: 0, stdout: 'https://github.com/Nunley-Media-Group/nmg-sdlc.git\n' }, remoteRuns: [], fills: [],
+    specShape: { exitCode: 0, stdout: '{"ok":true,"issue":0,"shape":"feature","labels":[]}\n' }, specShapeRuns: [],
     clock: mock.clock(on),
   }
   mock.env(on, env)
@@ -261,6 +254,10 @@ function engine(on: On, { interactive = true, surfaces = interactive ? ['termina
       if (answer === 'pending') return new Promise(() => {}) as never
       if ('throws' in answer) return { deny: answer.throws } as never
       return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[1]?.endsWith('/scripts/publish-approved-spec.mjs') && e.argv[2] === 'spec-shape') {
+      world.specShapeRuns.push(e.argv[3])
+      return { value: { ...world.specShape, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     const helper = issueListHelper([...e.argv])
     if (helper !== null) {
@@ -404,8 +401,8 @@ function statusJson(command: string, manualRepairRequired = false): string {
 }
 
 // The `sdlc-board.mjs --json` document the board draws from (#687).
-function boardJson(issues: unknown[], leftoverWorktrees: { path: string; branch: string }[] = []): string {
-  return `${JSON.stringify({ schemaVersion: 1, issues, leftoverWorktrees }, null, 2)}\n`
+function boardJson(issues: unknown[], mergeLock: { issue: number } | null = null): string {
+  return `${JSON.stringify({ schemaVersion: 2, issues, mergeLock }, null, 2)}\n`
 }
 
 // The argv of each status run the hooks module made, in order (#683, #684).
@@ -427,56 +424,10 @@ async function sdlcTurnEnd($: Dollar, world: World) {
   await world.clock.settle()
 }
 
-// Each /sdlc-execute session gets its own id, so a bridge left by an earlier test never answers this one.
-const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-const executeDir = (session: string) => `${CWD}/.nmg-sdlc/execute/${session}`
-
-// The controller's request n, written into the session directory as the controller writes it.
-function writeRequest(world: World, session: string, n: number, fields: Record<string, unknown>): void {
-  world.files[`${executeDir(session)}/request-${n}.json`] = JSON.stringify({ schemaVersion: 1, session, n, ...fields })
-}
-
-function spawnRequest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    kind: 'spawn', issue: 42, step: 'implement', entry: 'implement', agent: 'spec-implementer', name: 'implement #42',
-    model: 'claude-opus-5-5', effort: 'high', permissionMode: 'acceptEdits', promptFile: 'prompt-1.md', cwd: '/project/.worktrees/42',
-    ...overrides,
-  }
-}
-
-// The host's answer to request n, or undefined before the bridge has answered it.
-function response(world: World, session: string, n: number): Record<string, unknown> | undefined {
-  const text = world.files[`${executeDir(session)}/response-${n}.json`]
-  return text === undefined ? undefined : JSON.parse(text)
-}
-
 // The plugin root the commands resolve to; a Bash call through the hooks module shows it.
 async function pluginRoot($: Dollar, world: World) {
   await $.tool.call({ tool: 'Bash', command: `node "${ROOT_TOKEN}/scripts/sdlc-status.mjs"` })
   return /^node "(.+)\/scripts\//.exec(world.seen.at(-1) ?? '')?.[1] ?? ''
-}
-
-function controller(root: string, args: string) {
-  return `node "${root}/scripts/sdlc-execute.mjs" ${args}`
-}
-
-// Starts /sdlc-execute for one issue and sets its goal, as the execute workflow does before supervise.
-async function startExecute($: Dollar, world: World, root: string, issue = 42) {
-  world.sessionModel = 'claude-opus-5-5'
-  await run($, world, 'sdlc-execute', `#${issue}`)
-  const goal = controller(root, `goal #${issue}`)
-  world.bash.push({ command: goal, stdout: `${JSON.stringify({ ok: true, issues: [issue], condition: 'x' })}\n` })
-  await $.tool.call({ tool: 'Bash', command: goal, tool_use_id: `goal-${issue}` } as never)
-  await endTurn($, world)
-  world.plans.length = 0
-  world.prompts.length = 0
-}
-
-// Runs `supervise`, which announces `session`; the bridge answers the requests already written.
-async function supervise($: Dollar, world: World, root: string, session: string, issue = 42) {
-  const command = controller(root, `supervise #${issue}`)
-  world.bash.push({ command, stdout: `NMG_SDLC_EXECUTE_SESSION: ${session}\nNMG_SDLC_EXECUTE_WORKER: {"issue":${issue}}\n` })
-  await $.tool.call({ tool: 'Bash', command, tool_use_id: `supervise-${session}` } as never)
 }
 
 describe('interactive commands', () => {
@@ -525,15 +476,6 @@ describe('interactive commands', () => {
     expect(world.prompts).toEqual([{ text: '# sdlc-execute workflow', asUser: true }])
   })
 
-  test('a headless sdlc-execute on a non-Opus session is still refused before rendering', async ($, on) => {
-    const world = engine(on, { interactive: false })
-    await start($, world, false)
-    const result = await run($, world, 'sdlc-execute', '#42')
-    expect(result).toEqual(expect.objectContaining({ exitCode: 1 }))
-    expect(world.renders).toEqual([])
-    expect(world.prompts).toEqual([])
-  })
-
   // @SCN002 (AC2): an invalid steering/test-layers.json reaches the user with the file and field.
   test('@SCN002 a test-layers render failure shows its reason and the diagnostic naming the file and field', async ($, on) => {
     const world = engine(on)
@@ -558,19 +500,18 @@ describe('interactive commands', () => {
     expect(world.prompts).toEqual([])
   })
 
-  test('session start records the plugin root and the Claude session id, and shows no Herdr toast', async ($, on) => {
+  test('session start records the plugin root and shows no Herdr toast', async ($, on) => {
     const world = engine(on, { env: { HERDR_ENV: '1' } })
     await start($, world)
     expect(world.toasts).toEqual([])
     expect(world.envSet.NMG_SDLC_PLUGIN_ROOT).toMatch(/^\/.+/)
-    expect(world.envSet.NMG_SDLC_CLAUDE_SESSION_ID).toBe(SESSION_ID)
   })
 
-  test('the execute argument hint names --check-in-seconds and no longer --retain-worker', async ($, on) => {
+  test('the execute argument hint names only issues', async ($, on) => {
     const world = engine(on)
     await start($, world)
     const execute = world.registered.find(({ name }) => name === 'sdlc-execute')
-    expect(execute?.argumentHint).toBe('[--check-in-seconds N] [#N ...]')
+    expect(execute?.argumentHint).toBe('[#N ...]')
     expect(world.registered.map(({ argumentHint }) => String(argumentHint ?? '')).join(' ')).not.toContain('--retain-worker')
   })
 })
@@ -845,129 +786,6 @@ describe('pasted interactive commands', () => {
   })
 })
 
-describe('/sdlc-execute --result', () => {
-  test('answers the recorded lines and exit status, before any model gate, and mutates nothing', async ($, on) => {
-    const world = engine(on)
-    world.sessionModel = 'claude-sonnet-5-5'
-    await start($, world)
-    world.files[`${CWD}/${executeResultPath(SESSION_ID)}`] = JSON.stringify({
-      schemaVersion: 1, status: 1, lines: ['#7: MERGED and CLOSED', '/sdlc-execute stopped: halted'],
-    })
-    const result = await run($, world, 'sdlc-execute', '--result')
-    expect(result).toEqual({ text: '#7: MERGED and CLOSED\n/sdlc-execute stopped: halted', exitCode: 1 })
-    expect(world.renders).toEqual([])
-    expect(world.plans).toEqual([])
-    expect(world.prompts).toEqual([])
-    expect(world.writes).toEqual([])
-  })
-
-  test('answers exit 2 with the no-record line when no result exists, and mutates nothing', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const result = await run($, world, 'sdlc-execute', '--result')
-    expect(result).toEqual({ text: `No /sdlc-execute result is recorded for session ${SESSION_ID}.`, exitCode: 2 })
-    expect(world.renders).toEqual([])
-    expect(world.writes).toEqual([])
-  })
-})
-
-// #678: a supervised run's outcome is raised once per session: `$.ui.notify` keyed by the supervised session, a toast
-// when the notification is refused or rejected, and nothing on a roster with no surface. Each test uses its own session
-// id, because a session that was notified stays notified for the whole test process.
-describe('run outcome notifications (#678)', () => {
-  // The controller's result record and the session directory's result.json, as the controller writes them at the end.
-  function finish(world: World, session: string, status: number, lines: string[]): void {
-    world.files[`${CWD}/${executeResultPath(SESSION_ID)}`] = JSON.stringify({
-      schemaVersion: 1, claudeSessionId: SESSION_ID, session, status, lines, completedAt: '2026-12-01T00:00:00.000Z',
-    })
-    world.files[`${executeDir(session)}/result.json`] = JSON.stringify({ schemaVersion: 1, session, status, stdout: lines.join('\n'), stderr: '' })
-  }
-
-  // Starts a supervised /sdlc-execute run on the world's roster and returns its plugin root, with the setup's toasts cleared.
-  async function supervisedRun($: Dollar, world: World, interactive: boolean, session: string): Promise<string> {
-    await start($, world, interactive)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    await supervise($, world, root, session)
-    world.toasts.length = 0
-    return root
-  }
-
-  // @SCN001 #678 (AC1, FR1): a merged run notifies once, keyed by its supervised session and held until the person is back.
-  const NOTIFYING = ROSTERS.filter(({ label }) => label === 'terminal' || label === 'desktop')
-  NOTIFYING.forEach((roster, index) => {
-    test(`@SCN001 #678 a merged run raises one notification naming each merged issue on a ${roster.label} roster`, async ($, on) => {
-      const world = engine(on, { interactive: roster.interactive, surfaces: roster.surfaces })
-      const session = uuid(41 + index)
-      await supervisedRun($, world, roster.interactive, session)
-      finish(world, session, 0, ['#638: MERGED and CLOSED', '#639: MERGED and CLOSED'])
-      await world.clock.advance(1_000)
-      expect(world.notices).toEqual([expect.objectContaining({ text: '#638, #639 merged and closed', title: 'nmg-sdlc', key: session, untilBack: true })])
-      expect(world.toasts).toEqual([])
-    })
-  })
-
-  // @SCN002 #678 (AC2): a stopped run notifies its first stop line without the repeated prefix.
-  test('@SCN002 #678 a stopped run raises one notification with its first stop line', async ($, on) => {
-    const world = engine(on)
-    const session = uuid(43)
-    await supervisedRun($, world, true, session)
-    finish(world, session, 1, ['/sdlc-execute stopped: verify_failed: #42'])
-    await world.clock.advance(1_000)
-    expect(world.notices).toEqual([expect.objectContaining({ text: '/sdlc-execute stopped: verify_failed: #42', title: 'nmg-sdlc', key: session, untilBack: true })])
-    expect(world.toasts).toEqual([])
-  })
-
-  // @SCN003 #678 (AC3): a session with no attached surface, such as a headless run, raises no notification and no toast.
-  test('@SCN003 #678 a session whose surface roster is empty raises no notification and no toast', async ($, on) => {
-    const world = engine(on, { interactive: false, surfaces: [] })
-    const session = uuid(44)
-    await supervisedRun($, world, false, session)
-    finish(world, session, 0, ['#638: MERGED and CLOSED'])
-    await world.clock.advance(1_000)
-    expect(world.notices).toEqual([])
-    expect(world.toasts).toEqual([])
-  })
-
-  // @SCN004 #678 (AC4): a bridge restarted for an already notified session notifies nothing more.
-  test('@SCN004 #678 a bridge restarted for an already notified session raises no second notification', async ($, on) => {
-    const world = engine(on)
-    const session = uuid(45)
-    const root = await supervisedRun($, world, true, session)
-    finish(world, session, 0, ['#638: MERGED and CLOSED'])
-    await world.clock.advance(1_000)
-    expect(world.notices).toHaveLength(1)
-
-    // A supervise rerun for the same session starts a new bridge, which finds the same result.json.
-    const writesBefore = world.writes.length
-    const command = controller(root, `supervise #42 --session ${session}`)
-    world.bash.push({ command: controller(root, 'supervise #42'), stdout: `NMG_SDLC_EXECUTE_SESSION: ${session}\n` })
-    await $.tool.call({ tool: 'Bash', command, tool_use_id: `supervise-again-${session}` } as never)
-    await world.clock.advance(1_000)
-    expect(world.writes.slice(writesBefore)).toContain(`${executeDir(session)}/host.json`)
-    expect(world.notices).toEqual([expect.objectContaining({ text: '#638 merged and closed', title: 'nmg-sdlc', key: session, untilBack: true })])
-    expect(world.toasts).toEqual([])
-  })
-
-  // @SCN005 #678 (AC5, FR2): a notification that is refused or rejected shows the same text once as a toast.
-  const UNDELIVERED = [
-    { label: 'resolves isSent false as "refused"', notify: 'refused' as const },
-    { label: 'rejects with a deny', notify: 'denied' as const },
-  ]
-  UNDELIVERED.forEach(({ label, notify }, index) => {
-    test(`@SCN005 #678 a notification that ${label} shows the same text once as a toast`, async ($, on) => {
-      const world = engine(on)
-      world.notify = notify
-      const session = uuid(46 + index)
-      await supervisedRun($, world, true, session)
-      finish(world, session, 1, ['/sdlc-execute stopped: verify_failed: #42'])
-      await world.clock.advance(1_000)
-      expect(world.notices).toHaveLength(1)
-      expect(world.toasts).toEqual(['/sdlc-execute stopped: verify_failed: #42'])
-    })
-  })
-})
-
 describe('headless runs', () => {
   // AC9: autopilot is removed, so NMG_SDLC_AUTOPILOT=1 no longer lets an interactive command run headless.
   for (const command of ['sdlc-draft-issue', 'sdlc-write-spec']) {
@@ -990,613 +808,6 @@ describe('headless runs', () => {
     await $.tool.call({ tool: 'Bash', command: merge, run_in_background: true } as never)
     expect(world.bashInputs.at(-1)).toMatchObject({ command: merge, run_in_background: true })
     expect(world.bashInputs.at(-1)).not.toHaveProperty('timeout')
-  })
-})
-
-describe('stage subagents', () => {
-  // The test kit starts no subagent: a spawn is answered as refused here, so these tests verify the registration,
-  // the spawn request and the answers the controller gets. A started worker's id, step override and records need
-  // a subagent the kit does not start, so they are not asserted here.
-  test('a spawn request registers the stage agent and sends its spawn, with no process launch', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(1)
-    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
-    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
-    writeRequest(world, session, 1, spawnRequest())
-    const rendersBefore = world.renders.length
-    await supervise($, world, root, session)
-
-    expect(world.registrations).toEqual([{
-      name: 'execute-implement',
-      description: 'nmg-sdlc implement stage for #42',
-      prompt: AGENT_BODY,
-      model: 'claude-opus-5-5',
-      effort: 'high',
-      permissionMode: 'acceptEdits',
-      disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'],
-    }])
-    // The spawn reaches the engine as the Agent tool's call, in the background, on the stage's agent type.
-    expect(world.spawns).toEqual([{
-      tool: 'Agent',
-      prompt: 'Implement #42 now.',
-      description: 'implement #42',
-      run_in_background: true,
-      subagent_type: 'nmg-sdlc:execute-implement',
-      name: 'implement #42',
-      cwd: '/project/.worktrees/42',
-    }])
-    expect(world.renders.length).toBe(rendersBefore)
-    expect(response(world, session, 1)).toEqual({
-      schemaVersion: 1, session, n: 1, ok: false, deny: 'nmg-sdlc: stage spawn refused: no subagent starts under the test kit',
-    })
-  })
-
-  test('a null effort is left off the registration', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(2)
-    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
-    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
-    writeRequest(world, session, 1, spawnRequest({ effort: null }))
-    await supervise($, world, root, session)
-
-    expect(world.registrations).toEqual([expect.objectContaining({ name: 'execute-implement', model: 'claude-opus-5-5', permissionMode: 'acceptEdits' })])
-    expect(world.registrations[0]).not.toHaveProperty('effort')
-  })
-
-  test('a denied spawn, a missing agent file and a rejected registration each answer ok false', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(3)
-    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
-    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
-    world.spawnDeny = 'the concurrency limit is reached'
-    writeRequest(world, session, 1, spawnRequest())
-    writeRequest(world, session, 2, spawnRequest({ agent: 'deliverer', name: 'deliver #42', entry: 'deliver', step: 'deliver' }))
-    await supervise($, world, root, session)
-
-    expect(response(world, session, 1)).toEqual({
-      schemaVersion: 1, session, n: 1, ok: false, deny: 'nmg-sdlc: stage spawn refused: the concurrency limit is reached',
-    })
-    expect(response(world, session, 2)).toEqual({
-      schemaVersion: 1, session, n: 2, ok: false, deny: 'nmg-sdlc: stage agent definition agents/deliverer.md is missing',
-    })
-
-    world.spawnDeny = undefined
-    world.registerDeny = 'the name execute-implement is taken'
-    writeRequest(world, session, 3, spawnRequest())
-    await world.clock.advance(1_000)
-    expect(response(world, session, 3)).toEqual(expect.objectContaining({ n: 3, ok: false }))
-    expect(String(response(world, session, 3)?.deny)).toMatch(/^nmg-sdlc: stage agent registration rejected: .*the name execute-implement is taken/)
-    // Only request 1 reached the spawn: request 2's agent file is missing, and request 3 was refused at registration.
-    expect(world.spawns).toHaveLength(1)
-  })
-
-  test('a worker turn end does not run the main loop handlers: the pending goal waits for the main loop', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    world.sessionModel = 'claude-opus-5-5'
-    await run($, world, 'sdlc-execute', '#42')
-    const goal = controller(root, 'goal #42')
-    world.bash.push({ command: goal, stdout: `${JSON.stringify({ ok: true, issues: [42], condition: 'x' })}\n` })
-    await $.tool.call({ tool: 'Bash', command: goal, tool_use_id: 'goal-42' } as never)
-    world.plans.length = 0
-
-    await endTurn($, world, { agentId: 'worker-1' })
-    expect(world.plans).toEqual([])
-
-    await endTurn($, world)
-    expect(world.plans).toEqual([expect.stringMatching(/^\/goal /)])
-  })
-
-  test('the first heartbeat is written with the Claude session id when the bridge starts', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(7)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-    expect(JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? 'null'))
-      .toEqual({ schemaVersion: 1, claudeSessionId: SESSION_ID, at: expect.any(Number) })
-  })
-
-  // The heartbeat is the controller's only sign that the supervising session is alive: after 60 s without one the
-  // run ends as `supervising_session_lost`. A bridge pass that waits on an engine call must not hold it back.
-  test('the heartbeat keeps being written while a bridge pass waits on an engine call that does not answer', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(60)
-    const beatAt = () => JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? '{}').at as number | undefined
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-    const first = beatAt()
-    expect(first).toEqual(expect.any(Number))
-
-    // The pass that answers this request waits on a spawn that never answers.
-    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
-    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
-    world.spawnHangs = true
-    writeRequest(world, session, 1, spawnRequest())
-    await world.clock.advance(1_000)
-    expect(world.spawns).toHaveLength(1)
-    expect(response(world, session, 1)).toBeUndefined()
-
-    for (let second = 0; second < 16; second += 1) await world.clock.advance(1_000)
-    const second = beatAt()
-    expect(second).toBeGreaterThan(first ?? 0)
-    for (let elapsed = 0; elapsed < 16; elapsed += 1) await world.clock.advance(1_000)
-    expect(beatAt()).toBeGreaterThan(second ?? 0)
-  })
-
-  test('a spawn that does not answer is refused after its bound, and the bridge answers the next request', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(61)
-    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
-    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-    world.spawnHangs = true
-    writeRequest(world, session, 1, spawnRequest())
-    await world.clock.advance(1_000)
-    expect(response(world, session, 1)).toBeUndefined()
-
-    await world.clock.advance(121_000)
-    await world.clock.advance(1_000)
-    expect(response(world, session, 1)).toEqual({
-      schemaVersion: 1, session, n: 1, ok: false,
-      deny: 'nmg-sdlc: stage spawn refused: the stage spawn did not answer within 120 seconds',
-    })
-    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 2)).toEqual({ schemaVersion: 1, session, n: 2, ok: true })
-  })
-
-  test('a heartbeat write that fails is tried again on the next tick, not after the heartbeat interval', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(62)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    world.heartbeatWriteFails = true
-    await supervise($, world, root, session)
-    await world.clock.advance(1_000)
-    expect(world.files[`${executeDir(session)}/host.json`]).toBeUndefined()
-
-    world.heartbeatWriteFails = undefined
-    await world.clock.advance(1_000)
-    expect(JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? 'null'))
-      .toEqual({ schemaVersion: 1, claudeSessionId: SESSION_ID, at: expect.any(Number) })
-    // The failed writes did not stop the bridge: it still answers the controller.
-    writeRequest(world, session, 1, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 1)).toEqual({ schemaVersion: 1, session, n: 1, ok: true })
-  })
-
-  // The `goal` helper prints the supervise command with its session id, so the call the session's permission review
-  // saw is the call that runs: the hooks module changes nothing in it and bridges the session it names.
-  test('the supervise command the goal helper prints runs exactly as written and its session is bridged', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(63)
-    const command = controller(root, `supervise --session ${session} "#42" --check-in-seconds 60`)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    world.bash.push({ command: controller(root, 'supervise "#42" --check-in-seconds 60'), stdout: '', backgroundTaskId: 'task-63', timedOutAfterMs: 120000 })
-    world.seen.length = 0
-    world.bashInputs.length = 0
-    await $.tool.call({ tool: 'Bash', command, tool_use_id: 'supervise-as-printed' } as never)
-    expect(world.seen).toEqual([command])
-    expect(world.bashInputs[0]?.command).toBe(command)
-    expect(JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? 'null'))
-      .toEqual({ schemaVersion: 1, claudeSessionId: SESSION_ID, at: expect.any(Number) })
-  })
-
-  test('an append request appends guidance to a worker, and a denied append is sent instead', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(8)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-
-    writeRequest(world, session, 2, { kind: 'append', agentId: 'worker-1', text: 'Use the parser helper.' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 2)).toEqual({ schemaVersion: 1, session, n: 2, ok: true })
-    expect(world.appended).toEqual([expect.objectContaining({
-      agentId: 'worker-1',
-      message: { type: 'user', content: [{ type: 'text', text: 'Use the parser helper.' }] },
-    })])
-
-    world.appendDeny = true
-    writeRequest(world, session, 3, { kind: 'append', agentId: 'worker-1', text: 'Stop and report.' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 3)).toEqual({ schemaVersion: 1, session, n: 3, ok: true })
-    // The send's address reaches the engine as the agent id.
-    expect(world.sends).toEqual([{ to: 'worker-1', text: 'Stop and report.' }])
-
-    world.sendDelivered = false
-    writeRequest(world, session, 4, { kind: 'append', agentId: 'worker-1', text: 'One more thing.' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 4)).toEqual({ schemaVersion: 1, session, n: 4, ok: false, deny: 'the agent is not running' })
-  })
-
-  // #638 AC5: a stage worker's stop is confirmed on every roster the engine can report. The kit starts no subagent, so
-  // the worker is one the test lists as running, as the stop test below does.
-  for (const roster of ROSTERS) {
-    test(`@SCN005 a stop request is confirmed on a ${roster.label} roster`, async ($, on) => {
-      const world = engine(on, { interactive: roster.interactive, surfaces: roster.surfaces })
-      await start($, world, roster.interactive)
-      const root = await pluginRoot($, world)
-      await startExecute($, world, root)
-      const session = uuid(3)
-      await supervise($, world, root, session)
-      world.agents['worker-1'] = 'running'
-      writeRequest(world, session, 1, { kind: 'stop', agentId: 'worker-1' })
-      await world.clock.advance(1_000)
-      expect(world.stops).toEqual(['worker-1'])
-      expect(response(world, session, 1)).toEqual({ schemaVersion: 1, session, n: 1, ok: true })
-      expect(world.agents['worker-1']).toBe('killed')
-    })
-  }
-
-  // #638 AC4: the hooks-level stop marks the finished worker's agent record stopped. The kit starts no subagent, so the
-  // worker's record is the one its spawn would have written in the session directory, and the list shows it running.
-  test('@SCN004 a stop of a finished stage worker sets stopped true on its agent record', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(31)
-    const recordPath = `${executeDir(session)}/agent-worker-31.json`
-    world.files[recordPath] = JSON.stringify({ ...emptyAgentRecord('worker-31', 0), status: 'running' })
-    await supervise($, world, root, session)
-    world.agents['worker-31'] = 'running'
-
-    writeRequest(world, session, 1, { kind: 'stop', agentId: 'worker-31' })
-    await world.clock.advance(1_000)
-    expect(world.stops).toEqual(['worker-31'])
-    expect(response(world, session, 1)).toEqual({ schemaVersion: 1, session, n: 1, ok: true })
-    expect(JSON.parse(world.files[recordPath] ?? '{}')).toEqual(expect.objectContaining({ status: 'killed', stopped: true }))
-    // A stop of an id with no record creates none.
-    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-unknown' })
-    await world.clock.advance(1_000)
-    expect(world.files[`${executeDir(session)}/agent-worker-unknown.json`]).toBeUndefined()
-  })
-
-  test('a stop request calls TaskStop, reports the worker killed, and denies its later tool calls', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(9)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-
-    world.agents['worker-1'] = 'running'
-    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(world.stops).toEqual(['worker-1'])
-    expect(response(world, session, 2)).toEqual({ schemaVersion: 1, session, n: 2, ok: true })
-
-    world.seen.length = 0
-    const denied = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'worker-1' } as never)
-    expect(denied).toEqual(expect.objectContaining({ deny: STOP_DENIAL }))
-    expect(world.seen).toEqual([])
-  })
-
-  test('@SCN001 a stop of a worker still running after TaskStop answers ok false', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(10)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-
-    world.agents['worker-1'] = 'running'
-    world.stopStatus = 'running'
-    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 2)).toEqual({
-      schemaVersion: 1, session, n: 2, ok: false, deny: 'nmg-sdlc: stop not confirmed for worker-1: status running',
-    })
-  })
-
-  // @SCN001 (AC1): only a listed status or an absent listing confirms a stop; a failed list read does not.
-  test('@SCN001 a stop whose agent list read fails answers ok false with status unknown', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(19)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-
-    world.agents['worker-1'] = 'running'
-    world.stopStatus = 'running'
-    world.listFails = true
-    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 2)).toEqual({
-      schemaVersion: 1, session, n: 2, ok: false, deny: 'nmg-sdlc: stop not confirmed for worker-1: status unknown',
-    })
-  })
-
-  // @SCN001 (AC1): a worker that has written its handoff and settled is already stopped.
-  test('@SCN001 a stop of an idle or no longer listed worker is confirmed, and its later calls stay denied', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(12)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-
-    world.agents['worker-idle'] = 'idle'
-    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-idle' })
-    writeRequest(world, session, 3, { kind: 'stop', agentId: 'worker-gone' })
-    await world.clock.advance(1_000)
-    expect(world.stops).toEqual(['worker-idle', 'worker-gone'])
-    expect(world.agents).toEqual({ 'worker-idle': 'idle' })
-    expect(response(world, session, 2)).toEqual({ schemaVersion: 1, session, n: 2, ok: true })
-    expect(response(world, session, 3)).toEqual({ schemaVersion: 1, session, n: 3, ok: true })
-
-    world.seen.length = 0
-    for (const agentId of ['worker-idle', 'worker-gone']) {
-      expect(await $.tool.call({ tool: 'Bash', command: 'ls', agentId } as never)).toEqual(expect.objectContaining({ deny: STOP_DENIAL }))
-    }
-    writeRequest(world, session, 4, { kind: 'send', agentId: 'worker-idle', text: 'Continue.' })
-    await world.clock.advance(1_000)
-    expect(response(world, session, 4)).toEqual({ schemaVersion: 1, session, n: 4, ok: false, deny: STOP_DENIAL })
-    expect(world.seen).toEqual([])
-    expect(world.sends).toEqual([])
-  })
-
-  // @SCN002 (AC2): a supervise rerun the engine moves to the background prints no session line, yet is bridged.
-  test('@SCN002 a backgrounded supervise rerun after a finished session is bridged under the session the hooks module named', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const finished = uuid(13)
-    world.files[`${executeDir(finished)}/result.json`] = '{"status":1}'
-    await supervise($, world, root, finished)
-
-    const command = controller(root, 'supervise #42 --check-in-seconds 60')
-    world.bash.push({ command, stdout: '', backgroundTaskId: 'task-9', timedOutAfterMs: 120000 })
-    await $.tool.call({ tool: 'Bash', command, tool_use_id: 'supervise-rerun' } as never)
-    const ran = world.seen.at(-1) ?? ''
-    const session = /supervise --session ([0-9a-f-]{36}) #42 --check-in-seconds 60$/.exec(ran)?.[1] ?? ''
-    expect(session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-    expect(session).not.toBe(finished)
-
-    // Until supervise creates the directory, the bridge waits and writes nothing into it.
-    await world.clock.advance(5_000)
-    expect(world.writes.filter((path) => path.startsWith(`${executeDir(session)}/`))).toEqual([])
-
-    world.files[`${root}/agents/spec-implementer.md`] = AGENT_FILE
-    world.files[`${executeDir(session)}/prompt-1.md`] = 'Implement #42 now.'
-    writeRequest(world, session, 1, spawnRequest())
-    await world.clock.advance(1_000)
-    expect(JSON.parse(world.files[`${executeDir(session)}/host.json`] ?? 'null'))
-      .toEqual({ schemaVersion: 1, claudeSessionId: SESSION_ID, at: expect.any(Number) })
-    expect(world.spawns).toHaveLength(1)
-    expect(response(world, session, 1)).toEqual(expect.objectContaining({ session, n: 1 }))
-  })
-
-  test('@SCN002 a supervise session directory still missing after the heartbeat window ends its bridge', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const command = controller(root, 'supervise #42')
-    world.bash.push({ command, stdout: '', backgroundTaskId: 'task-10', timedOutAfterMs: 120000 })
-    await $.tool.call({ tool: 'Bash', command, tool_use_id: 'supervise-missing' } as never)
-    const session = /supervise --session ([0-9a-f-]{36}) #42$/.exec(world.seen.at(-1) ?? '')?.[1] ?? ''
-    expect(session).not.toBe('')
-
-    await world.clock.advance(61_000)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    writeRequest(world, session, 1, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(world.files[`${executeDir(session)}/host.json`]).toBeUndefined()
-    expect(response(world, session, 1)).toBeUndefined()
-  })
-
-  // @SCN002 (AC2): only the supervising session's own supervise call is named in advance; nothing else rebinds.
-  test('@SCN002 a command that only mentions supervise, or a stage subagent\'s supervise call, leaves the command and the live bridge unchanged', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const live = uuid(14)
-    world.files[`${executeDir(live)}/notes.txt`] = ''
-    await supervise($, world, root, live)
-
-    const search = 'grep -rn "sdlc-execute.mjs supervise" README.md'
-    const echoed = `echo "${controller(root, 'supervise #42')}"`
-    // A shell separator inside a quoted string is no command boundary.
-    const quoted = `echo "a; node ${root}/scripts/sdlc-execute.mjs supervise"`
-    const message = `git commit -m "fix: x; node ${root}/scripts/sdlc-execute.mjs supervise #42"`
-    const subagent = controller(root, 'supervise #42')
-    const commands = [search, echoed, quoted, message]
-    world.bash.push(...commands.map(command => ({ command, stdout: '' })), { command: subagent, stdout: '' })
-    world.seen.length = 0
-    for (const command of commands) await $.tool.call({ tool: 'Bash', command, tool_use_id: 'mention' } as never)
-    await $.tool.call({ tool: 'Bash', command: subagent, tool_use_id: 'subagent', agentId: 'worker-7' } as never)
-    expect(world.seen).toEqual([...commands, subagent])
-
-    writeRequest(world, live, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, live, 2)).toEqual({ schemaVersion: 1, session: live, n: 2, ok: true })
-  })
-
-  // @SCN002 (AC2): a supervise call that starts no session leaves the earlier session bridged.
-  test('@SCN002 a supervise call refused in the foreground with no session line keeps the earlier session bridged', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const live = uuid(15)
-    world.files[`${executeDir(live)}/notes.txt`] = ''
-    await supervise($, world, root, live)
-    writeRequest(world, live, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-
-    const command = controller(root, 'supervise --bogus #42')
-    world.bash.push({ command, stdout: 'Usage: sdlc-execute.mjs supervise [--session UUID] [#N ...]', isError: true })
-    await $.tool.call({ tool: 'Bash', command, tool_use_id: 'supervise-refused' } as never)
-    expect(world.seen.at(-1)).toMatch(/supervise --session [0-9a-f-]{36} --bogus #42$/)
-
-    writeRequest(world, live, 3, { kind: 'stop', agentId: 'worker-2' })
-    await world.clock.advance(1_000)
-    expect(response(world, live, 2)).toEqual({ schemaVersion: 1, session: live, n: 2, ok: true })
-    expect(response(world, live, 3)).toEqual({ schemaVersion: 1, session: live, n: 3, ok: true })
-    expect(world.stops).toEqual(['worker-1', 'worker-2'])
-  })
-
-  // @SCN002 (AC2): a supervise call the engine denies starts no session, so the earlier session stays bridged.
-  test('@SCN002 a supervise call the engine denies keeps the earlier session bridged', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const live = uuid(16)
-    world.files[`${executeDir(live)}/notes.txt`] = ''
-    await supervise($, world, root, live)
-
-    const command = controller(root, 'supervise #42 --check-in-seconds 60')
-    world.bash.push({ command, stdout: '', deny: 'denied by permission rule' })
-    const ran = await $.tool.call({ tool: 'Bash', command, tool_use_id: 'supervise-denied' } as never)
-    expect(ran).toEqual(expect.objectContaining({ deny: 'denied by permission rule' }))
-
-    writeRequest(world, live, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, live, 2)).toEqual({ schemaVersion: 1, session: live, n: 2, ok: true })
-  })
-
-  // @SCN002 (AC2): until a backgrounded supervise call creates its session, the earlier session is still serviced.
-  test('@SCN002 a backgrounded supervise call that never creates its session leaves the earlier session bridged throughout', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const live = uuid(17)
-    world.files[`${executeDir(live)}/notes.txt`] = ''
-    await supervise($, world, root, live)
-
-    const command = controller(root, 'supervise #42')
-    world.bash.push({ command, stdout: '', backgroundTaskId: 'task-11', timedOutAfterMs: 120000 })
-    await $.tool.call({ tool: 'Bash', command, tool_use_id: 'supervise-lost' } as never)
-    const named = /supervise --session ([0-9a-f-]{36}) #42$/.exec(world.seen.at(-1) ?? '')?.[1] ?? ''
-    expect(named).not.toBe('')
-
-    writeRequest(world, live, 2, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, live, 2)).toEqual({ schemaVersion: 1, session: live, n: 2, ok: true })
-    await world.clock.advance(61_000)
-    writeRequest(world, live, 3, { kind: 'stop', agentId: 'worker-2' })
-    await world.clock.advance(1_000)
-    expect(response(world, live, 3)).toEqual({ schemaVersion: 1, session: live, n: 3, ok: true })
-    expect(world.files[`${executeDir(named)}/host.json`]).toBeUndefined()
-  })
-
-  // @SCN002 (AC2): every spelling of the supervising session's supervise call is bridged.
-  test('@SCN002 a supervise call with leading space, env assignments, node flags or a node path is named, and a form that cannot be named is bound from its session line', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const script = `"${root}/scripts/sdlc-execute.mjs"`
-    const forms = [
-      `  node ${script} supervise #42`,
-      `env NMG_X=1 node ${script} supervise #42`,
-      `node --no-warnings ${script} supervise #42`,
-      `/usr/local/bin/node ${script} supervise #42`,
-      `cd /project && "/opt/node 20/bin/node" ${script} supervise #42`,
-    ]
-    world.bash.push(...forms.map(command => ({ command, stdout: '' })))
-    for (const command of forms) {
-      await $.tool.call({ tool: 'Bash', command, tool_use_id: 'form' } as never)
-      const ran = world.seen.at(-1) ?? ''
-      expect(ran).toMatch(/ supervise --session [0-9a-f-]{36} #42$/)
-      expect(ran.replace(/ --session [0-9a-f-]{36}/, '')).toBe(command)
-    }
-
-    // A node flag with a separate value hides the script from the matcher; the printed session line binds it.
-    const unnamed = `node -r ./preload.mjs ${script} supervise #42`
-    const printed = uuid(18)
-    world.files[`${executeDir(printed)}/notes.txt`] = ''
-    world.bash.push({ command: unnamed, stdout: `NMG_SDLC_EXECUTE_SESSION: ${printed}\n` })
-    await $.tool.call({ tool: 'Bash', command: unnamed, tool_use_id: 'unnamed' } as never)
-    expect(world.seen.at(-1)).toBe(unnamed)
-    writeRequest(world, printed, 1, { kind: 'stop', agentId: 'worker-1' })
-    await world.clock.advance(1_000)
-    expect(response(world, printed, 1)).toEqual({ schemaVersion: 1, session: printed, n: 1, ok: true })
-  })
-
-  // The kit starts no subagent, so the module's worker map stays empty; this drives the record transitions the
-  // module's tool.call, turn.complete and turn.step hooks apply to a worker, with the Bash result the engine returns.
-  test('a stage worker\'s backgrounded Bash call is recorded, kept through its turn end, and cleared on its next turn', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    world.bash.push({ command: 'npm test', stdout: '', backgroundTaskId: 'task-7', timedOutAfterMs: 120000 })
-    const backgrounded = await $.tool.call({ tool: 'Bash', command: 'npm test', agentId: 'worker-7' } as never)
-    const foreground = await $.tool.call({ tool: 'Bash', command: 'git status', agentId: 'worker-7' } as never)
-    const taskId = backgroundTaskOf('Bash', (backgrounded as unknown as { result?: unknown }).result)
-    expect(taskId).toBe('task-7')
-    expect(backgroundTaskOf('Bash', (foreground as unknown as { result?: unknown }).result)).toBeNull()
-    expect(backgroundTaskOf('Read', { backgroundTaskId: 'task-7' })).toBeNull()
-
-    let record = recordStepStart(emptyAgentRecord('worker-7', 1_000), 1_000)
-    record = recordToolCall(record, { tool: 'Bash', input: { command: 'npm test' }, at: 2_000 })
-    record = recordBackgroundStart(record, { taskId: String(taskId), command: 'npm test', at: 2_000 })
-    expect(record.background).toEqual([{ taskId: 'task-7', command: expect.stringContaining('npm test'), startedAt: 2_000 }])
-    // A step while the worker is still running keeps the command tracked.
-    record = recordStepStart(record, 3_000)
-    expect(record.background).toHaveLength(1)
-
-    // The worker settles with its command still running: the entry stays, and a check-in names it.
-    record = recordTurnEnd(record, { reason: 'answer', status: 'idle', at: 4_000 })
-    expect(record).toMatchObject({ status: 'idle', background: [expect.objectContaining({ taskId: 'task-7' })] })
-    expect(activityRecord(record, 64_000).background).toEqual({ command: expect.stringContaining('npm test'), elapsedSeconds: 62 })
-
-    // Its next turn ends the background commands it was tracking.
-    record = recordStepStart(record, 70_000)
-    expect(record).toMatchObject({ status: 'running', background: [], lastActivityAt: 70_000 })
-    expect(activityRecord(record, 71_000).background).toBeNull()
-  })
-
-  test('an undelivered report is not announced while the main loop is mid-turn', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(11)
-    world.files[`${executeDir(session)}/report-1.json`] = '{"schemaVersion":1,"seq":1}'
-
-    await step($, world)
-    await supervise($, world, root, session)
-    await world.clock.advance(10_000)
-    await world.clock.advance(10_000)
-    expect(world.prompts).toEqual([])
   })
 })
 
@@ -1897,6 +1108,33 @@ describe('plan and question gates', () => {
   })
 })
 
+describe('write-spec for a one-file issue (#824 AC5)', () => {
+  test('a small issue answers with the execute command and enters no plan mode', async ($, on) => {
+    const world = engine(on)
+    world.specShape = { exitCode: 0, stdout: '{"ok":true,"issue":9,"shape":"one-file","labels":["bug"]}\n' }
+    await start($, world)
+    const result = await run($, world, 'sdlc-write-spec', '#9')
+    expect(world.specShapeRuns).toEqual(['9'])
+    expect((result as { text?: string }).text).toContain('Run /sdlc-execute #9.')
+    expect((result as { text?: string }).text).toContain('labelled bug')
+    expect(world.plans).not.toContain('/plan')
+    expect(world.prompts).toEqual([])
+  })
+
+  test('a feature issue, a failed lookup or a bare run renders the workflow in plan mode', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    await run($, world, 'sdlc-write-spec', '#10')
+    expect(world.specShapeRuns).toEqual(['10'])
+    expect(world.prompts.at(-1)?.text).toContain('sdlc-write-spec workflow')
+    world.specShape = { exitCode: 1, stdout: '{"ok":false}' }
+    await run($, world, 'sdlc-write-spec', '#11')
+    expect(world.prompts.at(-1)?.text).toContain('sdlc-write-spec workflow')
+    await run($, world, 'sdlc-write-spec', '')
+    expect(world.specShapeRuns).toEqual(['10', '11'])
+  })
+})
+
 describe('step models', () => {
   test('hooks-registered commands run on their model without changing the session model', async ($, on) => {
     const world = engine(on)
@@ -1976,48 +1214,6 @@ describe('step models', () => {
     await run($, world, 'sdlc-draft-issue')
     world.modelFails = true
     expect(await step($, world)).toEqual({ model: 'claude-sonnet-5-5', effort: 'high' })
-  })
-})
-
-describe('sdlc-execute session model', () => {
-  const refusal = (model: string) =>
-    `/sdlc-execute requires an Opus session (current: ${model}). Switch with /model opus and run /sdlc-execute again.`
-
-  for (const model of ['claude-opus-5-5', 'claude-fable-5-1', 'Opus 5.5']) {
-    test(`a ${model} session runs sdlc-execute on its own model`, async ($, on) => {
-      const world = engine(on)
-      world.sessionModel = model
-      await start($, world)
-      await typed($, world, '/sdlc-execute #42')
-      const result = await run($, world, 'sdlc-execute', '#42')
-      expect(result).toEqual({})
-      expect(world.prompts.at(-1)).toEqual({ text: '# sdlc-execute workflow', asUser: true })
-      expect(await step($, world)).toEqual({ model, effort: 'high' })
-    })
-  }
-
-  for (const model of ['claude-sonnet-5-5', 'claude-haiku-5-5']) {
-    test(`a ${model} session is told to switch and stopped before anything renders`, async ($, on) => {
-      const world = engine(on)
-      world.sessionModel = model
-      await start($, world)
-      const result = await run($, world, 'sdlc-execute', '#42')
-      expect(result).toEqual(expect.objectContaining({ text: refusal(model), exitCode: 1 }))
-      expect(world.renders).toEqual([])
-      expect(world.prompts).toEqual([])
-      expect(world.plans).toEqual([])
-      expect(world.seen).toEqual([])
-    })
-  }
-
-  test('an unreadable session model fails closed as unknown', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    world.modelFails = true
-    const result = await run($, world, 'sdlc-execute')
-    expect(result).toEqual(expect.objectContaining({ text: refusal('unknown'), exitCode: 1 }))
-    expect(world.renders).toEqual([])
-    expect(world.prompts).toEqual([])
   })
 })
 
@@ -2263,147 +1459,6 @@ describe('merge guard (#657)', () => {
 // kit starts no subagent, so a spawn is answered with no agent id and no worker reaches the allow branch of the Bash
 // tool.check hook. The matcher rules that branch depends on are checked with the pure helpers, from the feature's
 // examples. The hook is checked only where the kit reaches it: its refusal paths, which keep the engine's verdict.
-describe('registered validations for stage workers (#679)', () => {
-  const WORKER_TREE = '/work/wt-42'
-  const PLUGIN_ROOT = '/plugin'
-  const TESTS_VALIDATION = { id: 'repository.tests', provider: 'builtin.command', selection: true, config: { program: 'npm', args: ['test', '--'], cwd: 'scripts' } }
-  const LINT_VALIDATION = { id: 'repository.lint', provider: 'builtin.command', config: { program: 'npm', args: ['run', 'lint'] } }
-  const WORKER_MANIFEST = { schemaVersion: 1, validations: [TESTS_VALIDATION, LINT_VALIDATION] }
-  const LINT = 'npm run lint'
-
-  // The validation the worktree's manifest registers for a command, or null, with the manifest read as the hook reads it.
-  function matchOf(command: string): string | null {
-    const validations = registeredCommandValidations(WORKER_MANIFEST)
-    expect(validations).not.toBeNull()
-    return registeredValidationMatch({ command, pluginRoot: PLUGIN_ROOT, worktree: WORKER_TREE, validations: validations ?? [] })
-  }
-
-  // @SCN005 (AC5), through the real hook: a main-session call and a call from an agent that is no worker keep the engine's ask.
-  test('@SCN005 #679: a main-session call of a registered command keeps the engine verdict', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    world.check = 'ask'
-    await $.tool.call({ tool: 'Bash', command: LINT } as never)
-    expect(world.asks).toBe(1)
-    expect(world.seen).not.toContain(LINT)
-  })
-
-  test('@SCN005 #679: a subagent that is no worker keeps the engine verdict', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    world.check = 'ask'
-    await $.tool.call({ tool: 'Bash', command: LINT, agentId: 'agent-not-a-worker' } as never)
-    expect(world.asks).toBe(1)
-    expect(world.seen).not.toContain(LINT)
-  })
-
-  // The stop guard of the tool.call handler answers before tool.check runs, so this test reaches the stop refusal, not the
-  // hook's own stopped branch.
-  test('@SCN005 #679: a stopped worker\'s registered command is refused before the engine check', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    const session = uuid(33)
-    world.files[`${executeDir(session)}/notes.txt`] = ''
-    await supervise($, world, root, session)
-    world.agents['worker-stopped'] = 'running'
-    writeRequest(world, session, 2, { kind: 'stop', agentId: 'worker-stopped' })
-    await world.clock.advance(1_000)
-    world.seen.length = 0
-    const result = await $.tool.call({ tool: 'Bash', command: LINT, agentId: 'worker-stopped' } as never)
-    expect(result).toEqual(expect.objectContaining({ deny: STOP_DENIAL }))
-    expect(world.seen).toEqual([])
-  })
-
-  // @SCN007 (AC7), through the real hook. The hook returns any verdict other than ask before it looks up a worker, so an
-  // agent id that is no worker reaches the same return path a worker's deny would.
-  test('@SCN007 #679: the engine\'s deny is returned unchanged and the command does not run', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    world.check = 'deny'
-    const result = await $.tool.call({ tool: 'Bash', command: LINT, agentId: 'agent-not-a-worker' } as never)
-    // The engine's refusal stands unchanged: an error result with the engine's text, and no permission request.
-    expect(result).toEqual(expect.objectContaining({ isError: true, text: 'Permission to use Bash has been denied.' }))
-    expect(world.asks).toBe(0)
-    expect(world.seen).not.toContain(LINT)
-  })
-
-  // @SCN001 (AC1): a registered command with its registered directory matches its validation.
-  for (const command of [
-    'cd /work/wt-42/scripts && npm test --',
-    'cd scripts && npm test --',
-    'cd "/work/wt-42/./scripts/" && npm test -- ',
-  ]) {
-    test(`@SCN001 #679: the registered command ${command} matches repository.tests`, async () => {
-      expect(matchOf(command)).toBe('repository.tests')
-    })
-  }
-
-  // @SCN001 (AC1) in a Windows worktree: a drive-letter worktree and directory resolve as the POSIX ones do.
-  test('@SCN001 #679: a registered command in a Windows drive-letter worktree matches its validation', async () => {
-    const validations = registeredCommandValidations(WORKER_MANIFEST) ?? []
-    const windowsMatch = (command: string, worktree = 'C:\\work\\wt-42') =>
-      registeredValidationMatch({ command, pluginRoot: 'C:\\plugin', worktree, validations })
-    expect(windowsMatch('cd scripts && npm test --')).toBe('repository.tests')
-    expect(windowsMatch('cd "C:\\work\\wt-42\\scripts" && npm test --')).toBe('repository.tests')
-    expect(windowsMatch('cd "c:/work/wt-42/scripts" && npm test --')).toBe('repository.tests')
-    expect(windowsMatch(LINT)).toBe('repository.lint')
-    expect(windowsMatch('cd scripts && node "C:\\plugin\\scripts\\sdlc-heavy-pool.mjs" run --label x -- npm test --')).toBe('repository.tests')
-    expect(windowsMatch(LINT, 'C:/work/wt-42')).toBe('repository.lint')
-    expect(windowsMatch('cd "D:\\work\\wt-42\\scripts" && npm test --')).toBeNull()
-    expect(windowsMatch('cd "C:\\work\\wt-42\\scripts\\..\\.." && npm run lint')).toBeNull()
-    expect(windowsMatch(LINT, 'work\\wt-42')).toBeNull()
-  })
-
-  // @SCN002 (AC2): a bare command matches only a validation registered at the worktree root.
-  test('@SCN002 #679: a bare registered command matches only a validation registered at the worktree root', async () => {
-    expect(matchOf(LINT)).toBe('repository.lint')
-    expect(matchOf('npm test --')).toBeNull()
-  })
-
-  // @SCN003 (AC3): selected test paths match only a selection validation.
-  test('@SCN003 #679: selected test paths match only a selection validation', async () => {
-    expect(matchOf('cd scripts && npm test -- __tests__/a.test.mjs __tests__/b.test.mjs')).toBe('repository.tests')
-    expect(matchOf('npm run lint src/a.mjs')).toBeNull()
-    expect(matchOf('cd scripts && npm test -- ../outside.test.mjs')).toBeNull()
-  })
-
-  // @SCN004 (AC4, FR5): the heavy-job pool wrapper of the installed plugin matches; another plugin path does not.
-  test('@SCN004 #679: the heavy-job pool wrapper around a registered command matches, another plugin path does not', async () => {
-    expect(matchOf(`cd scripts && node ${ROOT_TOKEN}/scripts/sdlc-heavy-pool.mjs run --label 'implement #42' -- npm test --`)).toBe('repository.tests')
-    expect(matchOf('cd scripts && node /tmp/sdlc-heavy-pool.mjs run --label x -- npm test --')).toBeNull()
-  })
-
-  // @SCN005 (AC5), matcher level: every other command matches no validation.
-  const otherCommands = [
-    'cd scripts && npm test -- ; rm -rf .',
-    'cd scripts && npm test -- | tee out.log',
-    'cd scripts && npm test -- > out.log',
-    'cd scripts && npm test -- $(cat list)',
-    'cd scripts && npm install',
-    'cd /work/other && npm test --',
-    'cd /work/wt-42/scripts/../.. && npm run lint',
-    'CI=1 npm run lint',
-  ]
-  for (const command of otherCommands) {
-    test(`@SCN005 #679: the command ${command} matches no registered validation`, async () => {
-      expect(matchOf(command)).toBeNull()
-    })
-  }
-
-  // @SCN006 (AC6): an unreadable manifest registers nothing. A missing or unparsable file is read as null by the hook.
-  test('@SCN006 #679: an unreadable manifest registers nothing', async () => {
-    expect(registeredCommandValidations(null)).toBeNull()
-    expect(registeredCommandValidations({ schemaVersion: 1 })).toBeNull()
-    expect(registeredCommandValidations({
-      validations: [{ id: 'repository.lint', provider: 'builtin.command', config: { program: 'bash', args: ['run', 'lint'] } }],
-    })).toBeNull()
-  })
-
-  // @SCN008 (AC8) is not exercised: the agent-record entry is written only on an allow, which needs the approve path above.
-})
-
 describe('prompt-box suggestion (#683)', () => {
   const SCN001_CASES = [
     { roster: ROSTERS[0], command: 'sdlc-draft-issue' },
@@ -2490,19 +1545,6 @@ describe('prompt-box suggestion (#683)', () => {
   })
 
   // @SCN006 (FR3): a main-loop turn of an /sdlc-execute run whose bridge is active runs no status and suggests nothing.
-  test('@SCN006 #683 a main-loop turn of an active execute bridge runs no status and suggests nothing', async ($, on) => {
-    const world = engine(on)
-    await start($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root)
-    await supervise($, world, root, uuid(683))
-    world.renders.length = 0
-    world.statusRuns.length = 0
-    await sdlcTurnEnd($, world)
-    expect(statusRuns(world)).toEqual([])
-    expect(world.suggestions).toEqual([])
-  })
-
   // @SCN007 (FR3): text in the prompt box makes no suggestion.
   test('@SCN007 #683 text in the prompt box makes no suggestion', async ($, on) => {
     const world = engine(on)
@@ -2518,12 +1560,12 @@ describe('prompt-box suggestion (#683)', () => {
 describe('abandoned-run notice at session start (#684)', () => {
   // The `sdlc-status.mjs --json` answer that lists the given in-flight entries (#684).
   function statusWithInFlight(entries: Record<string, unknown>[]) {
-    return { exitCode: 0, stdout: `${JSON.stringify({ parallel: { repository: { inFlight: entries } } }, null, 2)}\n` }
+    return { exitCode: 0, stdout: `${JSON.stringify({ schemaVersion: 2, runs: entries, mergeLock: null, nextAction: null }, null, 2)}\n` }
   }
 
   // One in-flight entry of a run: a `code` run whose controller is not running unless a test says otherwise (#684).
   function abandonedRun(issue: number, stage: string, extra: Record<string, unknown> = {}) {
-    return { issue, kind: 'code', stage, leaseHeld: false, branch: `${issue}-run`, worktree: `/worktrees/${issue}`, ...extra }
+    return { issue, stage, running: false, branch: `${issue}-run`, worktree: `/worktrees/${issue}`, ...extra }
   }
 
   const SINGLE_TOAST = 'NMG SDLC: #684 stopped at verify (controller not running); /sdlc-execute #684 resumes it.'
@@ -2539,14 +1581,14 @@ describe('abandoned-run notice at session start (#684)', () => {
     })
   }
 
-  // @SCN002 (AC1, FR3): several abandoned runs share one toast in ascending order; a lease-held run and a spec run are left out.
+  // @SCN002 (AC1, FR3): several abandoned runs share one toast in ascending order; a running and a merged run are left out.
   test('@SCN002 #684 several abandoned runs share one toast in ascending order', async ($, on) => {
     const world = engine(on)
     world.status = statusWithInFlight([
       abandonedRun(686, 'implement'),
       abandonedRun(684, 'verify'),
-      abandonedRun(690, 'verify', { leaseHeld: true }),
-      abandonedRun(685, 'verify', { kind: 'spec' }),
+      abandonedRun(690, 'verify', { running: true }),
+      abandonedRun(685, 'merged'),
     ])
     await start($, world)
     expect(world.toasts).toEqual([
@@ -2557,7 +1599,7 @@ describe('abandoned-run notice at session start (#684)', () => {
   })
 
   // @SCN003 (AC2): with no abandoned code run, nothing is shown.
-  for (const entries of [[], [abandonedRun(690, 'verify', { leaseHeld: true })]]) {
+  for (const entries of [[], [abandonedRun(690, 'verify', { running: true })]]) {
     test(`@SCN003 #684 nothing abandoned shows nothing (${entries.length} in-flight entries, none abandoned)`, async ($, on) => {
       const world = engine(on)
       world.status = statusWithInFlight(entries)
@@ -2713,146 +1755,6 @@ describe('issue autocomplete (#685)', () => {
   })
 })
 
-// The merge queue under the shared state directory, whose entries are the given issues in queue order (#686).
-function mergeQueue(world: World, issues: number[]): void {
-  world.files[`${SHARED_DIR}/merge-queue.json`] = JSON.stringify({
-    schemaVersion: 1,
-    entries: issues.map((issue) => ({ issue, branch: `${issue}-slug`, worktree: `/project/.worktrees/${issue}`, session: null, pid: 1, enqueuedAt: 0 })),
-  })
-}
-
-// Seeds a stage worker's agent record in the bridge directory, as the bridge writes it when a stage spawns, and lists
-// that subagent as running, as the host lists a started one (#686). The test kit starts no subagent, so the record and
-// the listing stand for the started worker: its stage and the time it started.
-function seedStage(world: World, session: string, agentId: string, stage: { issue: number; step: string; startedAt: number; status?: string; stopped?: boolean }): void {
-  world.files[`${executeDir(session)}/agent-${agentId}.json`] = JSON.stringify({
-    ...emptyAgentRecord(agentId, 0), status: stage.status ?? 'running', issue: stage.issue, step: stage.step, startedAt: stage.startedAt,
-    ...(stage.stopped === undefined ? {} : { stopped: stage.stopped }),
-  })
-  world.agents[agentId] = 'running'
-}
-
-// A supervised /sdlc-execute run for issue 686 whose bridge is serviced, with its status line not yet set (#686). The
-// clock's now is the bridge's start, the origin of its one-second ticks, so a stage seeded at that time is on a tick.
-async function bridgedRun($: Dollar, world: World, session: string): Promise<number> {
-  await start($, world)
-  const root = await pluginRoot($, world)
-  await startExecute($, world, root, 686)
-  world.files[`${executeDir(session)}/notes.txt`] = ''
-  await supervise($, world, root, session, 686)
-  return world.clock.now()
-}
-
-describe('delivery status line (#686)', () => {
-  // @SCN001 (AC1): a running stage shows its issue, stage and elapsed time, with its merge-queue position while queued.
-  const SHOWN = [
-    { elapsed: '42 seconds', seconds: 42, queued: false, text: 'nmg-sdlc #686 verify · 42s' },
-    { elapsed: '252 seconds', seconds: 252, queued: false, text: 'nmg-sdlc #686 verify · 4m 12s' },
-    { elapsed: '3780 seconds', seconds: 3780, queued: false, text: 'nmg-sdlc #686 verify · 1h 03m' },
-    { elapsed: '65 seconds', seconds: 65, queued: true, text: 'nmg-sdlc #686 verify · 1m 05s · queue 2' },
-  ]
-  // Each simulated second of the status clock runs one bridge tick, so an hour of simulated time needs more than the
-  // runner's default five-second budget. The long cases time out at that budget on the unchanged base as well.
-  SHOWN.forEach(({ elapsed, seconds, queued, text }) => {
-    test(`@SCN001 #686 a verify worker started ${elapsed} ago reads "${text}" on the bridge tick`, { timeoutMs: 60_000 }, async ($, on) => {
-      const world = engine(on)
-      const session = uuid(61)
-      const started = await bridgedRun($, world, session)
-      // The stage started one second short of its elapsed time before the bridge did, so a single tick shows it: stepping
-      // the mock clock through an hour of one-second ticks outruns the test timeout on a loaded machine.
-      seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started - (seconds - 1) * 1_000 })
-      // Issue 690 is queued ahead of 686, so 686 is at position 2.
-      if (queued) mergeQueue(world, [690, 686])
-      await world.clock.advance(1_000)
-      expect(world.statuses.at(-1)).toBe(text)
-    })
-  })
-
-  test('@SCN002 #686 running stages for several issues are joined in ascending issue order', async ($, on) => {
-    const world = engine(on)
-    const session = uuid(62)
-    const started = await bridgedRun($, world, session)
-    seedStage(world, session, 'worker-688', { issue: 688, step: 'deliver', startedAt: started })
-    // Records an earlier session left running in the reused directory are not this bridge's running stages: one names a
-    // subagent the host no longer lists, the other one an earlier stop marked stopped.
-    seedStage(world, session, 'earlier-690', { issue: 690, step: 'verify', startedAt: started })
-    delete world.agents['earlier-690']
-    seedStage(world, session, 'earlier-691', { issue: 691, step: 'verify', startedAt: started, stopped: true })
-    await world.clock.advance(20_000)
-    seedStage(world, session, 'worker-686', { issue: 686, step: 'implement', startedAt: started + 20_000 })
-    await world.clock.advance(10_000)
-    expect(world.statuses.at(-1)).toBe('nmg-sdlc #686 implement · 10s | nmg-sdlc #688 deliver · 30s')
-  })
-
-  test('@SCN003 #686 the status line is cleared when result.json appears', async ($, on) => {
-    const world = engine(on)
-    const session = uuid(63)
-    const started = await bridgedRun($, world, session)
-    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
-    await world.clock.advance(2_000)
-    expect(world.statuses).toContain('nmg-sdlc #686 verify · 2s')
-    world.files[`${executeDir(session)}/result.json`] = JSON.stringify({ schemaVersion: 1, session, status: 0, stdout: '', stderr: '' })
-    await world.clock.advance(1_000)
-    expect(world.statuses.at(-1)).toBeUndefined()
-  })
-
-  test('@SCN003 #686 the status line is cleared when the bridge is abandoned after its directory is gone', async ($, on) => {
-    const world = engine(on)
-    const session = uuid(64)
-    const started = await bridgedRun($, world, session)
-    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
-    await world.clock.advance(2_000)
-    expect(world.statuses).toContain('nmg-sdlc #686 verify · 2s')
-    for (const key of Object.keys(world.files)) if (key.startsWith(`${executeDir(session)}/`)) delete world.files[key]
-    await world.clock.advance(61_000)
-    expect(world.statuses.at(-1)).toBeUndefined()
-  })
-
-  test('@SCN004 #686 an unchanged status text is not set again', { timeoutMs: 60_000 }, async ($, on) => {
-    const world = engine(on)
-    const session = uuid(65)
-    const started = await bridgedRun($, world, session)
-    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started - 3_779_000 })
-    await world.clock.advance(1_000)
-    expect(world.statuses.at(-1)).toBe('nmg-sdlc #686 verify · 1h 03m')
-    const calls = world.statuses.length
-    // Thirty more seconds keep the text at "1h 03m", so the bridge ticks without setting it again.
-    await world.clock.advance(30_000)
-    expect(world.statuses).toHaveLength(calls)
-  })
-
-  test('@SCN005 #686 a tick with no running worker clears the line', async ($, on) => {
-    const world = engine(on)
-    const session = uuid(66)
-    const started = await bridgedRun($, world, session)
-    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
-    await world.clock.advance(2_000)
-    expect(world.statuses).toContain('nmg-sdlc #686 verify · 2s')
-    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started, status: 'idle' })
-    await world.clock.advance(1_000)
-    expect(world.statuses.at(-1)).toBeUndefined()
-  })
-
-  // @SCN006 (FR1): the snapshot pairs each in-flight issue with its queue position, running stage and controller.
-  test('@SCN006 #686 the delivery snapshot reports each in-flight issue', () => {
-    const snapshot = deliverySnapshot({
-      inFlight: [
-        { schemaVersion: 1, issue: 686, stage: 'verify', session: 'S', startedAt: 500 },
-        { schemaVersion: 1, issue: 690, stage: 'implement', session: 'other', startedAt: 600 },
-      ],
-      queue: { schemaVersion: 1, entries: [{ issue: 690 }, { issue: 686 }] },
-      running: [{ issue: 686, step: 'verify', startedAt: 1_000 }],
-      session: 'S',
-    })
-    expect(snapshot).toEqual([
-      { issue: 686, stage: 'verify', queuePosition: 2, startedAt: 500, stageStartedAt: 1_000, controller: 'supervised', updatedAt: null, controllerAlive: null },
-      { issue: 690, stage: 'implement', queuePosition: 1, startedAt: 600, stageStartedAt: null, controller: 'unsupervised', updatedAt: null, controllerAlive: null },
-    ])
-  })
-})
-
-// The delivery board pane (#687): what `/sdlc-board` draws, its text fallback, its refresh, and its effect on the
-// next-command suggestion. The pane is mounted under the `sdlc-board` request id the hooks module draws it with.
 describe('#687 the delivery board', () => {
   const BOARD_PANE = {
     plugin: 'nmg-sdlc',
@@ -2861,23 +1763,24 @@ describe('#687 the delivery board', () => {
     props: { title: 'Delivery board', isFocused: false, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
   } as const
   const ROWS = [
-    '#686 verify · queue 2 · updated 1m 05s ago · controller running · heavy slot 1 (implement #686)',
-    '#690 implement · not queued · updated 42s ago · controller not running',
-    'Leftover worktree: /wt/688 (688-x)',
+    '#686 deliver · updated 1m 05s ago · controller running · holds the merge lock · heavy slot 1 (gate #686)',
+    '#690 implement · updated 42s ago · controller not running',
+    '  stopped: gate_failed (repository.tests failed); /sdlc-execute #690 resumes it',
   ]
 
-  // Issue 686 in verify (queue 2, controller alive, holding heavy slot 1), issue 690 unqueued with its controller
-  // stopped, and a leftover worktree; the update times are read from the mock clock.
+  // Issue 686 delivering (controller running, holding the merge lock and heavy slot 1), and issue 690 stopped at
+  // implement; the update times are read from the mock clock.
   function sampleBoard(world: World): string {
     const now = world.clock.now()
     return boardJson([
-      { issue: 686, stage: 'verify', queuePosition: 2, updatedAt: now - 65_000, controllerAlive: true, heavySlots: [{ slot: 1, label: 'implement #686' }] },
-      { issue: 690, stage: 'implement', queuePosition: null, updatedAt: now - 42_000, controllerAlive: false, heavySlots: [] },
-    ], [{ path: '/wt/688', branch: '688-x' }])
+      { issue: 686, stage: 'deliver', updatedAt: now - 65_000, running: true, heavySlots: [{ slot: 1, label: 'gate #686' }] },
+      { issue: 690, stage: 'implement', updatedAt: new Date(now - 42_000).toISOString(), running: false, heavySlots: [],
+        stop: { reasonCode: 'gate_failed', summary: 'repository.tests failed' } },
+    ], { issue: 686 })
   }
 
-  // @SCN001 (AC1, FR4): the pane lists each in-flight issue with its stage, queue, update age, controller and heavy slot, then the leftover worktrees.
-  test('@SCN001 #687 the board pane lists in-flight issues and leftover worktrees', async ($, on) => {
+  // @SCN001 (AC1, FR4): the pane lists each in-flight issue with its stage, update age, controller, merge lock and heavy slot, and a stopped run's reason.
+  test('@SCN001 #687 the board pane lists in-flight issues, the merge lock and stop reasons', async ($, on) => {
     const world = engine(on)
     await start($, world)
     world.board = { exitCode: 0, stdout: sampleBoard(world) }
@@ -2896,12 +1799,12 @@ describe('#687 the delivery board', () => {
     const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
     const now = world.clock.now()
     world.board = { exitCode: 0, stdout: boardJson([
-      { issue: 686, stage: 'deliver', queuePosition: null, updatedAt: now - 65_000, controllerAlive: true, heavySlots: [] },
+      { issue: 686, stage: 'deliver', updatedAt: now - 65_000, running: true, heavySlots: [] },
     ]) }
     await world.clock.advance(3_000)
     const rows = (await ui.findAll({ type: 'Text' })).map(found => found.text)
     expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatch(/^#686 deliver · not queued · updated \d+m \d+s ago · controller running$/)
+    expect(rows[0]).toMatch(/^#686 deliver · updated \d+m \d+s ago · controller running$/)
     await ui.unmount()
   })
 
@@ -2915,10 +1818,10 @@ describe('#687 the delivery board', () => {
     const ui = await $.ui.mount({ ...BOARD_PANE, surface: 'terminal' })
     const now = world.clock.now()
     world.board = { exitCode: 0, stdout: boardJson([
-      { issue: 686, stage: 'deliver', queuePosition: null, updatedAt: now, controllerAlive: true, heavySlots: [] },
+      { issue: 686, stage: 'deliver', updatedAt: now, running: true, heavySlots: [] },
     ]) }
     await run($, world, 'sdlc-board')
-    expect((await ui.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['#686 deliver · not queued · updated 0s ago · controller running'])
+    expect((await ui.findAll({ type: 'Text' })).map(found => found.text)).toEqual(['#686 deliver · updated 0s ago · controller running'])
     const runsAfterRerun = world.boardRuns.length
     await world.clock.advance(3_000)
     expect(world.boardRuns).toHaveLength(runsAfterRerun + 1)
@@ -2967,7 +1870,7 @@ describe('#687 the delivery board', () => {
     expect(result.text).toBe(ROWS.join('\n'))
   })
 
-  // @SCN004 (AC3): with nothing in flight and no leftover worktree the pane reads "No in-flight delivery.".
+  // @SCN004 (AC3): with nothing in flight the pane reads "No in-flight delivery.".
   test('@SCN004 #687 nothing in flight reads No in-flight delivery.', async ($, on) => {
     const world = engine(on)
     await start($, world)
@@ -3038,8 +1941,6 @@ describe('#687 the delivery board', () => {
 // above the prompt. The module keeps its bridge and write-spec state across tests, so each test starts with a fresh
 // write-spec run and ends the bridge it started.
 const BAND = { plugin: 'nmg-sdlc', component: 'AbovePrompt' } as const
-const REPORT_686 = JSON.stringify({ schemaVersion: 1, seq: 3, issue: 686, stage: 'verify' })
-const REPORT_ROW = 'nmg-sdlc: report 3 for #686 verify waits for this session to go idle'
 const CONTINUE_ROW = 'nmg-sdlc: write-spec published #687; the Continue picker opens when the prompt box is empty'
 
 // The text rows a mounted band draws.
@@ -3068,38 +1969,7 @@ async function bandStart($: Dollar, world: World) {
   await run($, world, 'sdlc-write-spec')
 }
 
-// Ends the bridge a test started, as its run's result does, so the next test starts with no held report.
-async function endBridge(world: World, session: string) {
-  world.files[`${executeDir(session)}/result.json`] = JSON.stringify({ schemaVersion: 1, session, status: 0, stdout: '', stderr: '' })
-  await world.clock.advance(1_000)
-}
-
 describe('waiting band above the prompt (#688)', () => {
-  // @SCN001 (AC1): a held report names its issue and stage; a report file that does not read names neither.
-  const REPORTS = [
-    { file: 'names issue 686 and stage "verify"', content: REPORT_686, text: REPORT_ROW },
-    { file: 'is unreadable', content: 'not json', text: 'nmg-sdlc: report 3 waits for this session to go idle' },
-  ]
-  REPORTS.forEach(({ file, content, text }, index) => {
-    test(`@SCN001 #688 a held report whose file ${file} reads "${text}"`, async ($, on) => {
-      const world = engine(on)
-      await bandStart($, world)
-      const root = await pluginRoot($, world)
-      await startExecute($, world, root, 686)
-      const session = uuid(90 + index)
-      world.files[`${executeDir(session)}/report-3.json`] = content
-      // The main loop is busy, so the report is held rather than announced.
-      await step($, world)
-      try {
-        await supervise($, world, root, session, 686)
-        await world.clock.advance(1_000)
-        expect(await bandRows($)).toEqual([text])
-      } finally {
-        await endBridge(world, session)
-      }
-    })
-  })
-
   // @SCN002 (AC2, FR4): a pending continuation names each published issue, in publication order.
   const CONTINUATIONS: [number[], string][] = [[[687], '#687'], [[687, 688], '#687, #688']]
   CONTINUATIONS.forEach(([issues, listed]) => {
@@ -3116,59 +1986,6 @@ describe('waiting band above the prompt (#688)', () => {
     const world = engine(on)
     await bandStart($, world)
     expect(await bandRows($)).toEqual([])
-  })
-
-  // @SCN004 (FR3): the report row is shown first, then the continuation row.
-  test('@SCN004 #688 a held report is shown above a pending continuation', async ($, on) => {
-    const world = engine(on)
-    await bandStart($, world)
-    // The box holds a draft, so the continuation stays pending through the turn that starts the run.
-    world.draft = 'my draft'
-    await publish($, world, 687)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root, 686)
-    const session = uuid(92)
-    world.files[`${executeDir(session)}/report-3.json`] = REPORT_686
-    await step($, world)
-    try {
-      await supervise($, world, root, session, 686)
-      await world.clock.advance(1_000)
-      expect(await bandRows($)).toEqual([REPORT_ROW, CONTINUE_ROW])
-    } finally {
-      await endBridge(world, session)
-    }
-  })
-
-  // @SCN005 (FR2): the band redraws when the held report is announced, and a later tick with no change does not.
-  test('@SCN005 #688 the band redraws when the held report is announced, and an unchanged tick does not redraw', async ($, on) => {
-    const world = engine(on)
-    await bandStart($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root, 686)
-    const session = uuid(93)
-    world.files[`${executeDir(session)}/report-3.json`] = REPORT_686
-    await step($, world)
-    try {
-      await supervise($, world, root, session, 686)
-      await world.clock.advance(1_000)
-      const ui = await $.ui.mount({ ...BAND, props: { hasSurvey: false }, surface: 'terminal' } as never)
-      try {
-        expect(await bandText(ui)).toEqual([REPORT_ROW])
-        const held = bandRedraws(world)
-        // The main loop goes idle; once it has been idle for 5 seconds the report is announced and no longer held.
-        await endTurn($, world)
-        await world.clock.advance(6_000)
-        expect(await bandText(ui)).toEqual([])
-        expect(bandRedraws(world)).toBe(held + 1)
-        // A later tick with nothing changed does not redraw.
-        await world.clock.advance(3_000)
-        expect(bandRedraws(world)).toBe(held + 1)
-      } finally {
-        await ui.unmount()
-      }
-    } finally {
-      await endBridge(world, session)
-    }
   })
 
   // @SCN006 (FR1): the existing continuation toast keeps its text, and the band names the issue.
@@ -3191,186 +2008,8 @@ describe('waiting band above the prompt (#688)', () => {
     expect(await bandRows($, { hasSurvey: true })).toEqual([])
   })
 
-  // @SCN008 (AC3, FR6): an auto-decided report (#682) has its decision file, so it is never held and draws no row.
-  test('@SCN008 #688 an auto-decided report draws no row while the main loop is busy', async ($, on) => {
-    const world = engine(on)
-    await bandStart($, world)
-    const root = await pluginRoot($, world)
-    await startExecute($, world, root, 686)
-    const session = uuid(94)
-    world.files[`${executeDir(session)}/report-3.json`] = REPORT_686
-    world.files[`${executeDir(session)}/decision-3.json`] = JSON.stringify({ schemaVersion: 1, session, seq: 3, action: 'continue', auto: true })
-    await step($, world)
-    try {
-      await supervise($, world, root, session, 686)
-      await world.clock.advance(1_000)
-      expect(await bandRows($)).toEqual([])
-    } finally {
-      await endBridge(world, session)
-    }
-  })
 })
 
-// The report and closing-report cards drawn under a finished controller command's Bash row (#689). The row the host
-// draws stays first, and each card follows it in output order.
-const TOOL_ROW_ID = 'row-689'
-const TOOL_PLUGIN = 'nmg-sdlc'
-const CONTROLLER = '/project/scripts/sdlc-execute.mjs'
-const SESSION = '6f1d3c2a-9b7e-4d8f-8a1b-2c3d4e5f6a7b'
-const DECIDE_LINE = `  node "${CONTROLLER}" decide --session ${SESSION} --seq 1 accept`
-const CLOSING_TEXT = [
-  '#686: MERGED and CLOSED',
-  '#686: AC1 Running stage shown — SCN001 passed',
-  '#686: validations not run: repository.nmg-sdlc-smoke (skipped)',
-  '#686: open related issues: #687, #690',
-].join('\n')
-// The rows only a report or closing card draws; the host's own row shows none of them.
-const CARD_ROW = /( · (stage|checkin) report$)|(MERGED and CLOSED$)|^(gate|findings|non-passing validations|check-in reason|budget|decisions|validations not run|open related issues):|could not be read$/
-
-function controllerCommand(subcommand: string): string {
-  return `node "${CONTROLLER}" ${subcommand} --session ${SESSION}`
-}
-
-// A controller report block as `reportOutput` prints it: the header, the JSON and the decide commands.
-function reportText(issue: number, kind: string, stage: string, fields: Record<string, unknown>, decisions: string[]): string {
-  const json = JSON.stringify({ session: SESSION, seq: 1, kind, issue, stage, decisions, ...fields }, null, 2)
-  return [
-    `NMG_SDLC_EXECUTE_REPORT: session ${SESSION} seq 1 (${kind} report for #${issue} ${stage})`,
-    json,
-    'Answer with exactly one command:',
-    DECIDE_LINE,
-    '',
-  ].join('\n')
-}
-
-// A finished Bash row whose command printed `stdout`, as the host hands the row's props to `ui.render`.
-function toolRow(command: string, stdout: string | undefined, props: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    tool_use_id: TOOL_ROW_ID,
-    tool: 'Bash',
-    input: { command },
-    output: stdout === undefined ? undefined : { stdout },
-    isRunning: false,
-    isErrored: false,
-    isInterrupted: false,
-    ...props,
-  }
-}
-
-// Mounts a tool row and reads what it draws: whether the host row is kept beneath, and the text rows in document order.
-async function mountToolRow($: Dollar, props: Record<string, unknown>): Promise<{ kept: boolean; texts: string[] }> {
-  const ui = await $.ui.mount({ plugin: TOOL_PLUGIN, component: 'ToolUse', props, surface: 'terminal' } as never)
-  try {
-    const kept = await ui.keepsBeneath()
-    const texts = (await ui.findAll({ type: 'Text' })).map(found => found.text)
-    return { kept, texts }
-  } finally {
-    await ui.unmount()
-  }
-}
-
-describe('execute report cards (#689)', () => {
-  // @SCN001 (AC1, FR3, FR6): a report block is drawn as a card under the original row.
-  const REPORT_CASES: [string, string, string, Record<string, unknown>, string[], string[]][] = [
-    ['a green gate with two findings', 'wait', 'stage', { gate: 'green', verification: { issues: [{ id: 'a' }, { id: 'b' }] } }, ['accept', 'guide'],
-      ['#686 verify · stage report', 'gate: green', 'findings: 2', 'decisions: accept, guide']],
-    ['a not_green gate with one finding and three non-passing validations', 'wait', 'stage',
-      { gate: 'not_green', verification: { issues: [{ id: 'a' }], nonPassing: [{}, {}, {}] } }, ['accept', 'guide'],
-      ['#686 verify · stage report', 'gate: not_green', 'findings: 1', 'non-passing validations: 3', 'decisions: accept, guide']],
-    ['an over-budget check-in', 'wait', 'checkin',
-      { reason: 'over_budget', budget: { expectedSeconds: 1800, thresholdSeconds: 3600, elapsedSeconds: 5400 } }, ['continue', 'stop'],
-      ['#686 verify · checkin report', 'check-in reason: over_budget', 'budget: 5400s elapsed, threshold 3600s', 'decisions: continue, stop']],
-    ['a supervised stage-over-budget check-in', 'supervise', 'checkin', { reason: 'stage over budget' }, ['continue', 'stop'],
-      ['#686 verify · checkin report', 'check-in reason: stage over budget', 'decisions: continue, stop']],
-    ['a decide stage report with no gate and no verification', 'decide', 'stage', {}, ['accept'], ['#686 verify · stage report', 'decisions: accept']],
-  ]
-  for (const [label, subcommand, kind, fields, decisions, rows] of REPORT_CASES) {
-    test(`@SCN001 #689 ${label} from ${subcommand} is drawn as a card under the original row`, async ($, on) => {
-      await start($, engine(on))
-      const stdout = reportText(686, kind, 'verify', fields, decisions)
-      const { kept, texts } = await mountToolRow($, toolRow(controllerCommand(subcommand), stdout))
-      expect(kept).toBe(true)
-      expect(texts).toEqual(expect.arrayContaining(rows))
-      // A gate row shows only when the case names one.
-      expect(texts.some(text => text.startsWith('gate:'))).toBe(rows.some(row => row.startsWith('gate:')))
-    })
-  }
-
-  // @SCN002 (AC2, FR5): a closing report is drawn as a card under the original row.
-  test('@SCN002 #689 a closing report is drawn as a card', async ($, on) => {
-    await start($, engine(on))
-    const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), CLOSING_TEXT))
-    expect(kept).toBe(true)
-    expect(texts).toEqual(expect.arrayContaining([
-      '#686 MERGED and CLOSED',
-      'AC1 Running stage shown',
-      'SCN001 passed',
-      'validations not run: repository.nmg-sdlc-smoke (skipped)',
-      'open related issues: #687, #690',
-    ]))
-  })
-
-  // @SCN003 (AC3): any other row, a running call, and output that does not parse keep the host's row unchanged.
-  const MALFORMED = [
-    `NMG_SDLC_EXECUTE_REPORT: session ${SESSION} seq 1 (stage report for #686 verify)`,
-    '{ "issue": 686,',
-    'Answer with exactly one command:',
-    DECIDE_LINE,
-    '',
-  ].join('\n')
-  const RUNNING = `NMG_SDLC_EXECUTE_RUNNING: session ${SESSION} has no new report yet; the controller is still working.\n`
-  const REPORT = reportText(686, 'stage', 'verify', { gate: 'green', verification: { issues: [] } }, ['accept'])
-  const UNCHANGED: [string, Record<string, unknown>][] = [
-    ['a Read row', { tool: 'Read', input: { file_path: '/project/README.md' }, output: { stdout: REPORT } }],
-    ['a Bash row running "git status"', toolRow('git status', REPORT)],
-    ['a Bash row running sdlc-execute.mjs wait that is still running', toolRow(controllerCommand('wait'), undefined, { isRunning: true })],
-    ['a Bash row running sdlc-execute.mjs wait whose output has no report or closing lines', toolRow(controllerCommand('wait'), RUNNING)],
-    ['a Bash row running sdlc-execute.mjs wait whose report block JSON is malformed', toolRow(controllerCommand('wait'), MALFORMED)],
-  ]
-  for (const [label, props] of UNCHANGED) {
-    test(`@SCN003 #689 ${label} is returned unchanged, with no card`, async ($, on) => {
-      await start($, engine(on))
-      const { kept, texts } = await mountToolRow($, props)
-      expect(kept).toBe(true)
-      expect(texts.filter(text => CARD_ROW.test(text))).toEqual([])
-    })
-  }
-
-  // @SCN008 (AC4, FR1): auto-decision lines before a report block or closing report stay in the original row.
-  test('@SCN008 #689 auto-decision lines stay in the original row, and only the cards follow it', async ($, on) => {
-    await start($, engine(on))
-    const stdout = [
-      '#686: auto-accepted implement report seq 1 (routine)',
-      '#686: auto-continued verify check-in seq 2 (routine)',
-      reportText(686, 'stage', 'verify', { gate: 'green', verification: { issues: [] } }, ['accept']),
-      '#685: MERGED and CLOSED',
-      '#685: validations not run: none',
-      '#685: open related issues: none',
-      '#685: closing report: related issues could not be read',
-    ].join('\n')
-    const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), stdout))
-    expect(kept).toBe(true)
-    // One report card for #686, then one closing card for #685 (FR4, output order), whose unreadable part is its own row (FR5).
-    const cardHeaders = texts.filter(text => / · (stage|checkin) report$|MERGED and CLOSED$/.test(text))
-    expect(cardHeaders).toEqual(['#686 verify · stage report', '#685 MERGED and CLOSED'])
-    const closingAt = texts.indexOf('#685 MERGED and CLOSED')
-    expect(texts.indexOf('closing report: related issues could not be read')).toBeGreaterThan(closingAt)
-    // Nothing from an auto-decision line sits inside a card: every row from the first card on is a card row or its text.
-    const first = texts.findIndex(text => CARD_ROW.test(text))
-    expect(texts.slice(first).filter(text => /auto-(accepted|continued)/.test(text))).toEqual([])
-  })
-
-  // @SCN009 (AC4): auto-decision lines with no report block or closing report get no card.
-  test('@SCN009 #689 auto-decision lines alone get no card', async ($, on) => {
-    await start($, engine(on))
-    const stdout = ['#686: auto-accepted implement report seq 1 (routine)', RUNNING].join('\n')
-    const { kept, texts } = await mountToolRow($, toolRow(controllerCommand('wait'), stdout))
-    expect(kept).toBe(true)
-    expect(texts.filter(text => CARD_ROW.test(text))).toEqual([])
-  })
-})
-
-// The issue-link context menu (#690): the desktop menu opened on a link of the session's repository.
 const MENU_PLUGIN = 'nmg-sdlc'
 const MENU_REPO_HREF = 'https://github.com/Nunley-Media-Group/nmg-sdlc/issues/690'
 // The rows of the menu for issue 690: each Button's key and label, and the command its pick fills the box with.

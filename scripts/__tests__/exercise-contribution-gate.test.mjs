@@ -8,7 +8,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const WORKFLOW_RELATIVE_PATH = '.github/workflows/nmg-sdlc-contribution-gate.yml';
 const MANAGED_MARKER = '# nmg-sdlc-managed: contribution-gate';
 const VERSION_PATTERN = /^# nmg-sdlc-managed-version:\s*(\d+)\s*$/m;
-const CURRENT_VERSION = 8;
+const CURRENT_VERSION = 9;
 const AsyncFunction = Object.getPrototypeOf(async function evaluator() {}).constructor;
 
 function readContract() {
@@ -178,17 +178,17 @@ function normalScenario({
   const files = repositoryFiles || addSpec(baseRepositoryFiles(), directory, { issue, tasks });
   return {
     body: `Closes #${issue}\n\nSpec: ${directory}/\n\nSteering: aligns with steering/tech.md.\n\n## Verification\n${verification}`,
-    changedPaths: changedPaths || [sourcePath, `${directory}/requirements.md`],
+    changedPaths: changedPaths || [sourcePath, `${directory}/requirements.md`, `changes/${issue}.md`],
     repositoryFiles: files,
   };
 }
 
 describe('@SCN009 contribution gate lifecycle coverage (issues #125, #143, and #177)', () => {
-  test('onboarding-style setup creates version 8 and rerun is idempotent', () => {
+  test('onboarding-style setup creates version 9 and rerun is idempotent', () => {
     const project = scaffoldProject();
 
     expect(ensureContributionGate(project)).toEqual({ workflow: 'created', path: WORKFLOW_RELATIVE_PATH, gaps: [] });
-    expect(fs.readFileSync(workflowPath(project), 'utf8')).toContain('# nmg-sdlc-managed-version: 8');
+    expect(fs.readFileSync(workflowPath(project), 'utf8')).toContain('# nmg-sdlc-managed-version: 9');
     expect(ensureContributionGate(project)).toEqual({ workflow: 'already present', path: WORKFLOW_RELATIVE_PATH, gaps: [] });
   });
 
@@ -201,7 +201,7 @@ describe('@SCN009 contribution gate lifecycle coverage (issues #125, #143, and #
     fs.writeFileSync(unrelated, 'name: project ci\non: [push]\n');
 
     expect(ensureContributionGate(project)).toEqual({ workflow: 'updated', path: WORKFLOW_RELATIVE_PATH, gaps: [] });
-    expect(fs.readFileSync(target, 'utf8')).toContain('# nmg-sdlc-managed-version: 8');
+    expect(fs.readFileSync(target, 'utf8')).toContain('# nmg-sdlc-managed-version: 9');
     expect(fs.readFileSync(unrelated, 'utf8')).toBe('name: project ci\non: [push]\n');
   });
 
@@ -310,7 +310,7 @@ describe('@SCN009 exact embedded contribution evaluator (issues #143, #177, and 
 
   test('deduplicates and caps selected spec reads at five directories', async () => {
     const files = baseRepositoryFiles();
-    const changedPaths = ['scripts/check-gate.mjs'];
+    const changedPaths = ['scripts/check-gate.mjs', 'changes/1.md'];
     for (let issue = 1; issue <= 7; issue += 1) {
       const directory = `specs/${issue}-gate`;
       addSpec(files, directory, {
@@ -325,8 +325,8 @@ describe('@SCN009 exact embedded contribution evaluator (issues #143, #177, and 
       repositoryFiles: files,
     });
 
-    expect(result.contentCalls.filter((item) => item.startsWith('specs/'))).toHaveLength(20);
-    expect(new Set(result.contentCalls.filter((item) => item.startsWith('specs/'))).size).toBe(20);
+    expect(result.contentCalls.filter((item) => item.startsWith('specs/'))).toHaveLength(25);
+    expect(new Set(result.contentCalls.filter((item) => item.startsWith('specs/'))).size).toBe(25);
     expect(result.errors).toEqual([]);
   });
 

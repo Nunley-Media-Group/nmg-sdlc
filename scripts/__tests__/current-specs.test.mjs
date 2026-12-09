@@ -54,9 +54,11 @@ describe('@SCN005 current release specs and rewrite contract', () => {
     try {
       writeSpecPackage(specsRoot, '1-foo', 1);
       writeSpecPackage(specsRoot, '199-bar', 199);
+      // design.md and tasks.md are optional (#824 AC2); feature.gherkin is not.
       fs.rmSync(path.join(specsRoot, '199-bar', 'tasks.md'));
-
-      expect(verifySpecArchive(specsRoot, ['1-foo'])).toContain('Missing 199-bar/tasks.md');
+      expect(verifySpecArchive(specsRoot, ['1-foo'])).toEqual([]);
+      fs.rmSync(path.join(specsRoot, '199-bar', 'feature.gherkin'));
+      expect(verifySpecArchive(specsRoot, ['1-foo'])).toContain('Missing 199-bar/feature.gherkin');
     } finally {
       fs.rmSync(specsRoot, { recursive: true, force: true });
     }

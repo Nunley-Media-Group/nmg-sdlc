@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { defaultPromptRegistry, renderPrompt } from '../../src/sdlc-prompt-snippets.mjs';
 import { renderInteractiveWorkflow } from '../../src/sdlc-commands.mjs';
 import { renderPromptCli } from '../sdlc-render-prompt.mjs';
-import { validateHandoff } from '../sdlc-execute.mjs';
 
 // Implements specs/571-make-bdd-scenarios-the-single-acceptance-test-layer-with-a-kept-test-types-steering-setting/feature.gherkin.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -52,7 +51,7 @@ describe('@SCN001 new specs task only scenarios and step definitions under the d
   });
 
   it('keeps the changelog citation rule', () => {
-    expect(tasks).toContain('[Unreleased]');
+    expect(tasks).toContain('changes/<N>.md');
     expect(tasks).toContain('end with the exact citation `(#N)`');
   });
 });
@@ -83,9 +82,7 @@ describe('@SCN002 kept-test-types setting is read and validated', () => {
       expect(renderInteractiveWorkflow(command, repoRoot, root)).not.toContain('# Kept Test Layers');
     }
     const registry = defaultPromptRegistry(repoRoot, { projectRoot: root });
-    for (const consumer of ['sdlc-draft-issue', 'worker:start', 'worker:deliver']) {
-      expect(renderPrompt(registry, { consumer, vars: WORKER_VARS }).text).not.toContain('# Kept Test Layers');
-    }
+    expect(renderPrompt(registry, { consumer: 'sdlc-draft-issue', vars: WORKER_VARS }).text).not.toContain('# Kept Test Layers');
   });
 
   it.each([
@@ -108,10 +105,6 @@ describe('@SCN002 kept-test-types setting is read and validated', () => {
     for (const consumer of ['sdlc-draft-issue', 'sdlc-run-retro', 'sdlc-execute']) {
       expect(renderPromptCli(['--consumer', consumer, '--project', root], { root: repoRoot }).status).toBe(0);
     }
-    for (const consumer of ['worker:start', 'worker:deliver']) {
-      expect(() => renderPrompt(defaultPromptRegistry(repoRoot, { projectRoot: root, consumer }),
-        { consumer, vars: WORKER_VARS })).not.toThrow();
-    }
     for (const consumer of RULE_CONSUMERS) {
       expect(() => defaultPromptRegistry(repoRoot, { projectRoot: root, consumer }))
         .toThrow('steering/test-layers.json: kept[1] = "smoke": unknown test type');
@@ -119,53 +112,12 @@ describe('@SCN002 kept-test-types setting is read and validated', () => {
   });
 });
 
-describe('@SCN003 implement workers justify any non-scenario test', () => {
-  const handoff = (extra) => ({ schemaVersion: 1, issue: 7, step: 'implement', status: 'passed', intervention: false,
-    summary: 'done', artifacts: [], next: 'verify', reasonCode: null, ...extra });
-
-  it('limits write-code test work to scenarios and justified kept-type tests', () => {
-    const workflow = read('workflows/write-code/WORKFLOW.md');
-    expect(workflow).toContain('### Test Layers');
-    expect(workflow).toContain('Test work is the implementation of the active `feature.gherkin` scenarios');
-    expect(workflow).toContain('a test that restates a scenario\'s AC only duplicates evidence: never add one');
-    expect(workflow).toContain('it is of a kept type other than `bdd`, it covers a behavior that no scenario covers, and it is listed in the handoff\'s `justifiedTests` with its type and justification');
-    expect(workflow).toContain('"justifiedTests": []');
-    expect(workflow).toContain('It is always empty in a project whose Kept Test Layers rule keeps only `bdd`.');
-    expect(workflow).toContain('a `type` that the rendered Kept Test Layers rule keeps (never `bdd`)');
-  });
-
-  it('accepts a handoff with no justifiedTests or a well-formed list', () => {
-    expect(validateHandoff(handoff())).toMatchObject({ issue: 7 });
-    expect(validateHandoff(handoff({ justifiedTests: [] }))).toMatchObject({ justifiedTests: [] });
-    const justifiedTests = [{ path: 'scripts/__tests__/clock.test.mjs', type: 'property', justification: 'clock wraparound no scenario covers' }];
-    expect(validateHandoff(handoff({ justifiedTests })).justifiedTests).toEqual(justifiedTests);
-  });
-
-  it.each([
-    [{ path: 'a.test.mjs', type: 'bdd', justification: 'scenario' }],
-    [{ path: 'a.test.mjs', type: 'smoke', justification: 'why' }],
-    [{ path: 'a.test.mjs', type: 'unit', justification: '' }],
-    [{ path: '', type: 'unit', justification: 'why' }],
-    [{ path: 'a.test.mjs', type: 'unit', justification: 'why', extra: 1 }],
-    ['a.test.mjs'],
-    [null],
-  ])('rejects a malformed or bdd justifiedTests entry %j with handoff_invalid', (entry) => {
-    expect(() => validateHandoff(handoff({ justifiedTests: [entry] }))).toThrow('handoff_invalid');
-  });
-
-  it('rejects a non-array justifiedTests with handoff_invalid', () => {
-    expect(() => validateHandoff(handoff({ justifiedTests: {} }))).toThrow('handoff_invalid');
-  });
-});
-
 describe('@SCN004 verify judges scenario coverage and flags duplicates', () => {
   const template = read('workflows/verify-code/checklists/report-template.md');
-  const format = read('workflows/verify-code/references/report-format.md');
 
   it('shows each AC\'s scenario and its implementation status', () => {
     expect(template).toContain('| AC | Scenario | Implementation | Status |');
     expect(template).toContain('| AC1 | `@SCN001` | `path/to/step-definitions-or-scenario-test` | Implemented / Missing / Failing |');
-    expect(format).toContain('| AC | Scenario | Implementation | Status |');
   });
 
   it('flags branch tests that duplicate a scenario or have a non-kept type', () => {
@@ -173,14 +125,10 @@ describe('@SCN004 verify judges scenario coverage and flags duplicates', () => {
     expect(template).toContain('- Duplicate: `path/to/test` restates `@SCN00N`');
     expect(template).toContain('which the project does not keep');
     expect(template).toContain('`justifiedTests`');
-    expect(format).toContain('Flag each test the branch added or changed that restates a scenario\'s AC, and each that is of a type the project does not keep');
   });
 
   it('has no per-layer test count', () => {
-    for (const text of [template, format]) {
-      expect(text).not.toMatch(/Unit tests: \[count\]|Integration tests: \[count\]|\[count\] tests/);
-    }
-    expect(format).toContain('Never report per-layer test counts');
+    expect(template).not.toMatch(/Unit tests: \[count\]|Integration tests: \[count\]|\[count\] tests/);
   });
 });
 

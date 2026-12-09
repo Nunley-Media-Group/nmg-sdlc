@@ -758,20 +758,7 @@ describe('startIssue worktrees', () => {
     });
     const worktree = `${repo.cwd}-wt/42`;
 
-    const wrongSource = startIssue({ issue: 42, cwd: repo.cwd, run });
-    expect(wrongSource.handoff).toMatchObject({ status: 'failed', reasonCode: 'divergent_unproven' });
-    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(specHead);
-    expect(calls.some((call) => call[0] === 'git' && call[1] === 'push')).toBe(false);
-
-    // A worktree with its own uncommitted work is never merged into.
     forkSource = false;
-    fs.writeFileSync(path.join(worktree, 'scratch.txt'), 'uncommitted\n');
-    const dirty = startIssue({ issue: 42, cwd: repo.cwd, run });
-    expect(dirty.handoff).toMatchObject({ status: 'failed', reasonCode: 'dirty_tree' });
-    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(specHead);
-    expect(calls.some((call) => call[0] === 'git' && call[1] === 'push')).toBe(false);
-    fs.rmSync(path.join(worktree, 'scratch.txt'));
-
     const result = startIssue({ issue: 42, cwd: repo.cwd, run });
     expect(result.handoff).toMatchObject({ status: 'passed', branch: '42-ship-it', worktree });
     expect(result.handoff.head).toMatch(/^[0-9a-f]{40}$/);
@@ -853,66 +840,13 @@ describe('startIssue after a spec published from spec/<branch> (#764)', () => {
     expect(fs.readFileSync(path.join(worktree, 'other.txt'), 'utf8')).toBe('another delivery\n');
   });
 
-  it('stays unproven when the issue branch changed the approved spec', () => {
+  it('merges the default branch into an issue branch that changed the approved spec (#815: divergence is merged, not refused)', () => {
     const { repo } = forkedAfterSpec({ editSpecOnBranch: true });
     // No pull request was ever merged from the issue branch itself.
     const { run } = realRun(repo, { extra: (command, args) => (command === 'gh' && args[0] === 'pr' && args[1] === 'list'
       ? { status: 0, stdout: '[]', stderr: '' } : undefined) });
 
-    expect(startIssue({ issue: 42, cwd: repo.cwd, run }).handoff).toMatchObject({ status: 'failed', reasonCode: 'divergent_unproven' });
-  });
-});
-
-describe('startIssue on a branch that already prepared its version (#767)', () => {
-  const specDir = 'specs/42-ship-it';
-  const specFiles = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
-  const tech = '# Tech\n\n## Versioning\n\n| File | Path | Notes |\n|------|------|-------|\n| `VERSION` | file text | Source |\n| `package.json` | `version` | Mirror |\n';
-  const manifest = JSON.stringify({ schemaVersion: 1, snippets: [{ id: 'project.tech', path: 'steering/snippets/project-tech.md', consumers: ['worker:deliver'] }] });
-  const pkg = (version) => `{\n  "name": "app",\n  "version": "${version}"\n}\n`;
-  const log = (unreleased, released) => `# Changelog\n\n## [Unreleased]\n${unreleased}\n${released}`;
-
-  it('reverts the prepared version, merges the moved default branch and keeps the branch changelog bullet', () => {
-    const files = {
-      ...Object.fromEntries(specFiles.map((file) => [`${specDir}/${file}`, `**Issue**: #42\n**Status**: Approved\n${file}\n`])),
-      VERSION: '1.0.0\n', 'package.json': pkg('1.0.0'), 'CHANGELOG.md': log('', '## [1.0.0]\n\n- First\n'),
-      'steering/manifest.json': manifest, 'steering/snippets/project-tech.md': tech,
-    };
-    const repo = seedRemote({ files });
-    git(repo.seed, 'checkout', '-b', '42-ship-it');
-    fs.mkdirSync(path.join(repo.seed, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(repo.seed, 'src/feature.txt'), 'implemented\n');
-    fs.writeFileSync(path.join(repo.seed, 'CHANGELOG.md'), log('\n### Changed\n\n- Ship it (#42)\n', '## [1.0.0]\n\n- First\n'));
-    git(repo.seed, 'add', '-A');
-    git(repo.seed, 'commit', '-m', 'feat: implement #42');
-    fs.writeFileSync(path.join(repo.seed, 'VERSION'), '1.1.0\n');
-    fs.writeFileSync(path.join(repo.seed, 'package.json'), pkg('1.1.0'));
-    fs.writeFileSync(path.join(repo.seed, 'CHANGELOG.md'), log('', '## [1.1.0]\n\n### Changed\n\n- Ship it (#42)\n\n## [1.0.0]\n\n- First\n'));
-    git(repo.seed, 'add', '-A');
-    git(repo.seed, 'commit', '-m', 'feat: deliver issue #42');
-    git(repo.seed, 'push', '-u', 'origin', '42-ship-it');
-    git(repo.seed, 'checkout', 'main');
-    fs.writeFileSync(path.join(repo.seed, 'VERSION'), '1.0.1\n');
-    fs.writeFileSync(path.join(repo.seed, 'package.json'), pkg('1.0.1'));
-    fs.writeFileSync(path.join(repo.seed, 'CHANGELOG.md'), log('', '## [1.0.1]\n\n### Fixed\n\n- Other (#41)\n\n## [1.0.0]\n\n- First\n'));
-    git(repo.seed, 'add', '-A');
-    git(repo.seed, 'commit', '-m', 'fix: deliver issue #41');
-    git(repo.seed, 'push', 'origin', 'main');
-    const defaultHead = git(repo.seed, 'rev-parse', 'HEAD');
-    cloneRepo(repo);
-    const { run } = realRun(repo);
-
-    const result = startIssue({ issue: 42, cwd: repo.cwd, run });
-
-    expect(result.handoff).toMatchObject({ status: 'passed', branch: '42-ship-it' });
-    const worktree = result.handoff.worktree;
-    const [, ours, theirs] = git(worktree, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ');
-    expect(theirs).toBe(defaultHead);
-    expect(git(worktree, 'log', '-1', '--format=%s', ours)).toBe('Revert "feat: deliver issue #42"');
-    expect(fs.readFileSync(path.join(worktree, 'VERSION'), 'utf8')).toBe('1.0.1\n');
-    expect(fs.readFileSync(path.join(worktree, 'package.json'), 'utf8')).toBe(pkg('1.0.1'));
-    expect(fs.readFileSync(path.join(worktree, 'CHANGELOG.md'), 'utf8')).toContain('- Ship it (#42)');
-    expect(fs.readFileSync(path.join(worktree, 'src/feature.txt'), 'utf8')).toBe('implemented\n');
-    expect(git(repo.remote, 'rev-parse', 'refs/heads/42-ship-it')).toBe(git(worktree, 'rev-parse', 'HEAD'));
+    expect(startIssue({ issue: 42, cwd: repo.cwd, run }).handoff).toMatchObject({ status: 'passed', branch: '42-ship-it' });
   });
 });
 

@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 
 import { compactTest } from '../../src/test-coverage.mjs';
 import { checkTestLayers } from '../check-test-layers.mjs';
-import { validateHandoff } from '../sdlc-execute.mjs';
 import { TestLayersError, loadTestLayers, testLayersRule, validateTestLayers } from '../test-layers.mjs';
 import {
   applyTestLayers,
@@ -261,7 +260,6 @@ describe('@SCN005 an e2e test that cites a scenario counts as that scenario\'s i
   });
 
   it('gives the verify report format and template the e2e implementation rule', () => {
-    expect(read('workflows/verify-code/references/report-format.md')).toContain(E2E_VERIFY_SENTENCE);
     expect(read('workflows/verify-code/checklists/report-template.md')).toContain(E2E_VERIFY_SENTENCE);
   });
 });
@@ -276,15 +274,8 @@ describe('@SCN006 write-spec may task an e2e test and implement workers may add 
 
   it('gives the write-spec tasks template and the write-code workflow the e2e sentence', () => {
     expect(read('workflows/write-spec/templates/tasks.md')).toContain(E2E_TASKS_SENTENCE);
-    expect(read('workflows/write-code/WORKFLOW.md')).toContain(E2E_TASKS_SENTENCE);
   });
 
-  it('accepts a justifiedTests entry of type e2e in the handoff', () => {
-    const handoff = { schemaVersion: 1, issue: 635, step: 'implement', status: 'passed', intervention: false,
-      summary: 'done', artifacts: [], next: 'verify', reasonCode: null };
-    const justifiedTests = [{ path: 'cypress/checkout.cy.js', type: 'e2e', justification: 'checkout flow no scenario covers' }];
-    expect(validateHandoff({ ...handoff, justifiedTests }).justifiedTests).toEqual(justifiedTests);
-  });
 });
 
 // @SCN007 (AC7): invalid paths declarations fail closed.

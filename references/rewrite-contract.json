@@ -217,7 +217,7 @@
         "workflows/simplify/"
       ],
       "verification": [
-        "scripts/__tests__/simplify-contract.test.mjs"
+        "scripts/__tests__/sdlc-prompt-snippets.test.mjs"
       ],
       "acceptance": [
         "Given changed files, when simplify runs, then it reviews only the bounded diff and directly related context.",
@@ -232,10 +232,10 @@
       "surface": "automated start stage",
       "purpose": "Start one explicit executable issue on a clean linked branch after proving dependencies.",
       "sources": [
-        "workflows/start-issue/"
+        "scripts/start-issue.mjs"
       ],
       "verification": [
-        "scripts/__tests__/start-issue-selection-contract.test.mjs"
+        "scripts/__tests__/start-issue-controller.test.mjs"
       ],
       "acceptance": [
         "Given no explicit #N argument, when invoked, then the stage fails closed without a picker or prompt.",

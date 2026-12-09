@@ -39,7 +39,7 @@ describe('@SCN020 Claude Code plugin commands', () => {
     expect(source).toContain('for (const [name, , description] of INTERACTIVE_COMMANDS)');
     expect(source).toContain("$.command.run({ command: 'plan', args: '' })");
     expect(source).toContain('await $.prompt.submit({ text, asUser: true })');
-    expect(source).toContain("'sdlc-execute': '[--check-in-seconds N] [#N ...]'");
+    expect(source).toContain("'sdlc-execute': '[#N ...]'");
     expect(source).not.toContain('--retain-worker');
     // /sdlc-execute, TUI or headless, submits its workflow as the prompt: a command's own `{ text }` answer is only printed.
     // Headless interactive commands always refuse (AC9): autopilot is removed.
