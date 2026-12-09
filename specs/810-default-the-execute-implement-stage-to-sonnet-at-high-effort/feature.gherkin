@@ -1,0 +1,56 @@
+**Issue**: #810
+**Date**: 2026-12-09
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/568-default-the-execute-implement-stage-to-haiku-at-xhigh-effort-and-verify-to-opus-at-medium-effort/
+
+# File: scripts/__tests__/sdlc-models.test.mjs
+# Generated from: specs/810-default-the-execute-implement-stage-to-sonnet-at-high-effort/requirements.md
+Feature: Default the execute implement stage to sonnet at high effort
+
+  @SCN001
+  Scenario: The new default applies when the file is absent
+    Given a project without steering/sdlc-models.json
+    When sdlc-models.mjs ensure creates it, or execute resolves stage models with the plugin defaults
+    Then implement is sonnet/high
+    And start, verify, deliver, repair and the selection default are unchanged
+
+  @SCN002
+  Scenario: A missing implement entry is completed with the new default
+    Given a valid steering/sdlc-models.json that lacks the implement entry
+    When upgrade completes the file
+    Then the added entry is implement sonnet/high
+    And every existing value is unchanged
+
+  @SCN003
+  Scenario Outline: Upgrade offers to move an implement entry holding an earlier default
+    Given a valid steering/sdlc-models.json whose implement is <earlier>
+    When /sdlc-upgrade-project runs detection
+    Then it emits the sdlc-models-defaults refresh finding naming implement from <earlier> to sonnet/high
+    And on approval the refresh writes implement sonnet/high, keeping every other value and the key order
+
+    Examples:
+      | earlier     |
+      | haiku/xhigh |
+      | opus/medium |
+
+  @SCN004
+  Scenario: The current default and project-chosen values are never offered
+    Given a valid steering/sdlc-models.json whose implement is sonnet/high or a value that is not an earlier plugin default
+    When /sdlc-upgrade-project runs detection or the refresh runs
+    Then no sdlc-models-defaults finding is emitted for implement
+    And the refresh reports already-current without writing
+
+  @SCN005
+  Scenario: A repair re-dispatch still runs on the repair entry
+    Given a delivery whose verify fails and sends implement again
+    When execute starts the implement runs with the plugin defaults
+    Then the first implement run uses sonnet/high
+    And each repair implement run uses the repair entry opus/default
+
+  @SCN006
+  Scenario: Repository configuration and documentation state the new default
+    Given the nmg-sdlc repository
+    When steering/sdlc-models.json, README.md, workflows/onboard-project/WORKFLOW.md and workflows/upgrade-project/references/detection.md are read
+    Then they state implement sonnet/high as the default
+    And the earlier-default examples name implement haiku/xhigh and opus/medium
