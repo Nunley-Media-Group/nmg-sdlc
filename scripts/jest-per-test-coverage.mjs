@@ -143,7 +143,9 @@ function testPathArg(file) {
   return relative.startsWith('-') ? `./${relative}` : relative;
 }
 
-/** The node argv that runs one test file under Jest with V8 coverage, by path. */
+/** The node argv that runs one test file under Jest with V8 coverage, by path. `--setupFiles` names only the probe and
+ * replaces any `setupFiles` of scripts/jest.config.mjs (which sets none): a setup file the suite needs must be added here
+ * too, or coverage runs would silently drop it. */
 export function jestArguments(file, resultsFile, coverageDir) {
   return [
     '--experimental-vm-modules', jestBin,
