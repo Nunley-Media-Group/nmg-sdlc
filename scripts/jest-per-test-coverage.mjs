@@ -125,7 +125,8 @@ export function jestArguments(file, resultsFile, coverageDir) {
   ];
 }
 
-function runJest(file, tmp) {
+/** Runs one test file under Jest in `tmp`; `spawn` is spawnSync, replaceable so the marker handling can be tested. */
+export function runJest(file, tmp, spawn = spawnSync) {
   const env = { ...process.env };
   delete env.JEST_WORKER_ID;
   const resultsFile = path.join(tmp, 'results.json');
@@ -135,7 +136,7 @@ function runJest(file, tmp) {
   if (marker) env[CHILD_PROCESS_MARKER_ENV] = marker;
   else delete env[CHILD_PROCESS_MARKER_ENV];
   const args = jestArguments(file, resultsFile, coverageDir);
-  const run = spawnSync(process.execPath, args, {
+  const run = spawn(process.execPath, args, {
     cwd: scriptsDir, env, shell: false, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -222,7 +223,8 @@ export function requestedTestFiles(ids, env = process.env, root = repoRoot) {
   return { files: [...new Set(expandTestPaths(files, root))] };
 }
 
-export function main(ids) {
+/** Prints the report of `ids`; `run` is runJest, replaceable so the report can be tested without Jest. */
+export function main(ids, { run: runFile = runJest } = {}) {
   const request = requestedTestFiles(ids);
   if (request.usage) usage(request.usage);
   const unique = request.files;
@@ -237,7 +239,7 @@ export function main(ids) {
   for (const file of unique) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-sdlc-jest-coverage-'));
     try {
-      const { run, results, coverage, spawned } = runJest(file, tmp);
+      const { run, results, coverage, spawned } = runFile(file, tmp);
       if (!results || !coverage || (results.testResults ?? []).length === 0) {
         process.stderr.write(`jest-per-test-coverage: Jest produced no results or coverage for ${file}`
           + ` (exit ${run.status ?? run.signal ?? run.error?.message})\n${(run.stderr ?? '').slice(-4000)}\n`);

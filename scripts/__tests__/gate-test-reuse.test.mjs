@@ -2,7 +2,7 @@
 // feature.gherkin. A passed result carries to a later head when nothing it declares changed (AC1, AC2); a selected test
 // and its coverage are reused when the change cannot affect them (AC3 to AC6); the preview and the artifact list the
 // reuse (AC7). The coverage command here reports only the tests it is given, as a per-test run does.
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { testReusePath } from '../../src/sdlc-test-reuse.mjs';
-import { CHILD_PROCESS_MARKER_ENV, jestArguments } from '../jest-per-test-coverage.mjs';
+import { CHILD_PROCESS_MARKER_ENV, jestArguments, main as coverageMain, runJest } from '../jest-per-test-coverage.mjs';
 
 const roots = [];
 let answer = null;
@@ -316,6 +316,40 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(run.status).toBe(0);
     expect(run.stdout).toBe(output);
     expect(fs.existsSync(marker)).toBe(marked);
+  }, TIMEOUT);
+
+  it.each([
+    ['asks for the key: the test is reported with dependenciesKnown false', '1', true],
+    ['does not ask for the key: no test has it', undefined, false],
+  ])('@SCN004 has the repository coverage command report a test that started a child process when the gate %s', (_name, asked, reported) => {
+    const saved = process.env.NMG_SDLC_COVERAGE_DEPENDENCIES;
+    const savedExitCode = process.exitCode;
+    if (asked === undefined) delete process.env.NMG_SDLC_COVERAGE_DEPENDENCIES; else process.env.NMG_SDLC_COVERAGE_DEPENDENCIES = asked;
+    const written = [];
+    const write = jest.spyOn(process.stdout, 'write').mockImplementation((text) => { written.push(String(text)); return true; });
+    try {
+      // A Jest run of each test file, faked: `spawns` starts a child process, so the probe creates its marker; `quiet` does not.
+      const fakeJest = (_program, args, options) => {
+        const option = (name) => args.find((arg) => arg.startsWith(`--${name}=`)).slice(name.length + 3);
+        const marker = options.env[CHILD_PROCESS_MARKER_ENV];
+        if (args.at(-1).includes('spawns') && marker) fs.writeFileSync(marker, 'child process\n');
+        fs.writeFileSync(option('outputFile'), JSON.stringify({ success: true, testResults: [{ assertionResults: [{ title: 'works', status: 'passed' }] }] }));
+        fs.mkdirSync(option('coverageDirectory'), { recursive: true });
+        fs.writeFileSync(path.join(option('coverageDirectory'), 'coverage-final.json'), '{}');
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      coverageMain(['scripts/__tests__/spawns.test.mjs', 'scripts/__tests__/quiet.test.mjs'], { run: (file, tmp) => runJest(file, tmp, fakeJest) });
+    } finally {
+      write.mockRestore();
+      if (saved === undefined) delete process.env.NMG_SDLC_COVERAGE_DEPENDENCIES; else process.env.NMG_SDLC_COVERAGE_DEPENDENCIES = saved;
+    }
+    expect(process.exitCode ?? 0).toBe(0);
+    process.exitCode = savedExitCode;
+    const report = JSON.parse(written.join(''));
+    expect(report.tests.map((test) => [test.id, test.dependenciesKnown])).toEqual([
+      ['scripts/__tests__/spawns.test.mjs', reported ? false : undefined],
+      ['scripts/__tests__/quiet.test.mjs', undefined],
+    ]);
   }, TIMEOUT);
 
   it('@SCN004 keeps a passing gate passing when its record cannot be written, and the next run reuses nothing', async () => {
