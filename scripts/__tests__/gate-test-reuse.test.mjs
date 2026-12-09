@@ -185,6 +185,29 @@ describe('@SCN003 reuse across a carried gate and a whole carry (#778 AC3)', () 
     expect(ranWith(root)).toEqual(['tests/app.test.js']);
   }, TIMEOUT);
 
+  it('@SCN003 removes the record when a whole-gate carry crosses a file a recorded test covered, so the next fix reuses nothing', async () => {
+    const root = await project({ baseline: { 'docs/guide.mjs': 'g();\n', 'tests/other.test.js': '// other\n' } });
+    change(root, 'src/a.mjs', 'a();\n');
+    answer = { mode: 'selected', tests: TWO, surfaces: ['app'] };
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1']), testEntry('tests/other.test.js', ['docs/guide.mjs:1'])],
+      ['src/a.mjs:1', 'docs/guide.mjs:1']);
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    // A documentation change alone carries the whole gate, but the record's hit in it no longer sits where it says.
+    change(root, 'docs/guide.mjs', '\ng();\n');
+    const carried = await verify(root, { verificationRunId: 'run-2' });
+    expect(carried.carried).toBeDefined();
+    expect(fs.existsSync(testReusePath(root, 42))).toBe(false);
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1']), testEntry('tests/other.test.js', ['docs/guide.mjs:2'])],
+      ['src/a.mjs:1', 'docs/guide.mjs:2']);
+    const third = await verify(root, { verificationRunId: 'run-3' });
+    expect(third.ceiling).toBeNull();
+    expect(third.selection.reuse).toBeUndefined();
+    expect(ranWith(root)).toEqual(TWO);
+  }, TIMEOUT);
+
   it('@SCN003 records no per-test run for an opted-in validation carried whole', async () => {
     const webUnit = { ...tests, id: 'web.unit', selection: true, when: { kind: 'changed_paths', include: ['web/**'] } };
     const root = await gatedProject({ validations: [webUnit] });
@@ -252,6 +275,21 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
       { test: 'tests/app.test.js', reason: 'depends_on_changed: src/a.mjs' },
       { test: 'tests/other.test.js', reason: 'dependencies_unknown' },
     ]);
+  }, TIMEOUT);
+
+  it('@SCN004 keeps a passing gate passing when its record cannot be written, and the next run reuses nothing', async () => {
+    const root = await gatedProject();
+    // A directory where the record belongs makes its write fail, as a full disk or a read-only directory would.
+    fs.mkdirSync(testReusePath(root, 42), { recursive: true });
+    const first = await verify(root);
+    expect(first.runtimeError).toBeUndefined();
+    expect(first.ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(second.selection.reuse).toBeUndefined();
+    expect(ranWith(root)).toEqual(TWO);
   }, TIMEOUT);
 
   it('@SCN004 runs every selected test again when a changed file is unknown to the report', async () => {

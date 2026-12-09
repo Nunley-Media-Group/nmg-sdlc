@@ -35,10 +35,8 @@ export function writeTestReuse(root, key, record) {
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     const text = `${JSON.stringify(record)}\n`;
-    if (Buffer.byteLength(text, "utf8") > MAX_TEST_REUSE_BYTES) {
-      removeTestReuse(root, key);
-      return false;
-    }
+    // An over-cap record takes the same path as a failed write: whatever record exists is removed.
+    if (Buffer.byteLength(text, "utf8") > MAX_TEST_REUSE_BYTES) throw new RangeError("test-reuse record over the size cap");
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(temporary, text, "utf8");
     renameSync(temporary, path);
