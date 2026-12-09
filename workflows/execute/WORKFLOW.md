@@ -155,7 +155,7 @@ An action is safe and reversible when it changes no tracked repository file, los
 
 These examples illustrate that rule. They are not an exhaustive list:
 
-- start or restart the local container/Kubernetes runtime (for example Rancher Desktop via `rdctl`)
+- start or restart the local container or Kubernetes runtime that the project's steering names, with the start command it gives; when steering names none, find the runtime from the project's own files or the active context (such as the current cluster context), and never start or switch to a different runtime
 - boot an iOS simulator or Android emulator
 - restart a stopped host service or port forward
 - stop a hung test or build process the run itself started
