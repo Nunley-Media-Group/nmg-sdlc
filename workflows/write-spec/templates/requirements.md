@@ -41,6 +41,14 @@ Use this template for executable feature or bug specs. Generate only functional 
 
 - [Adjacent software behavior not owned by this issue]
 
+## Assumptions
+
+[Only in a spec planned hands-off at the person's request (`references/hands-off-planning.md`); omit otherwise.]
+
+| ID | Decision | Chosen | Evidence |
+|----|----------|--------|----------|
+| A1 | [question the workflow would have asked] | [behavior chosen] | [issue, spec, steering or repository path, or `narrowest behavior`] |
+
 ## Change History
 
 | Issue | Date | Summary |

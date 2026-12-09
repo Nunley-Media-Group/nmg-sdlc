@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.58.0] - 2026-12-09
+
+### Added
+
+- `/sdlc-run write-spec --hands-off #N` plans an issue's spec without asking the person, only when they ask for it: no interview or approval card, each decision taken from the issue, approved specs, steering and the repository and recorded under `## Assumptions` in `requirements.md`, and the request counts as approval of the spec and its delivery; a spec contradiction still comes as a card and the exact-head gate is unchanged (#781)
+
 ## [4.57.2] - 2026-12-09
 
 ### Fixed
