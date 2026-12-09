@@ -25,7 +25,7 @@ Apart from that one write-spec Finished approval, the hooks module never approve
 
 ## Sessions without plan mode
 
-A session whose model cannot type the hooks-registered commands and that has no plan mode, such as a Claude Code Projects thread, runs these workflows through the `/sdlc-run <workflow> [arguments]` command file. It renders the workflow with `--gates decision-cards`, which puts `references/projects-gates.md` ahead of it: questions become decision cards, the plan is posted for review and approved with an Approve, Revise or Stop card, and only the person's own pick approves. The no-UI refusal stays for a session with no decision tool either.
+A session whose model cannot type the hooks-registered commands and that has no plan mode, such as a Claude Code Projects thread, runs these workflows through the `/sdlc-run <workflow> [arguments]` command file. It renders the workflow with `--gates decision-cards`, which puts `references/projects-gates.md` ahead of it: questions become decision cards, the plan is posted for review and approved with an Approve, Revise or Stop card, and only the person's own pick approves. The no-UI refusal stays for a session with no decision tool either. Only when the person asks for it, `/sdlc-run write-spec --hands-off #N` adds `references/hands-off-planning.md` after those rules: no question or approval card is asked, each decision is recorded under `## Assumptions` in the spec, and the person's request is the approval.
 
 ## Interview
 

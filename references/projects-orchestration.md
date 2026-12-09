@@ -11,7 +11,7 @@ Start one thread for one issue in one phase. A thread never picks a second issue
 | Phase | Thread runs | Starts when | Hands back |
 |-------|-------------|-------------|------------|
 | Draft | `/sdlc-run draft-issue <need>` | The person states a need | The created issue numbers and their blocked-by edges |
-| Spec | `/sdlc-run write-spec #N` | The issue is in `ready.spec` | The merged spec PR and the `spec-created` label |
+| Spec | `/sdlc-run write-spec #N`, or `/sdlc-run write-spec --hands-off #N` when the person asked for that issue's spec to be planned without them | The issue is in `ready.spec` | The merged spec PR and the `spec-created` label |
 | Execute | `/sdlc-run execute #N` | The issue is in `ready.execute`; start it without asking the person | `#N: MERGED and CLOSED` with the closing report, or `/sdlc-execute stopped: <diagnosis>` |
 | Project setup | `/sdlc-run onboard-project`, `upgrade-project`, `steering` or `run-retro` | The person asks | The merged steering or setup PR |
 
@@ -59,7 +59,7 @@ A thread loads nmg-sdlc from the person's claude.ai account at the version synce
 
 A coordinator or another thread never approves on the person's behalf. These decisions wait for the person, in the thread that raised them:
 
-- the plan approval of `/sdlc-draft-issue`, `/sdlc-write-spec`, onboard, upgrade, steering and retro;
+- the plan approval of `/sdlc-draft-issue`, `/sdlc-write-spec`, onboard, upgrade, steering and retro, except a spec the person asked to have planned hands-off;
 - an `/sdlc-execute` `halt`: a credential or login, a product decision the spec cannot settle, spending money, or an action on shared or production systems;
 - a steering change, such as a new validation, surface or coverage command;
 - two approved specs that cannot both hold (`spec_contradiction`).
@@ -67,6 +67,8 @@ A coordinator or another thread never approves on the person's behalf. These dec
 **Code conflicts are never the person's decision.** When parallel deliveries edit the same files, the one that merges second resolves the conflict in its own implement stage so that its spec and the merged issues' specs all hold, and its review and gate check both again. Do not ask the person about a conflict, and do not hold a thread back only to avoid one: overlap ordering saves repair work, it is not a safety rule.
 
 Relay the decision to the person and attach their own answer when passing it back; a coordinator's paraphrase is not approval.
+
+**Hands-off planning only when the person asks.** When the person's own message asks Claude to plan an issue's spec without asking them, start its spec thread with `/sdlc-run write-spec --hands-off #N` and attach that message. The thread decides each question itself, records it under `## Assumptions` in the spec, and publishes without an approval card: the person's request is the approval of that spec and of the issue's delivery. It covers only the issues that message names. Never add `--hands-off` on your own judgment, from a label, a schedule or an earlier request; a contradiction between approved specs still comes to the person as a card.
 
 **An approved spec is approval to deliver.** The person's Approve on an issue's spec plan is their standing approval for implementing that issue and merging its delivery pull request through the exact-head gate. Do not ask them again: when the spec publication merges and the issue reaches `ready.execute`, start its execute thread (blockers and overlaps still order it), and the execute thread asks nothing before it implements or merges. A changed spec gets a new approval through `/sdlc-write-spec`; a delivery that needs a decision the spec cannot settle reaches the person as a `halt`.
 

@@ -1,0 +1,44 @@
+**Issue**: #781
+**Date**: 2026-12-09
+**Status**: Approved
+**Author**: Claude Code
+
+# File: scripts/__tests__/hands-off-planning.test.mjs
+# Generated from: specs/781-plan-an-issues-spec-hands-off-when-the-person-asks/requirements.md
+Feature: Plan an issue's spec hands-off when the person asks
+
+  @SCN001
+  Scenario: The opt-in is an explicit write-spec flag
+    Given /sdlc-run write-spec --hands-off #N
+    When the prompt is rendered
+    Then the hands-off rules follow the gate rules and precede the workflow, and any other use of the flag is refused
+
+  @SCN002
+  Scenario: Without the flag nothing changes
+    Given /sdlc-run write-spec #N
+    When the prompt is rendered
+    Then it holds no hands-off rules
+
+  @SCN003
+  Scenario: Only the person turns it on
+    Given a flag passed without the person's own words
+    When the spec is planned
+    Then the normal gates apply
+
+  @SCN004
+  Scenario: Questions are decided and recorded
+    Given a hands-off write-spec with a material decision
+    When it would have been asked
+    Then it is decided from evidence and recorded under Assumptions
+
+  @SCN005
+  Scenario: The request is the approval
+    Given a hands-off plan that passed the audit
+    When the plan is complete
+    Then it is posted and published without an approval card
+
+  @SCN006
+  Scenario: True stops and verification are unchanged
+    Given a hands-off write-spec that contradicts another approved spec
+    When the contradiction is found
+    Then it is asked as one card, and the gate is unchanged
