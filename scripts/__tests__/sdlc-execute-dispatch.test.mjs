@@ -177,8 +177,8 @@ describe('stage subagent dispatch (#538)', () => {
     }
   });
 
-  it('starts each fresh stage on its model and a repair re-dispatch on opus', () => {
-    expect(VALID_STEPS.map((step) => stageModel(step, null))).toEqual(['haiku', 'haiku', 'opus', 'haiku']);
+  it('@SCN005 starts each fresh stage on its model and a repair re-dispatch on opus (#810)', () => {
+    expect(VALID_STEPS.map((step) => stageModel(step, null))).toEqual(['haiku', 'sonnet', 'opus', 'haiku']);
     for (const step of ['implement', 'verify', 'deliver']) {
       expect(stageModel(step, { reasonCode: 'verification_not_green' })).toBe('opus');
       expect(stageModel(step, { reasonCode: 'pr_evidence_pending' })).toBe(stageModel(step, null));
@@ -188,8 +188,8 @@ describe('stage subagent dispatch (#538)', () => {
     expect(() => stageModel('rem', null)).toThrow('unknown stage: rem');
   });
 
-  it('starts verify at medium, implement at xhigh, deliver at xhigh, and every repair re-dispatch at the default effort', () => {
-    expect(VALID_STEPS.map((step) => stageEffort(step, null))).toEqual([undefined, 'xhigh', 'medium', 'xhigh']);
+  it('@SCN005 starts verify at medium, implement at high, deliver at xhigh, and every repair re-dispatch at the default effort (#810)', () => {
+    expect(VALID_STEPS.map((step) => stageEffort(step, null))).toEqual([undefined, 'high', 'medium', 'xhigh']);
     for (const step of ['implement', 'verify', 'deliver']) {
       expect(stageEffort(step, { reasonCode: 'verification_not_green' })).toBeUndefined();
       expect(stageEffort(step, { reasonCode: 'pr_evidence_pending' })).toBe(stageEffort(step, null));

@@ -202,7 +202,7 @@ describe('branch-first execute', () => {
     expect(f.state.starts).toEqual([]);
   });
 
-  it('starts an explicit issue from a non-issue branch, then uses its new live branch', () => {
+  it('@SCN005 starts an explicit issue from a non-issue branch, then uses its new live branch, the first implement on sonnet at high (#810)', () => {
     const f = fixture({ branch: 'main' });
     f.setWorker(({ step, root, publish, passGate, state }) => {
       if (step === 'start') {
@@ -219,9 +219,9 @@ describe('branch-first execute', () => {
     expect(f.execute('#42')).toMatchObject({ status: 0 });
     // The new branch has no commits relative to main, so it is implemented before anything is verified.
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['start', 'implement', 'verify', 'deliver']);
-    expect(f.state.starts.map((entry) => entry.model)).toEqual(['haiku', 'haiku', 'opus', 'haiku']);
+    expect(f.state.starts.map((entry) => entry.model)).toEqual(['haiku', 'sonnet', 'opus', 'haiku']);
     // The verify here is its review phase (no review yet at its head), so it runs on the review entry at xhigh (#787 AC7).
-    expect(f.state.starts.map((entry) => entry.effort)).toEqual([null, 'xhigh', 'xhigh', 'xhigh']);
+    expect(f.state.starts.map((entry) => entry.effort)).toEqual([null, 'high', 'xhigh', 'xhigh']);
   });
   it('continues an explicit queue on the default branch after the previous issue is delivered', () => {
     const f = fixture({ branch: 'main' });
@@ -558,7 +558,7 @@ describe('branch-first execute', () => {
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['implement', 'verify', 'deliver']);
   });
 
-  it('preserves dirty partial work and repairs more than two distinct failures without an attempt cap', () => {
+  it('@SCN005 preserves dirty partial work and repairs more than two distinct failures without an attempt cap (#810)', () => {
     const f = fixture({ dirty: true });
     let failedVerifications = 0;
     let implementationCount = 0;
@@ -581,13 +581,13 @@ describe('branch-first execute', () => {
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual([
       'implement', 'verify', 'implement', 'verify', 'implement', 'verify', 'deliver',
     ]);
-    // Fresh implement on haiku; each repair implement after a failed verify on opus; deliver after the pass on haiku.
+    // @SCN005 (#810): fresh implement on sonnet at high; each repair implement after a failed verify on opus; deliver after the pass on haiku.
     // Each verify runs its review phase (a new head has no review yet), so it uses the review entry at xhigh (#787 AC7).
     expect(f.state.starts.map((entry) => entry.model)).toEqual([
-      'haiku', 'opus', 'opus', 'opus', 'opus', 'opus', 'haiku',
+      'sonnet', 'opus', 'opus', 'opus', 'opus', 'opus', 'haiku',
     ]);
     expect(f.state.starts.map((entry) => entry.effort)).toEqual([
-      'xhigh', 'xhigh', null, 'xhigh', null, 'xhigh', 'xhigh',
+      'high', 'xhigh', null, 'xhigh', null, 'xhigh', 'xhigh',
     ]);
     expect(f.state.prompts[2].prompt).toContain('gate-1.json');
     expect(f.state.prompts[4].prompt).toContain('gate-2.json');

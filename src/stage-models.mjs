@@ -17,7 +17,7 @@ const PROVIDER_MODEL_ID = /^[^/\s-][^/\s]*\/\S+$/;
 export const STAGE_MODEL_DEFAULTS = Object.freeze({
   version: 1,
   start: Object.freeze({ model: 'haiku', effort: 'default' }),
-  implement: Object.freeze({ model: 'haiku', effort: 'xhigh' }),
+  implement: Object.freeze({ model: 'sonnet', effort: 'high' }),
   verify: Object.freeze({ model: 'opus', effort: 'medium' }),
   deliver: Object.freeze({ model: 'haiku', effort: 'xhigh' }),
   repair: Object.freeze({ model: 'opus', effort: 'default' }),
@@ -32,7 +32,7 @@ export const REVIEW_MODEL_DEFAULT = Object.freeze({ model: 'opus', effort: 'xhig
 /** Earlier plugin defaults each stage no longer uses. Upgrade offers to move an entry that still holds one of these to
  * the current default; a value the project chose itself is never offered. Append here whenever a default changes. */
 export const SUPERSEDED_STAGE_MODEL_DEFAULTS = Object.freeze({
-  implement: Object.freeze([Object.freeze({ model: 'opus', effort: 'medium' })]),
+  implement: Object.freeze([Object.freeze({ model: 'opus', effort: 'medium' }), Object.freeze({ model: 'haiku', effort: 'xhigh' })]),
   verify: Object.freeze([Object.freeze({ model: 'opus', effort: 'high' })]),
 });
 
