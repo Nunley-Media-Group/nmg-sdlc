@@ -26,7 +26,7 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
+import { passedReviewCovers, readReview, repairPathsSince, repairScope, restoredReviewRecord, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { conflictedPaths, resolveVersionConflicts } from './version-conflicts.mjs';
 import { conflictContext } from './sdlc-conflict-context.mjs';
@@ -467,21 +467,22 @@ export function minorFindingsRepaired(cwd, run, record, head) {
   if (!SHA.test(record.headSha ?? '') || record.headSha === head) return false;
   let findings;
   try { findings = reviewFindings(record); } catch { return false; }
-  if (!findings.length || findings.some((finding) => !['minor', 'info'].includes(finding.severity) || !finding.files?.length)) return false;
+  // A finding deferred to a follow-up issue is not repaired on this branch, so it is outside the repair (#791).
+  const deferred = new Set((record.deferred ?? []).map((entry) => entry.id));
+  const open = findings.filter((finding) => !deferred.has(finding.id));
+  if (!open.length || open.some((finding) => !['minor', 'info'].includes(finding.severity) || !finding.files?.length)) return false;
   if (!succeeded(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return false;
   const repair = repairPathsSince(cwd, run, record.headSha);
-  return Array.isArray(repair) && repairScope(record, repair).scoped;
+  return Array.isArray(repair) && repairScope({ ...record, findings: open }, repair).scoped;
 }
 /** Whether a passed review still covers `head`: it was finalized at this head, or only merges of the default branch
- * and controller commits (version preparation, the verification report) have landed since. */
+ * and controller commits (version preparation, the verification report) have landed since. A review handed back for
+ * repair in place is current once its repair is in scope (#791). */
 function reviewCurrent(cwd, run, issue, head) {
   const record = readReview(cwd, issue);
   if (record?.status === 'findings') return minorFindingsRepaired(cwd, run, record, head);
-  if (record?.status !== 'passed' || !SHA.test(record.headSha ?? '')) return false;
-  if (record.headSha === head) return true;
-  if (!succeeded(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return false;
-  const repair = repairPathsSince(cwd, run, record.headSha);
-  return Array.isArray(repair) && repair.length === 0;
+  if (record?.status !== 'passed') return false;
+  return passedReviewCovers(cwd, run, record.headSha, head);
 }
 /** Merges the freshly fetched remote default branch into the issue branch and publishes the result. Returns
  * `current` when nothing was needed, `merged`, or `conflict` with the conflicting files after aborting the merge. */
@@ -1312,16 +1313,16 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           output.push(`#${issue}: warning: stage evidence not saved on the issue (${saved.reasonCode})`);
         }
       };
+      // Read in every shared-state mode, so a checkout on another machine resumes a review the issue already records (#791).
+      // Evidence is restored only when the passed review still covers this head; other evidence is stale and ignored.
       const restoreReview = (at, head) => {
-        if (sharedStateMode(env) !== 'github' || evidenceRead.has(head) || readReview(at, issue)) return;
+        if (evidenceRead.has(head) || readReview(at, issue)) return;
         evidenceRead.add(head);
-        const review = readStageEvidence(at, { issue, run })?.review;
-        // Evidence for another head is stale: the branch moved after it was written.
-        if (review?.status !== 'passed' || review.head !== head) return;
+        const record = restoredReviewRecord({ issue, evidence: readStageEvidence(at, { issue, run })?.review, cwd: at, run });
+        if (!record) return;
         const path = join(at, reviewRecordPath(issue));
         mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, `${JSON.stringify({ schemaVersion: 1, issue, rows: [], findings: [], lenses: [], status: 'passed',
-          headSha: review.reviewedHead ?? head, restoredFrom: 'issue-evidence' }, null, 2)}\n`);
+        writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
         output.push(`#${issue}: resumed from issue evidence at review (${head.slice(0, 7)})`);
       };
       const postGateState = (at, sha, state) => {
@@ -1534,7 +1535,10 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           if (gateCommitState && published) postGateState(at, current.head, gateCommitState);
           if (phase === 'gate' && !minorReported && readReview(at, issue)?.status === 'findings') {
             minorReported = true;
-            output.push(`#${issue}: minor review findings repaired inside their files; review not repeated`);
+            // A review settled in place is reported as such (#791); an implement repair inside the findings' files is not.
+            output.push(readReview(at, issue)?.settledAt
+              ? `#${issue}: minor review findings repaired in place; review not repeated`
+              : `#${issue}: minor review findings repaired inside their files; review not repeated`);
           }
           if (step === 'implement') {
             // A branch that goes back to implement leaves the merge queue and gives up the version it prepared, so
@@ -1704,7 +1708,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             if (after.branch !== current.branch || !reviewCurrent(at, run, issue, after.head)) throw new Error('review_handoff_unproven');
             needsImplement = false;
             failure = null;
-            output.push(`#${issue}: review passed`);
+            // A review settled in place reports its repair on the gate step below, not as a passed review (#791).
+            const settled = readReview(at, issue);
+            if (settled?.status !== 'findings' || !settled.settledAt) output.push(`#${issue}: review passed`);
             saveEvidence(at, 'review', 'passed', after.head, readReview(at, issue)?.headSha ?? null);
             continue;
           }

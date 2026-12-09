@@ -44,18 +44,11 @@ const TERMINAL_HEAD_ADVANCE = Object.freeze({
     "specs/379-reject-non-canonical-spec-file-s-before-worker-dispatch/tasks.md",
   ]),
 });
-const CLOSING_PRS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
-  repository(owner:$owner,name:$name){
-    issue(number:$number){
-      state
-      url
-      closedByPullRequestsReferences(first:100){
-        nodes{number url state headRefOid}
-        pageInfo{hasNextPage}
-      }
-    }
-  }
-}`;
+// The closing pull requests of a smoke issue are read through the REST API (#791): cloud sessions refuse GraphQL. A
+// timeline longer than REST_TIMELINE_PAGES pages is unreadable, as a GraphQL page with more references was.
+const REST_PAGE = 100;
+const REST_TIMELINE_PAGES = 5;
+const CLOSING_KEYWORD = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:([\w.-]+)\/([\w.-]+))?#(\d+)\b/gi;
 
 function envelope(status, summary, identity, evidence = []) {
   return { schemaVersion: 1, status, summary, identity, evidence };
@@ -187,26 +180,64 @@ function resolveQueue(config, env) {
   return typeof recordPath === "string" && recordPath.trim() ? { kind: "recorded", recordPath: recordPath.trim() } : null;
 }
 
-function closingIssue(result) {
-  if (result?.status !== 0) return null;
-  const issue = parseJson(result)?.data?.repository?.issue;
-  const references = issue?.closedByPullRequestsReferences;
-  if (!issue || !Array.isArray(references?.nodes) || references?.pageInfo?.hasNextPage !== false) return null;
-  return {
-    state: issue.state,
-    url: issue.url,
-    pullRequests: references.nodes,
-  };
+function namesClosedIssue(body, issue) {
+  return [...String(body ?? "").matchAll(CLOSING_KEYWORD)].some((match) => Number(match[3]) === issue
+    && (!match[1] || `${match[1]}/${match[2]}`.toLowerCase() === SMOKE_SLUG.toLowerCase()));
 }
 
-function closingPrArgs(issue) {
-  return [
-    "api", "graphql",
-    "-f", `query=${CLOSING_PRS_QUERY}`,
-    "-F", `owner=${SMOKE_OWNER}`,
-    "-F", `name=${SMOKE_NAME}`,
-    "-F", `number=${issue}`,
-  ];
+/**
+ * The state and closing pull requests of a smoke issue, read through `gh api` (#791). A closing pull request is a
+ * cross-referenced or connected timeline event from a pull request in the smoke repository whose body closes the issue,
+ * and its head comes from the pull request itself. Returns `{ environmental, evidence, proof }`: `proof` is
+ * `{ state, url, pullRequests: [{ number, url, state, headRefOid }] }`, or null when a read failed or was truncated;
+ * `environmental` names a cancelled, lost or unlaunchable read.
+ */
+async function closingIssueProof(executeCommand, { cwd, env, signal }, issue) {
+  const evidence = [];
+  const repo = `repos/${SMOKE_OWNER}/${SMOKE_NAME}`;
+  const read = async (summary, route) => {
+    const result = await executeCommand("gh", ["api", route], { cwd, env, signal });
+    evidence.push(commandEvidence(summary, result));
+    if (environmentalFailure(result)) return { environmental: result.reasonCode };
+    return { value: result.status === 0 ? parseJson(result) : null };
+  };
+  const unreadable = (environmental = null) => ({ environmental, evidence, proof: null });
+  const issueRead = await read(`gh api issue #${issue}`, `${repo}/issues/${issue}`);
+  if (issueRead.environmental) return unreadable(issueRead.environmental);
+  const raw = issueRead.value;
+  if (!raw || typeof raw !== "object") return unreadable();
+  const events = [];
+  let pageFull = true;
+  for (let page = 1; pageFull && page <= REST_TIMELINE_PAGES; page += 1) {
+    const timeline = await read(`gh api timeline #${issue} page ${page}`,
+      `${repo}/issues/${issue}/timeline?per_page=${REST_PAGE}&page=${page}`);
+    if (timeline.environmental) return unreadable(timeline.environmental);
+    if (!Array.isArray(timeline.value)) return unreadable();
+    events.push(...timeline.value);
+    pageFull = timeline.value.length === REST_PAGE;
+  }
+  if (pageFull) return unreadable();
+  const closing = new Set();
+  for (const event of events) {
+    const source = event?.source?.issue;
+    if (!["cross-referenced", "connected"].includes(event?.event) || !source?.pull_request) continue;
+    if (String(source.repository?.full_name ?? "").toLowerCase() !== SMOKE_SLUG.toLowerCase()) continue;
+    if (namesClosedIssue(source.body, issue)) closing.add(source.number);
+  }
+  const pullRequests = [];
+  for (const number of closing) {
+    const pull = await read(`gh api pull #${number}`, `${repo}/pulls/${number}`);
+    if (pull.environmental) return unreadable(pull.environmental);
+    const value = pull.value;
+    if (!value || typeof value !== "object") return unreadable();
+    pullRequests.push({
+      number: value.number,
+      url: value.html_url,
+      state: value.merged_at ? "MERGED" : String(value.state ?? "").toUpperCase(),
+      headRefOid: value.head?.sha,
+    });
+  }
+  return { environmental: null, evidence, proof: { state: String(raw.state ?? "").toUpperCase(), url: raw.html_url, pullRequests } };
 }
 
 function pullRequestIdentity(pr) {
@@ -600,23 +631,26 @@ async function publishedSpec(executeCommand, env, signal, issue) {
   if (environmentalFailure(user)) return stop("incomplete", `gh user ${user.reasonCode}`);
   const login = user.status === 0 ? String(user.stdout ?? "").trim() : "";
   if (!login) return stop("failed", "authenticated gh user unavailable");
-  const viewed = await gh(`gh issue view #${issue}`, [
-    "issue", "view", String(issue), "-R", SMOKE_SLUG, "--json", "state,author,labels,url",
-  ]);
+  // REST only (#791): cloud sessions cannot run the GraphQL-backed issue and pull request commands.
+  const viewed = await gh(`gh api issue #${issue}`, ["api", `repos/${SMOKE_SLUG}/issues/${issue}`]);
   if (environmentalFailure(viewed)) return stop("incomplete", `issue view ${viewed.reasonCode}`);
-  const view = viewed.status === 0 ? parseJson(viewed) : null;
-  if (!view || typeof view !== "object") return stop("failed", `#${issue} unavailable`);
+  const raw = viewed.status === 0 ? parseJson(viewed) : null;
+  if (!raw || typeof raw !== "object") return stop("failed", `#${issue} unavailable`);
+  const view = { state: String(raw.state ?? "").toUpperCase(), url: raw.html_url, author: { login: raw.user?.login }, labels: raw.labels ?? [] };
   if (view.state !== "OPEN") return stop("failed", `#${issue} closed`);
   if (view.author?.login !== login) return stop("failed", `#${issue} foreign author`);
   if (!Array.isArray(view.labels) || !view.labels.some((label) => label?.name === "spec-created")) {
     return stop("failed", `#${issue} no spec-created label`);
   }
   const title = `docs: approve spec for #${issue}`;
-  const listed = await gh(`gh pr list merged spec PR #${issue}`, [
-    "pr", "list", "-R", SMOKE_SLUG, "--state", "merged", "--search", `"${title}" in:title`, "--json", "number,title,url",
+  const listed = await gh(`gh api merged spec PR #${issue}`, [
+    "api", "--method", "GET", "search/issues",
+    "-f", `q=repo:${SMOKE_SLUG} is:pr is:merged in:title "${title}"`,
+    "-f", "per_page=100",
   ]);
   if (environmentalFailure(listed)) return stop("incomplete", `spec PR list ${listed.reasonCode}`);
-  const pulls = listed.status === 0 ? parseJson(listed) : null;
+  const found = listed.status === 0 ? parseJson(listed)?.items : null;
+  const pulls = Array.isArray(found) ? found.map((item) => ({ number: item?.number, title: item?.title, url: item?.html_url })) : null;
   const pull = Array.isArray(pulls) ? pulls.find((candidate) => candidate?.title === title) : null;
   if (!pull) return stop("failed", `#${issue} no merged spec PR`);
   return { status: "passed", issueUrl: view.url, pull, evidence };
@@ -1044,15 +1078,16 @@ export function createSmokeProvider({
       terminalValidationIdentity = advancement.validationIdentity;
     }
 
-    const auth = await executeCommand("gh", ["auth", "status"], { env, signal: request.signal });
+    // The REST user read proves the session is signed in; the GraphQL-backed status command is not used (#791).
+    const auth = await executeCommand("gh", ["api", "user", "--jq", ".login"], { env, signal: request.signal });
     if (environmentalFailure(auth)) {
       return envelope("incomplete", `nmg-sdlc-smoke GitHub auth ${auth.reasonCode}`, identity, [
-        commandEvidence("gh auth status", auth),
+        commandEvidence("gh api user", auth),
       ]);
     }
-    if (auth.status !== 0) {
+    if (auth.status !== 0 || !String(auth.stdout ?? "").trim()) {
       return envelope("failed", "nmg-sdlc-smoke GitHub auth unavailable", identity, [
-        commandEvidence("gh auth status", auth),
+        commandEvidence("gh api user", auth),
       ]);
     }
 
@@ -1100,22 +1135,21 @@ export function createSmokeProvider({
               : `nmg-sdlc-smoke issue #${target.issue} missing invocation delivery proof`, evidence);
           }
         }
-        const issueResult = await executeCommand("gh", closingPrArgs(target.issue), {
+        const issueLookup = await closingIssueProof(executeCommand, {
           cwd: terminal ? request.projectRoot : work,
           env,
           signal: request.signal,
-        });
-        const issueCommandEvidence = commandEvidence(`gh issue closing PR proof ${target.issue}`, issueResult);
-        if (environmentalFailure(issueResult)) {
-          return retain("incomplete", `nmg-sdlc-smoke issue proof ${issueResult.reasonCode}`, [...evidence, issueCommandEvidence]);
+        }, target.issue);
+        if (issueLookup.environmental) {
+          return retain("incomplete", `nmg-sdlc-smoke issue proof ${issueLookup.environmental}`, [...evidence, ...issueLookup.evidence]);
         }
-        const issueProof = closingIssue(issueResult);
+        const issueProof = issueLookup.proof;
         if (issueProof?.state !== "CLOSED" || typeof issueProof.url !== "string" || issueProof.url.length === 0) {
-          return retain("failed", `nmg-sdlc-smoke issue #${target.issue} is not CLOSED`, [...evidence, issueCommandEvidence]);
+          return retain("failed", `nmg-sdlc-smoke issue #${target.issue} is not CLOSED`, [...evidence, ...issueLookup.evidence]);
         }
         const baseline = baselines.get(target.issue);
         if (!baseline) {
-          return retain("failed", `nmg-sdlc-smoke issue #${target.issue} baseline unavailable`, [...evidence, issueCommandEvidence]);
+          return retain("failed", `nmg-sdlc-smoke issue #${target.issue} baseline unavailable`, [...evidence, ...issueLookup.evidence]);
         }
         const matches = issueProof.pullRequests.filter((pr) => (
           !baseline.has(pullRequestIdentity(pr))
@@ -1126,10 +1160,10 @@ export function createSmokeProvider({
           && String(pr.headRefOid ?? "").toLowerCase() === target.headSha
         ));
         if (matches.length !== 1) {
-          return retain("failed", `nmg-sdlc-smoke issue #${target.issue} missing new exact-head merged PR proof`, [...evidence, issueCommandEvidence]);
+          return retain("failed", `nmg-sdlc-smoke issue #${target.issue} missing new exact-head merged PR proof`, [...evidence, ...issueLookup.evidence]);
         }
         const pr = matches[0];
-        evidence.push(issueCommandEvidence, {
+        evidence.push(...issueLookup.evidence, {
           kind: "github",
           summary: `issue #${target.issue} ${issueProof.url} CLOSED; PR ${pr.url} MERGED at ${target.headSha}`,
           artifact: pr.url,
@@ -1394,17 +1428,12 @@ export function createSmokeProvider({
       const baselineEvidence = [];
       const persistedBaselines = [];
       for (const issue of issues) {
-        const baselineResult = await executeCommand("gh", closingPrArgs(issue), {
-          cwd: work,
-          env,
-          signal: request.signal,
-        });
-        const summary = `gh issue closing PR baseline ${issue}`;
-        baselineEvidence.push(commandEvidence(summary, baselineResult));
-        if (environmentalFailure(baselineResult)) {
-          return retain("incomplete", `nmg-sdlc-smoke baseline ${baselineResult.reasonCode}`, [cloneEvidence, ...baselineEvidence]);
+        const baselineLookup = await closingIssueProof(executeCommand, { cwd: work, env, signal: request.signal }, issue);
+        baselineEvidence.push(...baselineLookup.evidence);
+        if (baselineLookup.environmental) {
+          return retain("incomplete", `nmg-sdlc-smoke baseline ${baselineLookup.environmental}`, [cloneEvidence, ...baselineEvidence]);
         }
-        const baseline = closingIssue(baselineResult);
+        const baseline = baselineLookup.proof;
         if (!baseline) {
           return retain("failed", `nmg-sdlc-smoke issue #${issue} baseline unavailable`, [cloneEvidence, ...baselineEvidence]);
         }

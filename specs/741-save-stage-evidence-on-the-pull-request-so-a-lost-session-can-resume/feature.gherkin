@@ -20,10 +20,10 @@ Feature: Save stage evidence on the pull request so a lost session can resume
     Then only this account's comments count
 
   @SCN003
-  Scenario: The controller restores only a passed review at the current head, never the gate
+  Scenario: The controller restores only a passed review that still covers the head, never the gate
     Given the execute controller
     When it routes a branch to verify with no review record
-    Then it restores a passed review only for the current head, saves review and implement evidence, and restores no gate result
+    Then it restores a passed review only when that review still covers the head (#791), saves review and implement evidence, and restores no gate result
 
   @SCN004
   Scenario: Writes that fail never fail the stage

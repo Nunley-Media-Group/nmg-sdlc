@@ -24,9 +24,11 @@ function steering(edit) {
   fs.writeFileSync(file, JSON.stringify(manifest, null, 2));
   return root;
 }
+// The repository's own validations require capabilities it declares (#791 smoke-repository), so the test adds its probes
+// to them rather than replacing them.
 const requiring = (requires, capabilities) => (manifest) => {
   manifest.validations[0].requires = requires;
-  if (capabilities) manifest.capabilities = capabilities;
+  if (capabilities) manifest.capabilities = { ...manifest.capabilities, ...capabilities };
 };
 const probe = { program: 'node', args: ['--version'] };
 
@@ -34,7 +36,7 @@ describe('@SCN001 Steering accepts known requirements and rejects others', () =>
   it('accepts built-in and declared capabilities', async () => {
     const runtime = await loadSteeringRuntime(steering(requiring(['docker', 'gpu'], { gpu: probe })), { metadataOnly: true });
     expect(runtime.validations[0].requires).toEqual(['docker', 'gpu']);
-    expect(runtime.capabilities).toEqual({ gpu: probe });
+    expect(runtime.capabilities).toMatchObject({ gpu: probe });
   });
 
   it.each([
@@ -81,7 +83,7 @@ describe('@SCN004 This repository declares its requirements and the docs describ
     const requires = Object.fromEntries(manifest.validations.filter((v) => v.requires).map((v) => [v.id, v.requires]));
     expect(requires).toEqual({
       'repository.plugin-tests': ['hooks'], 'repository.plugin-tests.full': ['hooks'],
-      'repository.nmg-sdlc-smoke': ['tmux'], 'repository.nmg-sdlc-smoke.full': ['tmux'],
+      'repository.nmg-sdlc-smoke': ['tmux', 'smoke-repository'], 'repository.nmg-sdlc-smoke.full': ['tmux', 'smoke-repository'],
     });
   });
 

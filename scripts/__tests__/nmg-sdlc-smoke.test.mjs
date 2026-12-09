@@ -14,6 +14,8 @@ import {
   validNestedOwnership,
   candidateTree,
 } from '../../steering/extensions/nmg-sdlc-smoke.mjs';
+import { loadSteeringRuntime } from '../../src/sdlc-steering-runtime.mjs';
+import { missingCapabilities } from '../../src/sdlc-verification-runtime.mjs';
 
 const SOURCE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const PLUGIN_ROOT = path.resolve(SOURCE_ROOT);
@@ -21,6 +23,46 @@ const PLUGIN_ROOT = path.resolve(SOURCE_ROOT);
 const BASE_ENV = Object.freeze({});
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // A delivery session is the headless /sdlc-execute run and carries --session-id.
+// REST answers for the smoke repository (#791): the issue, its timeline and its closing pull requests, which the provider
+// reads through `gh api`. `closing` lists those pull requests as { number, state, url, headRefOid }; `state` is the
+// issue's state; `truncated` makes every timeline page full. A route this fake does not know answers null.
+function closingRest({ state = 'OPEN', author = 'smoke-bot', labels = ['spec-created'], closing = [], truncated = false } = {}) {
+  const repo = 'repos/Nunley-Media-Group/nmg-sdlc-smoke';
+  return (route) => {
+    const issue = new RegExp(`^${repo}/issues/(\\d+)$`).exec(route);
+    if (issue) {
+      return result(0, JSON.stringify({
+        number: Number(issue[1]),
+        state: state.toLowerCase(),
+        html_url: `https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/${issue[1]}`,
+        user: { login: author },
+        labels: labels.map((name) => ({ name })),
+      }));
+    }
+    const timeline = new RegExp(`^${repo}/issues/(\\d+)/timeline`).exec(route);
+    if (timeline) {
+      const events = truncated
+        ? Array.from({ length: 100 }, () => ({ event: 'labeled' }))
+        : closing.map((pull) => ({
+          event: 'cross-referenced',
+          source: { issue: { number: pull.number, pull_request: {}, html_url: pull.url, body: `Closes #${timeline[1]}`,
+            repository: { full_name: 'Nunley-Media-Group/nmg-sdlc-smoke' } } },
+        }));
+      return result(0, JSON.stringify(events));
+    }
+    const pull = new RegExp(`^${repo}/pulls/(\\d+)$`).exec(route);
+    const found = pull ? closing.find((entry) => entry.number === Number(pull[1])) : null;
+    if (!found) return null;
+    return result(0, JSON.stringify({
+      number: found.number,
+      html_url: found.url,
+      state: found.state === 'MERGED' ? 'closed' : 'open',
+      merged_at: found.state === 'MERGED' ? '2026-12-09T00:00:00Z' : null,
+      head: { sha: found.headRefOid },
+    }));
+  };
+}
+
 const isDelivery = (call) => call.program === 'claude' && call.args.includes('--session-id');
 // The exact delivery command: a fresh session id, the candidate plugin, opus, and the queue as the prompt.
 const deliveryArgs = (issues, { permissionMode = 'auto' } = {}) => [
@@ -95,7 +137,6 @@ function harness(options = {}) {
     const overridden = await override?.(program, args, commandOptions, calls);
     if (program === 'claude') return sessionOutcome(overridden ?? result(0), args, commandOptions);
     if (overridden) return overridden;
-    if (program === 'gh' && args[0] === 'auth') return result();
     if (program === 'git' && args[0] === 'clone') return result();
     if (program === 'git' && args[0] === 'remote') {
       return result(0, 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke.git\n');
@@ -107,28 +148,17 @@ function harness(options = {}) {
     if (program === 'git' && args[0] === 'rev-parse') return result(0, 'a'.repeat(40));
     if (program === 'git' && args[0] === 'merge-base') return result();
     if (program === 'gh' && args[0] === 'api') {
-      const issue = Number(args.find((arg) => arg.startsWith('number='))?.slice('number='.length));
+      if (args[1] === 'user') return result(0, 'smoke-bot\n');
+      // The recorded issue is closed by its own pull request once this run has delivered it (#791: REST only).
+      const number = Number(/\/(?:issues|pulls)\/(\d+)/.exec(args[1] ?? '')?.[1]);
       const delivered = calls.some(isDelivery);
-      const pullRequests = delivered ? [{
-        number: issue,
+      const closing = delivered ? [{
+        number,
         state: 'MERGED',
-        url: `https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/${issue}`,
-        headRefOid: deliveryHead(issue),
+        url: `https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/${number}`,
+        headRefOid: deliveryHead(number),
       }] : [];
-      return result(0, JSON.stringify({
-        data: {
-          repository: {
-            issue: {
-              state: delivered ? 'CLOSED' : 'OPEN',
-              url: `https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/${issue}`,
-              closedByPullRequestsReferences: {
-                nodes: pullRequests,
-                pageInfo: { hasNextPage: false },
-              },
-            },
-          },
-        },
-      }));
+      return closingRest({ state: delivered ? 'CLOSED' : 'OPEN', closing })(args[1]) ?? result(1, '', { stderr: `unexpected route ${args[1]}` });
     }
     throw new Error(`unexpected command: ${program} ${args.join(' ')}`);
   });
@@ -229,12 +259,11 @@ function commandFixture() {
   };
   executable('gh', `
     const args = process.argv.slice(2);
-    if (args[0] === 'auth') process.exit(0);
     if (args[0] !== 'api') throw new Error('Unexpected fixture gh command');
-    console.log(JSON.stringify({ data: { repository: { issue: {
-      state: 'OPEN', url: 'https://example.test/issues/7',
-      closedByPullRequestsReferences: { nodes: [], pageInfo: { hasNextPage: false } },
-    } } } }));
+    if (args[1] === 'user') { console.log('smoke-bot'); process.exit(0); }
+    if (args[1].includes('/timeline')) { console.log('[]'); process.exit(0); }
+    console.log(JSON.stringify({ number: 7, state: 'open', html_url: 'https://example.test/issues/7',
+      user: { login: 'smoke-bot' }, labels: [] }));
   `);
   executable('git', `
     const args = process.argv.slice(2);
@@ -307,7 +336,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
       provider: 'project.nmg-sdlc-smoke',
       required: true,
       preparedBy: 'verify',
-      requires: ['tmux'],
+      requires: ['tmux', 'smoke-repository'],
       when: { kind: 'always' },
       config: {
         issuesEnv: 'NMG_SDLC_SMOKE_ISSUES',
@@ -600,7 +629,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
   });
 
   it('fails closed when GitHub auth is missing', async () => {
-    const noAuth = harness({ override: (program, args) => program === 'gh' && args[0] === 'auth' ? result(1, '', { stderr: 'not logged in' }) : null });
+    const noAuth = harness({ override: (program, args) => program === 'gh' && args[0] === 'api' && args[1] === 'user' ? result(1, '', { stderr: 'not logged in' }) : null });
     await expect(noAuth.provider(noAuth.request)).resolves.toMatchObject({ status: 'failed', summary: expect.stringContaining('auth') });
     expect(noAuth.mkdtempSync).not.toHaveBeenCalled();
   });
@@ -853,7 +882,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
     const terminalBefore = structuredClone(fixture.states.get(scope.recoveryKey));
     expect(terminalBefore.outerIdentity.headSha).toBe(storedHead);
     const executeCalls = fixture.calls.filter((call) => isDelivery(call)).length;
-    const remoteProofCalls = fixture.calls.filter((call) => call.program === 'gh' && call.args[0] === 'api').length;
+    const callsBefore = fixture.calls.length;
     fixture.request.identity = {
       ...fixture.request.identity,
       headSha: currentHead,
@@ -878,7 +907,13 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
     expect(fixture.calls.filter((call) => isDelivery(call))).toHaveLength(executeCalls);
     expect(fixture.calls.filter((call) => call.program === 'git' && call.args[0] === 'merge-base')).toHaveLength(2);
     expect(fixture.calls.filter((call) => call.program === 'git' && call.args[0] === 'diff')).toHaveLength(2);
-    expect(fixture.calls.filter((call) => call.program === 'gh' && call.args[0] === 'api')).toHaveLength(remoteProofCalls + 2);
+    // The advanced run re-reads the closing proof over REST: the issue and its closing pull request (#791).
+    const reread = fixture.calls.slice(callsBefore).filter((call) => call.program === 'gh');
+    expect(reread.every((call) => call.args[0] === 'api')).toBe(true);
+    expect(reread.map((call) => call.args[1])).toEqual(expect.arrayContaining([
+      expect.stringMatching(/\/issues\/7$/),
+      expect.stringMatching(/\/pulls\/7$/),
+    ]));
   });
 
   it.each([
@@ -997,11 +1032,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
         if (program === 'claude') return result(1);
         if (program === 'gh' && args[0] === 'api'
           && !merged && calls.some((call) => isDelivery(call))) {
-          return result(0, JSON.stringify({ data: { repository: { issue: {
-            state: 'OPEN',
-            url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/7',
-            closedByPullRequestsReferences: { nodes: [], pageInfo: { hasNextPage: false } },
-          } } } }));
+          return closingRest({ state: 'OPEN' })(args[1]);
         }
         return null;
       },
@@ -1172,20 +1203,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
         url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/7',
         headRefOid: '7'.repeat(40),
       };
-      return result(0, JSON.stringify({
-        data: {
-          repository: {
-            issue: {
-              state: 'CLOSED',
-              url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/7',
-              closedByPullRequestsReferences: {
-                nodes: [historical],
-                pageInfo: { hasNextPage: false },
-              },
-            },
-          },
-        },
-      }));
+      return closingRest({ state: 'CLOSED', closing: [historical] })(args[1]);
     } });
     const outcome = await fixture.provider(fixture.request);
 
@@ -1200,16 +1218,12 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
     const fixture = harness({ config: { issues: [7] }, override: (program, args, _options, calls) => {
       if (program !== 'gh' || args[0] !== 'api') return null;
       const merged = calls.some((call) => isDelivery(call));
-      return result(0, JSON.stringify({ data: { repository: { issue: {
-        state: merged ? 'CLOSED' : 'OPEN',
-        url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/7',
-        closedByPullRequestsReferences: { nodes: [{
-          number: 7,
-          state: merged ? 'MERGED' : 'OPEN',
-          url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/7',
-          headRefOid: fixture.deliveryHead(7),
-        }], pageInfo: { hasNextPage: false } },
-      } } } }));
+      return closingRest({ state: merged ? 'CLOSED' : 'OPEN', closing: [{
+        number: 7,
+        state: merged ? 'MERGED' : 'OPEN',
+        url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/7',
+        headRefOid: fixture.deliveryHead(7),
+      }] })(args[1]);
     } });
     const outcome = await fixture.provider(fixture.request);
     expect(outcome.status).toBe('passed');
@@ -1221,20 +1235,7 @@ describe('nmg-sdlc mutable delivery smoke provider', () => {
   it('retains failed proof and never invokes a smoke-project toolchain', async () => {
     const fixture = harness({ override: (program, args, _options, calls) => {
       if (program !== 'gh' || args[0] !== 'api' || !calls.some((call) => isDelivery(call))) return null;
-      return result(0, JSON.stringify({
-        data: {
-          repository: {
-            issue: {
-              state: 'CLOSED',
-              url: 'https://example.test/issue',
-              closedByPullRequestsReferences: {
-                nodes: [],
-                pageInfo: { hasNextPage: false },
-              },
-            },
-          },
-        },
-      }));
+      return closingRest({ state: 'CLOSED' })(args[1]);
     } });
     const outcome = await fixture.provider(fixture.request);
 
@@ -1264,23 +1265,25 @@ const validRecord = (extra = {}) => ({
 function recordedGitHub({
   state = 'OPEN', author = 'smoke-bot', login = 'smoke-bot', labels = ['spec-created'], specPr = true,
 } = {}) {
-  return (program, args) => {
+  return (program, args, _options, calls = []) => {
     if (program !== 'gh') return null;
     if (args[0] === 'api' && args[1] === 'user') return result(0, `${login}\n`);
-    if (args[0] === 'issue' && args[1] === 'view') {
-      const number = Number(args[2]);
-      return result(0, JSON.stringify({
-        state,
-        author: { login: author },
-        labels: labels.map((name) => ({ name })),
-        url: `https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/${number}`,
-      }));
+    if (args[0] === 'api' && args[3] === 'search/issues') {
+      const number = Number(args.find((arg) => arg.startsWith('q=')).match(/#(\d+)/)[1]);
+      return result(0, JSON.stringify({ items: specPr
+        ? [{ number: number + 1, title: `docs: approve spec for #${number}`, html_url: `${SMOKE_PR}/${number + 1}` }]
+        : [] }));
     }
-    if (args[0] === 'pr' && args[1] === 'list') {
-      const number = Number(args[args.indexOf('--search') + 1].match(/#(\d+)/)[1]);
-      return result(0, JSON.stringify(specPr
-        ? [{ number: number + 1, title: `docs: approve spec for #${number}`, url: `${SMOKE_PR}/${number + 1}` }]
-        : []));
+    if (args[0] === 'api') {
+      // Once this run has delivered the issue, its closing pull request is merged at the delivered head (#791).
+      const number = Number(/\/(?:issues|pulls)\/(\d+)/.exec(args[1] ?? '')?.[1]);
+      const delivered = calls.some(isDelivery);
+      return closingRest({
+        state: delivered ? 'CLOSED' : state,
+        author,
+        labels,
+        closing: delivered ? [{ number, state: 'MERGED', url: `${SMOKE_PR}/${number}`, headRefOid: `${number}`.repeat(40).slice(0, 40) }] : [],
+      })(args[1]);
     }
     return null;
   };
@@ -1297,7 +1300,7 @@ function recordedHarness(settings = {}) {
     config: RECORDED_CONFIG,
     ...options,
     override: (program, args, commandOptions, calls) => options.override?.(program, args, commandOptions, calls)
-      ?? fake(program, args),
+      ?? fake(program, args, commandOptions, calls),
   });
   const baseRead = fixture.readFileSync.getMockImplementation();
   fixture.readFileSync.mockImplementation((file, encoding) => {
@@ -1418,22 +1421,13 @@ describe('nmg-sdlc smoke gate delivering the verify-provisioned issue', () => {
       states,
       // The issue is closed now; the terminal path checks only the exact-head closing PR.
       github: { state: 'CLOSED' },
-      override: (program, args) => (program === 'gh' && args[0] === 'api' && args[1] === 'graphql'
-        ? result(0, JSON.stringify({
-          data: { repository: { issue: {
-            state: 'CLOSED',
-            url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/179',
-            closedByPullRequestsReferences: {
-              nodes: [{
-                number: 179,
-                state: 'MERGED',
-                url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/179',
-                headRefOid: replay.deliveryHead(179),
-              }],
-              pageInfo: { hasNextPage: false },
-            },
-          } } },
-        }))
+      override: (program, args) => (program === 'gh' && args[0] === 'api'
+        ? closingRest({ state: 'CLOSED', closing: [{
+          number: 179,
+          state: 'MERGED',
+          url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/179',
+          headRefOid: replay.deliveryHead(179),
+        }] })(args[1])
         : null),
     });
     const outcome = await replay.provider(replay.request);
@@ -1461,18 +1455,8 @@ describe('nmg-sdlc smoke gate delivering the verify-provisioned issue', () => {
 
   it('AC10: fails the exact-head proof when the delivered PR head does not match', async () => {
     const fixture = recordedHarness({
-      override: (program, args, _options, calls) => (program === 'gh' && args[0] === 'api' && args[1] === 'graphql'
-        && calls.some(isDelivery)
-        ? result(0, JSON.stringify({
-          data: { repository: { issue: {
-            state: 'CLOSED',
-            url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/179',
-            closedByPullRequestsReferences: {
-              nodes: [{ number: 179, state: 'MERGED', url: `${SMOKE_PR}/179`, headRefOid: 'f'.repeat(40) }],
-              pageInfo: { hasNextPage: false },
-            },
-          } } },
-        }))
+      override: (program, args, _options, calls) => (program === 'gh' && args[0] === 'api' && calls.some(isDelivery)
+        ? closingRest({ state: 'CLOSED', closing: [{ number: 179, state: 'MERGED', url: `${SMOKE_PR}/179`, headRefOid: 'f'.repeat(40) }] })(args[1])
         : null),
     });
     const outcome = await fixture.provider(fixture.request);
@@ -1483,15 +1467,7 @@ describe('nmg-sdlc smoke gate delivering the verify-provisioned issue', () => {
 
   it('AC10: fails when the recorded issue is still open after delivery', async () => {
     const fixture = recordedHarness({
-      override: (program, args) => (program === 'gh' && args[0] === 'api' && args[1] === 'graphql'
-        ? result(0, JSON.stringify({
-          data: { repository: { issue: {
-            state: 'OPEN',
-            url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/179',
-            closedByPullRequestsReferences: { nodes: [], pageInfo: { hasNextPage: false } },
-          } } },
-        }))
-        : null),
+      override: (program, args) => (program === 'gh' && args[0] === 'api' ? closingRest({ state: 'OPEN' })(args[1]) : null),
     });
     const outcome = await fixture.provider(fixture.request);
     expect(outcome).toMatchObject({ status: 'failed', summary: 'nmg-sdlc-smoke issue #179 is not CLOSED' });
@@ -1609,20 +1585,22 @@ describe('@SCN011 this repository\'s smoke runs only the selected surfaces (#584
   };
 
   // The published-spec check for a write-spec record.
-  const publishedSpecGh = (program, args) => {
+  const publishedSpecGh = (program, args, _options, calls = []) => {
     if (program !== 'gh') return undefined;
     if (args[0] === 'api' && args[1] === 'user') return result(0, 'smoke-bot\n');
-    if (args[0] === 'issue' && args[1] === 'view') {
-      return result(0, JSON.stringify({
-        state: 'OPEN', author: { login: 'smoke-bot' }, labels: [{ name: 'spec-created' }],
-        url: `https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/${args[2]}`,
-      }));
-    }
-    if (args[0] === 'pr' && args[1] === 'list') {
-      return result(0, JSON.stringify([{
+    if (args[0] === 'api' && args[3] === 'search/issues') {
+      return result(0, JSON.stringify({ items: [{
         number: 5, title: `docs: approve spec for #${SPEC_ISSUE}`,
-        url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/5',
-      }]));
+        html_url: 'https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/pull/5',
+      }] }));
+    }
+    if (args[0] === 'api') {
+      // Once this run has delivered an issue, its closing pull request is merged at the delivered head (#791).
+      const number = Number(/\/(?:issues|pulls)\/(\d+)/.exec(args[1] ?? '')?.[1]);
+      const delivered = calls.some(isDelivery);
+      return closingRest({ state: delivered ? 'CLOSED' : 'OPEN', closing: delivered ? [{
+        number, state: 'MERGED', url: `${SMOKE_PR}/${number}`, headRefOid: `${number}`.repeat(40).slice(0, 40),
+      }] : [] })(args[1]);
     }
     return undefined;
   };
@@ -1663,9 +1641,10 @@ describe('@SCN011 this repository\'s smoke runs only the selected surfaces (#584
     expect(calls.some(({ program }) => program === 'claude')).toBe(false);
     expect(calls.some(({ program, args }) => program === 'git' && args[0] === 'clone')).toBe(false);
     expect(calls.some(({ program, args }) => program === 'gh' && args[0] === 'auth')).toBe(false);
-    // Only the write-spec published-spec check reaches GitHub.
-    expect(calls.map(({ program, args }) => `${program} ${args[0]} ${args[1]}`)).toEqual([
-      'gh api user', 'gh issue view', 'gh pr list',
+    // Only the write-spec published-spec check reaches GitHub: the login, the recorded issue over REST and the spec PR search.
+    expect(calls.map(({ program, args }) => (args.includes('search/issues') ? 'gh search'
+      : `${program} ${args[1].replace(/\/issues\/\d+$/, '/issues/N')}`))).toEqual([
+      'gh user', 'gh repos/Nunley-Media-Group/nmg-sdlc-smoke/issues/N', 'gh search',
     ]);
     onlySmokePrograms(calls);
   });
@@ -1837,7 +1816,7 @@ describe('@SCN011 this repository\'s smoke runs only the selected surfaces (#584
   it('is incomplete, running no delivery, when the write-spec published-spec check cannot reach GitHub', async () => {
     const { provider, request, calls } = scoped(['write-spec', 'execute'], {
       records: { 'write-spec': {} },
-      override: (program, args) => (program === 'gh' && args[0] === 'pr' && args[1] === 'list'
+      override: (program, args) => (program === 'gh' && args[0] === 'api' && args[3] === 'search/issues'
         ? result(null, '', { reasonCode: 'process_lost' })
         : publishedSpecGh(program, args)),
     });
@@ -1853,7 +1832,9 @@ describe('@SCN011 this repository\'s smoke runs only the selected surfaces (#584
   it('fails a write-spec record whose spec is not published', async () => {
     const { provider, request } = scoped(['write-spec'], {
       records: { 'write-spec': {} },
-      override: (program, args) => (program === 'gh' && args[0] === 'pr' ? result(0, '[]') : publishedSpecGh(program, args)),
+      override: (program, args) => (program === 'gh' && args[0] === 'api' && args[3] === 'search/issues'
+        ? result(0, JSON.stringify({ items: [] }))
+        : publishedSpecGh(program, args)),
     });
 
     const outcome = await provider(request);
@@ -2028,5 +2009,62 @@ describe('#605 @SCN001 saved transcripts cover the whole session', () => {
     expect(snippet).toContain('After the command is typed and before `Enter` is sent, append a capture of the pane with `tmux capture-pane -p -J -S - -t <session> >> .nmg-sdlc/smoke/surfaces/<surface>.log`');
     expect(snippet).toContain('Append the same capture at every poll and once more when the command finishes.');
     expect(snippet).not.toContain('tmux capture-pane -p -S - -t <session> > .nmg-sdlc/smoke/surfaces/<surface>.log');
+  });
+});
+
+describe('@SCN014 the smoke provider reads GitHub over REST only (#791)', () => {
+  it('checks auth, the recorded issue and its closing pull requests through gh api, never GraphQL or issue and pr porcelain', async () => {
+    const refused = [];
+    const fixture = harness({
+      config: { issues: [7] },
+      override: (program, args) => {
+        if (program !== 'gh') return null;
+        if (args[0] === 'issue' || args[0] === 'pr' || args.includes('graphql')) {
+          refused.push(args.join(' '));
+          return result(1, '', { stderr: 'refused: this provider reads REST only' });
+        }
+        return null;
+      },
+    });
+
+    await expect(fixture.provider(fixture.request)).resolves.toMatchObject({ status: 'passed' });
+
+    expect(refused).toEqual([]);
+    const gh = fixture.calls.filter(({ program }) => program === 'gh');
+    expect(gh.every(({ args }) => args[0] === 'api')).toBe(true);
+    const routes = gh.map(({ args }) => args[1]);
+    expect(routes).toContain('user');
+    expect(routes).toContain('repos/Nunley-Media-Group/nmg-sdlc-smoke/issues/7');
+    expect(routes.some((route) => route.startsWith('repos/Nunley-Media-Group/nmg-sdlc-smoke/issues/7/timeline'))).toBe(true);
+    expect(routes).toContain('repos/Nunley-Media-Group/nmg-sdlc-smoke/pulls/7');
+  });
+});
+
+describe('@SCN015 the smoke snippet names no GraphQL-backed gh command (#791)', () => {
+  it('reads GitHub through gh api calls, not gh issue or gh pr commands', () => {
+    const snippet = fs.readFileSync(path.join(SOURCE_ROOT, 'steering/snippets/project-smoke.md'), 'utf8');
+    expect(snippet).not.toMatch(/gh issue (view|list)|gh pr list|gh api graphql/);
+    expect(snippet).toContain("gh api repos/Nunley-Media-Group/nmg-sdlc-smoke/issues/N --jq '{state, labels: [.labels[].name]}'");
+    expect(snippet).toContain('gh api --method GET search/issues -f q=');
+    expect(snippet).toContain('gh api user --jq .login');
+  });
+});
+
+describe('@SCN016 smoke without access to the smoke repository is unavailable here (#791)', () => {
+  it('requires the smoke-repository capability of both smoke validations, probed through gh', async () => {
+    const runtime = await loadSteeringRuntime(SOURCE_ROOT, { metadataOnly: true });
+    expect(runtime.capabilities['smoke-repository']).toMatchObject({ program: 'gh', args: expect.arrayContaining(['repos/Nunley-Media-Group/nmg-sdlc-smoke']) });
+    for (const id of ['repository.nmg-sdlc-smoke', 'repository.nmg-sdlc-smoke.full']) {
+      expect(runtime.validations.find((validation) => validation.id === id).requires).toEqual(['tmux', 'smoke-repository']);
+    }
+  });
+
+  it('finds smoke-repository missing when its probe fails, while tmux is still present', async () => {
+    const runtime = await loadSteeringRuntime(SOURCE_ROOT, { metadataOnly: true });
+    // The probe is a fake that never reads the project root, so no directory is needed for it.
+    const projectRoot = path.join(os.tmpdir(), `nmg-791-probe-${process.pid}`);
+    const probe = (program) => ({ status: program === 'gh' ? 1 : 0 });
+    expect(missingCapabilities({ projectRoot, capabilities: runtime.capabilities }, ['tmux', 'smoke-repository'], { env: {}, probe }))
+      .toEqual(['smoke-repository']);
   });
 });

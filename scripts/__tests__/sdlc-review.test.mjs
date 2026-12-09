@@ -20,6 +20,7 @@ import {
   reviewFindings,
   reviewRecordPath,
   reviewSummaryPath,
+  settleReview,
 } from '../sdlc-review.mjs';
 
 jest.setTimeout(60_000);
@@ -127,6 +128,8 @@ const readJson = (cwd, file) => JSON.parse(fs.readFileSync(path.join(cwd, file),
 const exists = (cwd, file) => fs.existsSync(path.join(cwd, file));
 const rowOf = (record, id) => record.rows.find((row) => row.id === id);
 const refusal = (outcome) => JSON.parse(outcome.stdout.replace(/^NMG_SDLC_REVIEW_REFUSED: /, ''));
+const cli = (cwd, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' });
+const scoped = ['--issue', '42', '--spec', SPEC];
 
 /** Records a verdict and evidence on every open row and completes every lens, as a reviewer would, then applies `edit`. */
 function complete(cwd, edit = () => {}) {
@@ -144,6 +147,20 @@ function complete(cwd, edit = () => {}) {
 }
 const finding = (id, severity, extra = {}) => ({ id, severity, lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`, ...extra });
 const fail = (record, id, verdict = 'fail') => Object.assign(rowOf(record, id), { verdict, evidence: `${id} does not hold` });
+const settle = (cwd, options = {}) => settleReview({ issue: 42, spec: SPEC, cwd, ...options });
+/** Records the current HEAD as pushed to origin, as a push would, without a network: the upstream is what settle reads. */
+function pushed(cwd) {
+  if (!tryGit(cwd, 'remote', 'get-url', 'origin').stdout.trim()) git(cwd, 'remote', 'add', 'origin', 'https://github.com/acme/app.git');
+  git(cwd, 'update-ref', 'refs/remotes/origin/42-example', 'HEAD');
+  git(cwd, 'branch', '--set-upstream-to=origin/42-example', '42-example');
+}
+/** A review that passed every row and handed back the given findings (`minor` ones naming their files by default). */
+function reviewWith(findings = [finding('F1', 'minor')]) {
+  const repo = project();
+  init(repo.cwd);
+  complete(repo.cwd, (record) => { record.findings = findings; });
+  return repo;
+}
 
 describe('@SCN032 designPaths', () => {
   it('lists table rows and list items under headings that name errors or states, without header and separator rows', () => {
@@ -772,9 +789,6 @@ describe('@SCN032 scoped re-review after a repair (#551 AC16, FR27)', () => {
 });
 
 describe('@SCN032 command line', () => {
-  const cli = (cwd, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' });
-  const scoped = ['--issue', '42', '--spec', SPEC];
-
   it('rejects a malformed invocation with usage and exit code 2', () => {
     const { cwd } = project();
     for (const args of [
@@ -784,7 +798,7 @@ describe('@SCN032 command line', () => {
     ]) {
       const result = cli(cwd, ...args);
       expect([args, result.status, result.stdout]).toEqual([args, 2, '']);
-      expect(result.stderr).toContain('Usage: node scripts/sdlc-review.mjs <init|finalize|status>');
+      expect(result.stderr).toContain('Usage: node scripts/sdlc-review.mjs <init|finalize|settle|status>');
     }
     expect(exists(cwd, RECORD)).toBe(false);
   });
@@ -857,5 +871,155 @@ describe('@SCN032 command line', () => {
     const result = cli(cwd, 'init', ...scoped);
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, reasonCode: 'review_head_unreadable' });
+  });
+});
+
+/** A review handed back as findings, which the finalizer marks for repair in place when they are all minor and name their files. */
+function handedBack(findings) {
+  const repo = reviewWith(findings);
+  expect(finalize(repo.cwd)).toMatchObject({ status: 1, handoff: { status: 'failed', next: 'implement' } });
+  return repo;
+}
+const FOLLOW_UP = 'https://github.com/acme/app/issues/99';
+
+describe('@SCN006 finalizeReview marks a minor-only review for repair in place (#791)', () => {
+  it('hands the review back marked for repair in place when every finding is minor and names its files', () => {
+    const repo = reviewWith([finding('F1', 'minor'), finding('F2', 'minor', { lens: 'test-quality', files: ['src/util.js'] })]);
+
+    expect(finalize(repo.cwd)).toMatchObject({
+      status: 1, handoff: { status: 'failed', next: 'implement', reasonCode: 'review_findings', repairInPlace: ['F1', 'F2'] },
+    });
+    expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'failed', next: 'implement', repairInPlace: ['F1', 'F2'] });
+    expect(readJson(repo.cwd, RECORD)).toMatchObject({ status: 'findings', repairInPlace: ['F1', 'F2'] });
+  });
+});
+
+describe('@SCN007 finalizeReview never repairs a blocking or major finding in place (#791)', () => {
+  it.each([
+    ['a major finding beside a minor one', [finding('F1', 'major'), finding('F2', 'minor')]],
+    ['a blocking finding', [finding('F1', 'blocking')]],
+    ['a minor finding that names no file', [finding('F1', 'minor', { files: [] })]],
+  ])('hands the review back without repairInPlace for %s', (_name, findings) => {
+    const repo = reviewWith(findings);
+
+    expect(finalize(repo.cwd)).toMatchObject({ status: 1, handoff: { status: 'failed', next: 'implement', reasonCode: 'review_findings' } });
+    expect(Object.hasOwn(readJson(repo.cwd, HANDOFF), 'repairInPlace')).toBe(false);
+    expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'repairInPlace')).toBe(false);
+  });
+});
+
+describe('@SCN008 settleReview passes a pushed repair inside the findings\' files (#791)', () => {
+  it('passes the review at the pushed repair head and records the settled head and paths', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    const repaired = commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+    pushed(repo.cwd);
+
+    const outcome = settle(repo.cwd, { now: () => new Date('2026-03-04T05:06:07.000Z') });
+
+    const handoff = {
+      schemaVersion: 1, issue: 42, step: 'verify', phase: 'review', status: 'passed', intervention: false,
+      summary: `Review of #42 settled at ${repaired.slice(0, 12)}: repaired in place F1`,
+      artifacts: [RECORD, SUMMARY], next: 'verify', reasonCode: null,
+      reviewHead: repaired, settledHead: repaired, repairInPlace: ['F1'], deferred: [], mockedEntryPoints: [],
+    };
+    expect(outcome).toEqual({ status: 0, stdout: `NMG_SDLC_HANDOFF: ${HANDOFF}\n`, stderr: '', handoff, handoffPath: HANDOFF });
+    expect(readJson(repo.cwd, HANDOFF)).toEqual(handoff);
+    expect(readJson(repo.cwd, RECORD)).toMatchObject({
+      headSha: repo.head, settledAt: '2026-03-04T05:06:07.000Z', settledHead: repaired, settledPaths: ['src/app.js'], deferred: [],
+    });
+    expect(fs.readFileSync(path.join(repo.cwd, SUMMARY), 'utf8'))
+      .toContain(`## Settled\n\n- Settled head: ${repaired}\n- Repaired in place: F1\n- Repair paths: src/app.js\n`);
+    expect(git(repo.cwd, 'status', '--porcelain')).toBe('');
+  });
+});
+
+describe('@SCN009 settleReview refuses a repair outside the findings\' files (#791)', () => {
+  it('refuses with review_settle_refused and leaves the failed handoff in place', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    const failed = readJson(repo.cwd, HANDOFF);
+    commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n', 'README.md': 'changed\n' }, 'fix: tidy the widget save (#42)');
+    pushed(repo.cwd);
+
+    const outcome = settle(repo.cwd);
+
+    expect(outcome).toMatchObject({ status: 1, handoff: null, stderr: '' });
+    expect(refusal(outcome)).toEqual({ issue: 42, reasonCode: 'review_settle_refused', reason: 'repair_outside_findings', outside: ['README.md'] });
+    expect(readJson(repo.cwd, HANDOFF)).toEqual(failed);
+    expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
+  });
+});
+
+describe('@SCN010 settleReview refuses an unpushed repair or a finding left neither repaired nor deferred (#791)', () => {
+  it('refuses a repair that is not on the upstream branch', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+
+    const outcome = settle(repo.cwd);
+
+    expect(outcome).toMatchObject({ status: 1, handoff: null });
+    expect(refusal(outcome)).toEqual({ issue: 42, reasonCode: 'review_settle_refused', reason: 'repair_not_pushed' });
+    expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'failed', next: 'implement' });
+  });
+
+  it('refuses a minor finding that neither a repair nor a follow-up issue covers', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    pushed(repo.cwd);
+
+    expect(refusal(settle(repo.cwd))).toEqual({ issue: 42, reasonCode: 'review_settle_refused', reason: 'finding_unrepaired', findings: ['F1'] });
+    expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
+  });
+
+  it('refuses when one of two findings is repaired and the other is not', () => {
+    const repo = handedBack([finding('F1', 'minor'), finding('F2', 'minor', { files: ['src/util.js'] })]);
+    commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+    pushed(repo.cwd);
+
+    expect(refusal(settle(repo.cwd))).toEqual({ issue: 42, reasonCode: 'review_settle_refused', reason: 'finding_unrepaired', findings: ['F2'] });
+    expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
+  });
+});
+
+describe('@SCN011 settleReview records a deferred finding with its follow-up issue (#791)', () => {
+  it('passes the review at its own head and lists the finding as deferred to that issue', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    pushed(repo.cwd);
+
+    const outcome = settle(repo.cwd, { followUps: [{ id: 'F1', url: FOLLOW_UP }], now: () => new Date('2026-03-04T05:06:07.000Z') });
+
+    expect(outcome).toMatchObject({
+      status: 0, stdout: `NMG_SDLC_HANDOFF: ${HANDOFF}\n`,
+      handoff: { status: 'passed', next: 'verify', reviewHead: repo.head, settledHead: repo.head, deferred: [{ id: 'F1', url: FOLLOW_UP }] },
+    });
+    expect(outcome.handoff.summary).toBe(`Review of #42 settled at ${repo.head.slice(0, 12)}: no repair needed; deferred to follow-up F1 ${FOLLOW_UP}`);
+    expect(readJson(repo.cwd, RECORD)).toMatchObject({
+      status: 'passed', settledAt: '2026-03-04T05:06:07.000Z', settledHead: repo.head, settledPaths: [], deferred: [{ id: 'F1', url: FOLLOW_UP }],
+    });
+    expect(fs.readFileSync(path.join(repo.cwd, SUMMARY), 'utf8')).toContain(`- Deferred: F1 to ${FOLLOW_UP}\n`);
+  });
+
+  it('refuses a follow-up issue outside this repository, and one for a finding not handed back for repair in place', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    pushed(repo.cwd);
+
+    expect(refusal(settle(repo.cwd, { followUps: [{ id: 'F1', url: 'https://github.com/other/app/issues/99' }] }))).toEqual({
+      issue: 42, reasonCode: 'review_settle_refused', reason: 'follow_up_not_in_repository', id: 'F1', url: 'https://github.com/other/app/issues/99',
+    });
+    expect(refusal(settle(repo.cwd, { followUps: [{ id: 'F9', url: FOLLOW_UP }] }))).toEqual({
+      issue: 42, reasonCode: 'review_settle_refused', reason: 'follow_up_not_in_repair_in_place', id: 'F9',
+    });
+    expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'failed', next: 'implement' });
+    expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
+  });
+
+  it('is settled from the command line with --follow-up ID=URL, and rejects a malformed pair with usage', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    pushed(repo.cwd);
+
+    expect(cli(repo.cwd, 'finalize', ...scoped, '--follow-up', `F1=${FOLLOW_UP}`).status).toBe(2);
+    expect(cli(repo.cwd, 'settle', ...scoped, '--follow-up', 'F1').status).toBe(2);
+
+    const settled = cli(repo.cwd, 'settle', ...scoped, '--follow-up', `F1=${FOLLOW_UP}`);
+    expect([settled.status, settled.stdout, settled.stderr]).toEqual([0, `NMG_SDLC_HANDOFF: ${HANDOFF}\n`, '']);
+    expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'passed', next: 'verify', deferred: [{ id: 'F1', url: FOLLOW_UP }] });
   });
 });

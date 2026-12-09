@@ -29,7 +29,7 @@ It prints `{ ok: true, selection, explanation }`, and `selection.surfaces` names
 
 ## 2. Reuse
 
-Only when `execute` is the only provisioning surface selected. Read `.nmg-sdlc/smoke/provisioned.json` when it exists. Check its issue with `gh issue view N -R Nunley-Media-Group/nmg-sdlc-smoke --json state,labels` and `gh pr list -R Nunley-Media-Group/nmg-sdlc-smoke --state merged --search "docs: approve spec for #N in:title"`.
+Only when `execute` is the only provisioning surface selected. Read `.nmg-sdlc/smoke/provisioned.json` when it exists. Read only through the REST API, never GraphQL: check its issue with `gh api repos/Nunley-Media-Group/nmg-sdlc-smoke/issues/N --jq '{state, labels: [.labels[].name]}'` and find its merged spec PR with `gh api --method GET search/issues -f q='repo:Nunley-Media-Group/nmg-sdlc-smoke is:pr is:merged in:title "docs: approve spec for #N"'`.
 
 - The issue is OPEN, carries `spec-created`, and its `docs: approve spec for #N` PR is merged: reuse it and go to step 6, or straight to the registered gates.
 - The issue is OPEN with no published spec: reuse it and run only step 5 (and step 3 for its clone).
@@ -54,7 +54,7 @@ Accept the workspace trust dialog. Then:
 - Capture the draft transcript as step 6 describes: empty `.nmg-sdlc/smoke/surfaces/draft-issue.log` with `: > .nmg-sdlc/smoke/surfaces/draft-issue.log`, type `/sdlc-draft-issue <need>` with `tmux send-keys -t nmg-smoke-<head8> '/sdlc-draft-issue <need>'` without `Enter`, append a capture with `tmux capture-pane -p -J -S - -t nmg-smoke-<head8> >> .nmg-sdlc/smoke/surfaces/draft-issue.log`, then send `Enter` with `tmux send-keys -t nmg-smoke-<head8> Enter`.
 - Poll every 10–30 s by appending the pane to `.nmg-sdlc/smoke/surfaces/draft-issue.log` with the same capture, and answer each dialog with `tmux send-keys` as the person would.
 - Approve a plan that delivers the need as one small issue in the smoke repository, and reject a plan that does anything else. Answer each question with the option that keeps the work one small issue in the smoke repository.
-- Draft ends when the session is idle and `gh issue list -R Nunley-Media-Group/nmg-sdlc-smoke --author @me` shows exactly one new issue N. Write `.nmg-sdlc/smoke/provisioned.json` as soon as N exists, so a retry reuses N.
+- Draft ends when the session is idle and `gh api --method GET repos/Nunley-Media-Group/nmg-sdlc-smoke/issues -f state=open -f per_page=100 --jq '[.[] | select(.user.login == "<login>") | .number]'` (with `<login>` from `gh api user --jq .login`) lists exactly one new issue N. Write `.nmg-sdlc/smoke/provisioned.json` as soon as N exists, so a retry reuses N.
 - When `draft-issue` is selected, write its surface record (step 6) with `"issue": N`.
 
 ## 5. Specify
