@@ -417,20 +417,26 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
   }, TIMEOUT);
 
   it('@SCN004 runs the real coverage command over a Jest test that imports spawnSync from node:child_process, and reports dependenciesKnown false', () => {
-    // A transient Jest test file in the repository, which the coverage command runs by path as it runs a selected test.
-    const dir = fs.mkdtempSync(path.join(path.resolve('__fixtures__'), 'probe-778-'));
-    roots.push(dir);
-    const relative = path.relative(path.resolve('..'), dir).split(path.sep).join('/');
-    fs.writeFileSync(path.join(dir, 'spawns.test.mjs'), "import { it, expect } from '@jest/globals';\nimport { spawnSync } from 'node:child_process';\n"
+    // A throwaway copy of the coverage command and the Jest setup it loads, outside this repository, so no other test
+    // or scan of scripts/ ever sees the fixture tests; it shares this repository's installed Jest.
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-coverage-')));
+    roots.push(root);
+    fs.mkdirSync(path.join(root, 'scripts', '__tests__'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'src'));
+    for (const name of ['jest-per-test-coverage.mjs', 'jest-child-process-probe.cjs', 'plugin-controller-path.mjs', 'test-coverage.mjs',
+      'jest.config.mjs', 'jest-global-setup.mjs', 'jest-global-teardown.mjs', 'package.json']) fs.copyFileSync(path.resolve(name), path.join(root, 'scripts', name));
+    fs.copyFileSync(path.resolve('../src/test-coverage.mjs'), path.join(root, 'src', 'test-coverage.mjs'));
+    fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'scripts', 'node_modules'), 'dir');
+    fs.writeFileSync(path.join(root, 'scripts/__tests__/spawns.test.mjs'), "import { it, expect } from '@jest/globals';\nimport { spawnSync } from 'node:child_process';\n"
       + "it('spawns', () => { expect(spawnSync(process.execPath, ['-e', '0']).status).toBe(0); });\n");
-    fs.writeFileSync(path.join(dir, 'quiet.test.mjs'), "import { it, expect } from '@jest/globals';\nit('quiet', () => { expect(1).toBe(1); });\n");
-    const run = spawnSync(process.execPath, ['jest-per-test-coverage.mjs', `${relative}/spawns.test.mjs`, `${relative}/quiet.test.mjs`],
-      { encoding: 'utf8', env: { ...process.env, NMG_SDLC_COVERAGE_DEPENDENCIES: '1' } });
+    fs.writeFileSync(path.join(root, 'scripts/__tests__/quiet.test.mjs'), "import { it, expect } from '@jest/globals';\nit('quiet', () => { expect(1).toBe(1); });\n");
+    const run = spawnSync(process.execPath, ['scripts/jest-per-test-coverage.mjs', 'scripts/__tests__/spawns.test.mjs', 'scripts/__tests__/quiet.test.mjs'],
+      { cwd: root, encoding: 'utf8', env: { ...process.env, NMG_SDLC_COVERAGE_DEPENDENCIES: '1' } });
     expect(run.status).toBe(0);
     const report = JSON.parse(run.stdout);
     expect(report.tests.map((test) => [test.id, test.dependenciesKnown])).toEqual([
-      [`${relative}/spawns.test.mjs`, false],
-      [`${relative}/quiet.test.mjs`, undefined],
+      ['scripts/__tests__/spawns.test.mjs', false],
+      ['scripts/__tests__/quiet.test.mjs', undefined],
     ]);
   }, 120_000);
 
