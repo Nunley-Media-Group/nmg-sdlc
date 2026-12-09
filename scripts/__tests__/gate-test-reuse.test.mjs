@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { testReusePath } from '../../src/sdlc-test-reuse.mjs';
-import { CHILD_PROCESS_MARKER_ENV, jestArguments, main as coverageMain, runJest } from '../jest-per-test-coverage.mjs';
+import { CHILD_PROCESS_MARKER_ENV, FILE_READS_LOG_ENV, jestArguments, main as coverageMain, runJest } from '../jest-per-test-coverage.mjs';
 
 const scriptsDir = fileURLToPath(new URL('..', import.meta.url));
 const repoDir = path.dirname(scriptsDir);
@@ -378,7 +378,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
   it.each([
     ['asks for the key: the test is reported with dependenciesKnown false', '1', true],
     ['does not ask for the key: no test has it', undefined, false],
-  ])('@SCN004 has the repository coverage command report a test that started a child process when the gate %s', (_name, asked, reported) => {
+  ])('@SCN004 has the repository coverage command report a test that started a child process, and the repository files a test read, when the gate %s', (_name, asked, reported) => {
     const saved = process.env.NMG_SDLC_COVERAGE_DEPENDENCIES;
     const savedExitCode = process.exitCode;
     if (asked === undefined) delete process.env.NMG_SDLC_COVERAGE_DEPENDENCIES; else process.env.NMG_SDLC_COVERAGE_DEPENDENCIES = asked;
@@ -390,6 +390,12 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
         const option = (name) => args.find((arg) => arg.startsWith(`--${name}=`)).slice(name.length + 3);
         const marker = options.env[CHILD_PROCESS_MARKER_ENV];
         if (args.at(-1).includes('spawns') && marker) fs.writeFileSync(marker, 'child process\n');
+        // `quiet` reads a repository source as text, a file outside the repository and an installed module: only the source is reported.
+        const readsLog = options.env[FILE_READS_LOG_ENV];
+        if (args.at(-1).includes('quiet') && readsLog) {
+          fs.writeFileSync(readsLog, [path.join(repoDir, 'src', 'data.mjs'), path.join(os.tmpdir(), 'elsewhere.mjs'),
+            path.join(scriptsDir, 'node_modules', 'x.js'), path.join(repoDir, 'src', 'data.mjs'), ''].join('\n'));
+        }
         fs.writeFileSync(option('outputFile'), JSON.stringify({ success: true, testResults: [{ assertionResults: [{ title: 'works', status: 'passed' }] }] }));
         fs.mkdirSync(option('coverageDirectory'), { recursive: true });
         fs.writeFileSync(path.join(option('coverageDirectory'), 'coverage-final.json'), '{}');
@@ -403,9 +409,9 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(process.exitCode ?? 0).toBe(0);
     process.exitCode = savedExitCode;
     const report = JSON.parse(written.join(''));
-    expect(report.tests.map((test) => [test.id, test.dependenciesKnown])).toEqual([
-      ['scripts/__tests__/spawns.test.mjs', reported ? false : undefined],
-      ['scripts/__tests__/quiet.test.mjs', undefined],
+    expect(report.tests.map((test) => [test.id, test.dependenciesKnown, test.reads])).toEqual([
+      ['scripts/__tests__/spawns.test.mjs', reported ? false : undefined, undefined],
+      ['scripts/__tests__/quiet.test.mjs', undefined, reported ? ['src/data.mjs'] : undefined],
     ]);
   }, TIMEOUT);
 
