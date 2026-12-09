@@ -1740,6 +1740,7 @@ export const register: Register = on => {
     if (isDecisionCardWriteSpecRender(command)) {
       Object.assign(writeSpec, { active: false, pending: false, exitPending: false })
       writeSpec.backgrounded.clear()
+      void refreshBand($)
     }
     const supervising = isExecuteSuperviseCommand(command)
     if (execute.active && !execute.goalSet && supervising) {

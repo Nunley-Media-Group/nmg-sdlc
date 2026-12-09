@@ -1711,9 +1711,18 @@ describe('write-spec decision-card runs (#784)', () => {
     test(`@SCN001 #784 a merged publication after a decision-card render enters no plan mode, submits no Continue and shows no toast with ${earlier}`, async ($, on) => {
       const world = engine(on)
       await start($, world)
-      if (typedRun) await run($, world, 'sdlc-write-spec', '#460')
+      if (typedRun) {
+        // A draft in the prompt box leaves the typed run's Continue pending, so the band names it until the render.
+        await run($, world, 'sdlc-write-spec', '#460')
+        await publish($, world, 460)
+        world.draft = 'my draft'
+        await endTurn($, world)
+        expect(await bandRows($)).toEqual(['nmg-sdlc: write-spec published #460; the Continue picker opens when the prompt box is empty'])
+        world.draft = ''
+      }
       const root = await pluginRoot($, world)
       await $.tool.call({ tool: 'Bash', command: decisionCardRender(root) } as never)
+      expect(await bandRows($)).toEqual([])
       world.plans.length = 0
       world.prompts.length = 0
       world.toasts.length = 0
