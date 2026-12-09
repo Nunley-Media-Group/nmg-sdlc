@@ -344,6 +344,10 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
   it.each([
     ['reads a file through readFileSync', `require("node:fs").readFileSync(${JSON.stringify('PROBE')});process.stdout.write("r")`, 'r'],
     ['reads a file through fs.promises.readFile', `require("node:fs/promises").readFile(${JSON.stringify('PROBE')}).then(()=>process.stdout.write("p"))`, 'p'],
+    ['reads a file through openSync and readSync', `const fs=require("node:fs");const fd=fs.openSync(${JSON.stringify('PROBE')});fs.readSync(fd,Buffer.alloc(1));fs.closeSync(fd);process.stdout.write("o")`, 'o'],
+    ['reads a file through fs.promises.open', `require("node:fs/promises").open(${JSON.stringify('PROBE')}).then((h)=>h.readFile().then(()=>h.close())).then(()=>process.stdout.write("h"))`, 'h'],
+    ['copies a file elsewhere through copyFileSync', `const fs=require("node:fs");fs.copyFileSync(${JSON.stringify('PROBE')},${JSON.stringify('PROBE')}+".copy");process.stdout.write("c")`, 'c'],
+    ['copies a file elsewhere through fs.promises.cp', `require("node:fs/promises").cp(${JSON.stringify('PROBE')},${JSON.stringify('PROBE')}+".cp").then(()=>process.stdout.write("k"))`, 'k'],
   ])('@SCN004 has the repository coverage command record a file a test %s, so its report names the file it read', (_name, code, output) => {
     const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-reads-'));
@@ -351,11 +355,29 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     const log = path.join(dir, 'reads.log');
     const read = path.join(dir, 'source.mjs');
     fs.writeFileSync(read, 'export {};\n');
-    const run = spawnSync(process.execPath, ['--require', probe, '-e', code.replace('PROBE', read.replaceAll('\\', '\\\\'))],
+    const run = spawnSync(process.execPath, ['--require', probe, '-e', code.replaceAll('PROBE', read.replaceAll('\\', '\\\\'))],
       { encoding: 'utf8', env: { ...process.env, NMG_SDLC_FILE_READS_LOG: log } });
     expect(run.status).toBe(0);
     expect(run.stdout).toBe(output);
     expect(fs.readFileSync(log, 'utf8').split('\n')).toContain(read);
+  }, TIMEOUT);
+
+  it.each([
+    ['copies a directory, which names no single file it depends on', (dir) => `require("node:fs").cpSync(${JSON.stringify(dir)},${JSON.stringify(dir)}+"-copy",{recursive:true});process.stdout.write("d")`, (dir) => path.join(dir, 'reads.log'), 'd'],
+    ['reads a file the reads log cannot record', (dir) => `require("node:fs").readFileSync(${JSON.stringify(path.join(dir, 'source.mjs'))});process.stdout.write("f")`, (dir) => path.join(dir, 'no-such-dir', 'reads.log'), 'f'],
+  ])('@SCN004 has the repository coverage command mark a test that %s, so it is never reused', (_name, code, logOf, output) => {
+    const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-unknown-'));
+    roots.push(dir);
+    fs.writeFileSync(path.join(dir, 'source.mjs'), 'export {};\n');
+    const marker = path.join(os.tmpdir(), `${path.basename(dir)}-marker`);
+    roots.push(marker);
+    const run = spawnSync(process.execPath, ['--require', probe, '-e', code(dir)],
+      { encoding: 'utf8', env: { ...process.env, [CHILD_PROCESS_MARKER_ENV]: marker, NMG_SDLC_FILE_READS_LOG: logOf(dir) } });
+    roots.push(`${dir}-copy`);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe(output);
+    expect(fs.existsSync(marker)).toBe(true);
   }, TIMEOUT);
 
   it.each([

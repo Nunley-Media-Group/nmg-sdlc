@@ -20,12 +20,14 @@
  * - Lines that are empty or whitespace-only in the source are never executable or covered.
  * - Paths are repository-relative; files outside the repository, under node_modules, __tests__ or __fixtures__, or
  *   whose path holds a colon, are left out.
- * - `dependenciesKnown: false`: set when the test started a child process or a worker thread (scripts/jest-child-process-
- *   probe.cjs, loaded as a Jest setup file, records the first launch). V8 coverage sees only the Jest process, so such a
+ * - `dependenciesKnown: false`: set when the test started a child process or a worker thread, copied a directory, or
+ *   read a file the reads log could not record (scripts/jest-child-process-probe.cjs, loaded as a Jest setup file,
+ *   records it). V8 coverage sees only the Jest process, so such a
  *   test's `lines` may miss code it runs, and no later gate reuses it (#778). A test that starts none has no such key,
  *   and no test has it unless NMG_SDLC_COVERAGE_DEPENDENCIES=1, which only a gate that reads the key sets.
  * - `reads`: the sorted repository-relative files the test read as text through fs (readFileSync, readFile,
- *   fs.promises.readFile, createReadStream), recorded by the same setup file. A source a test reads without importing
+ *   fs.promises.readFile, createReadStream, openSync, open, fs.promises.open) or copied (the source of copyFileSync,
+ *   copyFile, cpSync, cp and their fs.promises forms), recorded by the same setup file. A source a test reads without importing
  *   it leaves no coverage line, so a later gate reruns the test when one of these files changed (#778). Files outside
  *   the repository, under node_modules or .git, or whose path holds a colon are left out; a test that read none has no
  *   such key. Reported, like `dependenciesKnown`, only when NMG_SDLC_COVERAGE_DEPENDENCIES=1.

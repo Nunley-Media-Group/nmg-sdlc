@@ -886,7 +886,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       return { selection, explanation, preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, selection, selectedSurfaces,
         reuse: reusePlan, carried: carriedBy }) };
     }
-    const affected =(validation) => optedIn(validation) || (surfaceBound(validation) && rejection?.reasonCode !== "selection_uncovered");
+    const affected = (validation) => optedIn(validation) || (surfaceBound(validation) && rejection?.reasonCode !== "selection_uncovered");
     const resultSelection = (reason) => ({ provider: `claude:${selection.model}`, reason, fallbackPath: selection.fallbackPath, selectedCount: selection.tests.length });
     const requestFor = (validation) => providerRequest({
       schemaVersion: 1,
