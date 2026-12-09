@@ -20,6 +20,7 @@ import {
   reviewFindings,
   reviewRecordPath,
   reviewSummaryPath,
+  runCli,
 } from '../sdlc-review.mjs';
 
 jest.setTimeout(60_000);
@@ -862,5 +863,24 @@ describe('@SCN032 command line', () => {
     const result = cli(cwd, 'init', ...scoped);
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, reasonCode: 'review_head_unreadable' });
+  });
+});
+
+describe('@SCN032 command line, run in process', () => {
+  it('init writes the record and prints its checklist, with the same exit code as the command line', () => {
+    const { cwd, head } = project();
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(cwd);
+    const printed = [];
+    const writeSpy = jest.spyOn(process.stdout, 'write').mockImplementation((text) => { printed.push(String(text)); return true; });
+    let status;
+    try {
+      status = runCli(['init', '--issue', '42', '--spec', SPEC, '--base', 'main']);
+    } finally {
+      writeSpy.mockRestore();
+      cwdSpy.mockRestore();
+    }
+    expect(status).toBe(0);
+    expect(JSON.parse(printed.join(''))).toMatchObject({ ok: true, resumed: false, record: RECORD, mode: 'full', round: 1, headSha: head });
+    expect(exists(cwd, RECORD)).toBe(true);
   });
 });

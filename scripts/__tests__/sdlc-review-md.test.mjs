@@ -159,3 +159,36 @@ describe('@SCN016 An additive patch never drops a project line', () => {
     expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(OWN);
   });
 });
+
+describe('@SCN014 command line branches, run in process', () => {
+  it('prints usage and exits 2 for an unknown command or an unknown option', () => {
+    for (const argv of [['bogus'], ['detect', '--nope']]) {
+      const captured = io();
+      expect([argv, runCli(argv, captured)]).toEqual([argv, 2]);
+      expect(captured.err()).toContain('Usage: node scripts/sdlc-review-md.mjs');
+    }
+  });
+
+  it('reports a root it cannot write as review_md_unwritable, and exits 1 with nothing on stdout', () => {
+    const dir = tempDir();
+    const from = writeIn(dir, 'hydrated.md', HYDRATED);
+    const captured = io();
+    expect(runCli(['ensure', '--from', from, '--root', path.join(dir, 'missing')], captured)).toBe(1);
+    expect(JSON.parse(captured.err())).toMatchObject({ ok: false, reasonCode: 'review_md_unwritable' });
+    expect(captured.out()).toBe('');
+  });
+
+  it('keeps a REVIEW.md that appeared after detection: nothing is written and the file is reported present', () => {
+    const dir = tempDir();
+    const from = writeIn(dir, 'hydrated.md', HYDRATED);
+    const write = jest.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
+    });
+    try {
+      expect(ensureReviewMd(dir, { from })).toEqual({ path: 'REVIEW.md', status: 'present' });
+    } finally {
+      write.mockRestore();
+    }
+    expect(fs.existsSync(path.join(dir, 'REVIEW.md'))).toBe(false);
+  });
+});
