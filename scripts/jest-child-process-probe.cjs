@@ -16,11 +16,13 @@
  * opendir), resolve it (realpathSync, realpath and their `.native` forms, readlinkSync, readlink) or watch it (watch,
  * watchFile), with their fs.promises forms, and the source of a copy, link or rename (copyFileSync, copyFile, cpSync,
  * cp, linkSync, link, renameSync, rename, and the target of symlinkSync, symlink), so each path is appended to that log
- * once, and so is its real path when a symbolic link leads elsewhere; the coverage command reports the repository paths
+ * once, and so is its real path when a symbolic link leads elsewhere (process.loadEnvFile records its file too); the coverage command reports the repository paths
  * among them as the test's `reads`, and a later gate reruns the test when one of them, or a path under a directory it
  * listed, changed (#778). A copied source that is a directory or a relative symlink target names no single file, and
- * fs.glob names a pattern: each creates the marker file above, so the test is reported with `dependenciesKnown: false`
- * and never reused. cluster.fork creates it too.
+ * fs.glob names a pattern, and module.findPackageJSON reads the package.json files it looks at without a wrapped fs call:
+ * each creates the marker file above, so the test is reported with `dependenciesKnown: false` and never reused.
+ * cluster.fork creates it too. A file read through neither fs nor a call named here (such as a node:sqlite database)
+ * is missed; a change to it still reruns every selected test unless another selected test placed it (#778).
  *
  * Fail closed: a path the log cannot record creates the marker instead, and when the marker cannot be created either,
  * the call that would have used the path throws before it runs, so a test either fails (and the gate with it) or never
@@ -126,14 +128,28 @@ if (readsLog) {
   for (const name of ['copyFile', 'cp', 'link', 'rename']) wrap(fs.promises, name, recordSource);
   for (const name of ['symlinkSync', 'symlink']) wrap(fs, name, recordTarget);
   wrap(fs.promises, 'symlink', recordTarget);
-  // new fs.ReadStream(path) opens a path without createReadStream.
+  // new fs.ReadStream(path) opens a path without createReadStream. The wrapper is a plain function sharing the original's
+  // prototype, so a library that subclasses it the legacy way (`ReadStream.apply(this, arguments)`, as graceful-fs does)
+  // still constructs its stream, as with Node's own fs.ReadStream.
   const ReadStream = fs.ReadStream;
   if (typeof ReadStream === 'function') {
-    fs.ReadStream = class extends ReadStream {
-      constructor(target, ...args) {
-        record(target);
-        super(target, ...args);
-      }
+    const ReadStreamProbe = function ReadStreamProbe(target, ...args) {
+      record(target);
+      return new.target ? Reflect.construct(ReadStream, [target, ...args], new.target) : ReadStream.apply(this, [target, ...args]);
+    };
+    ReadStreamProbe.prototype = ReadStream.prototype;
+    Object.setPrototypeOf(ReadStreamProbe, ReadStream);
+    fs.ReadStream = ReadStreamProbe;
+  }
+  // process.loadEnvFile reads its file (`.env` by default) without a wrapped fs call.
+  wrap(process, 'loadEnvFile', (target) => record(target === undefined ? '.env' : target));
+  // module.findPackageJSON reads each package.json it looks at without a wrapped fs call, so the files it read are unknown.
+  const Module = require('node:module');
+  const findPackageJSON = Module.findPackageJSON;
+  if (typeof findPackageJSON === 'function') {
+    Module.findPackageJSON = function findPackageJSONProbe(...args) {
+      mark();
+      return findPackageJSON.apply(this, args);
     };
   }
 }

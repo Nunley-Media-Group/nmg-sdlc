@@ -128,9 +128,10 @@ function blankLines(absolute) {
 
 /** The sorted repository-relative paths of a reads log, without node_modules or colon paths; [] when none. A path the
  * log names that is the repository root itself (a test that listed or checked the whole repository) depends on every
- * file, and a path under .git depends on git state, which changes with every head: no path list can say either, so the
- * answer is then null, and the test is reported with `dependenciesKnown: false`. So is a log that cannot be read: the
- * setup file creates it as it loads, so a missing log means the reads were lost (#778). */
+ * file, and a path under .git depends on git state, which changes with every head, and a path holding a backslash is no
+ * repository-relative path a report may name: no path list can say any of them, so the answer is then null, and the
+ * test is reported with `dependenciesKnown: false`. So is a log that cannot be read: the setup file creates it as it
+ * loads, so a missing log means the reads were lost (#778). */
 export function readPaths(log, root = repoRoot) {
   let text = '';
   try {
@@ -146,6 +147,9 @@ export function readPaths(log, root = repoRoot) {
     if (isOutside(relative)) continue;
     const posix = relative.split(path.sep).join('/');
     if (posix.split('/')[0] === '.git') return null;
+    // A repository path holding a backslash is no repository-relative path the gate accepts in `reads`, and a changed
+    // path reaches the gate with its backslashes turned into slashes: no entry could name it, so the reads are unknown.
+    if (posix.includes('\\')) return null;
     if (posix.includes(':') || posix.split('/').some((segment) => segment === 'node_modules')) continue;
     files.add(posix);
   }

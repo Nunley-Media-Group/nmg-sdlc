@@ -420,6 +420,10 @@ function priorPassedResults(root, key) {
   } catch {}
   return passed;
 }
+/** A selection without the per-test reuse plan of the run that recorded it (#778). */
+function withoutReuse({ reuse: _reuse, ...selection }) {
+  return selection;
+}
 /**
  * What a pre-merge run may carry forward from the last record of `key`: that record was written at a clean ancestor of
  * the clean current head, for the same spec and steering. `paths` are the paths that differ between the two heads and
@@ -830,7 +834,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef, ...(runtime.tiered ? { tier: recordedTier } : {}),
           ceiling: null, changedPaths: paths, coverage,
           carried: { fromHeadSha: carry.fromHeadSha, generatedAt: carry.artifact.generatedAt ?? null, changedSince: carry.changedSince },
-          ...(carry.artifact.selection ? { selection: { ...carry.artifact.selection, ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
+          // The earlier run's reuse plan names tests that ran or were reused at that head, not at this one: a whole carry
+          // runs and reuses no test, so the carried selection drops it (#778).
+          ...(carry.artifact.selection ? { selection: { ...withoutReuse(carry.artifact.selection), ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
           results: entries };
         const carriedText = explain(() => explainSelection({ issue, runtime, paths, selectionPaths, versionOnly, applies, carriedFrom: carry.fromHeadSha }));
         if (previewing) {

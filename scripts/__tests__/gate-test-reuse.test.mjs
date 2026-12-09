@@ -206,6 +206,13 @@ describe('@SCN003 reuse across a carried gate and a whole carry (#778 AC3)', () 
     expect(third.ceiling).toBeNull();
     expect(third.selection.reuse).toMatchObject({ fromHeadSha: carried.identity.headSha, run: ['tests/app.test.js'], doubt: null });
     expect(ranWith(root)).toEqual(['tests/app.test.js']);
+    reset(root);
+    // A whole carry of that gate runs and reuses no test at its head, so its artifact lists no reuse of the run it carries.
+    change(root, 'specs/42-test/verification-report.md', 'report 2\n');
+    const fourth = await verify(root, { verificationRunId: 'run-4' });
+    expect(fourth.carried).toMatchObject({ fromHeadSha: third.identity.headSha });
+    expect(fourth.selection).toMatchObject({ mode: 'selected' });
+    expect(fourth.selection.reuse).toBeUndefined();
   }, TIMEOUT);
 
   it('@SCN003 removes the record when a whole-gate carry crosses a file a recorded test covered, so the next fix reuses nothing', async () => {
@@ -411,6 +418,8 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     ['resolves a file through fs.promises.realpath', `require("node:fs/promises").realpath(${JSON.stringify('PROBE')}).then(()=>process.stdout.write("rp"))`, 'rp'],
     ['watches a file through watchFile', `const fs=require("node:fs");fs.watchFile(${JSON.stringify('PROBE')},()=>{});fs.unwatchFile(${JSON.stringify('PROBE')});process.stdout.write("w")`, 'w'],
     ['reads a file through new fs.ReadStream', `const fs=require("node:fs");new fs.ReadStream(${JSON.stringify('PROBE')}).on("close",()=>process.stdout.write("s")).resume()`, 's'],
+    ['reads a file through a stream class that subclasses fs.ReadStream the legacy way, as graceful-fs does', `const fs=require("node:fs"),R=fs.ReadStream;function S(){return R.apply(this,arguments),this}S.prototype=Object.create(R.prototype);new S(${JSON.stringify('PROBE')}).on("close",()=>process.stdout.write("g")).resume()`, 'g'],
+    ['loads it as an env file through process.loadEnvFile', `process.loadEnvFile(${JSON.stringify('PROBE')});process.stdout.write("e")`, 'e'],
     ['reads a file through a symbolic link outside its directory, whose real path is recorded', `const fs=require("node:fs"),l=${JSON.stringify('PROBE')}+".link";fs.symlinkSync(${JSON.stringify('PROBE')},l);fs.readFileSync(l);fs.rmSync(l);process.stdout.write("y")`, 'y'],
     ['lists its directory through fs.promises.opendir', `const path=require("node:path");require("node:fs/promises").opendir(path.dirname(${JSON.stringify('PROBE')})).then((d)=>d.close()).then(()=>process.stdout.write("l"))`, 'l', true],
   ])('@SCN004 has the repository coverage command record a file a test %s, so its report names the file it read', (_name, code, output, directory = false) => {
@@ -429,6 +438,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
 
   it.each([
     ['copies a directory, which names no single file it depends on', (dir) => `require("node:fs").cpSync(${JSON.stringify(dir)},${JSON.stringify(dir)}+"-copy",{recursive:true});process.stdout.write("d")`, (dir) => path.join(dir, 'reads.log'), 'd'],
+    ['looks up a package.json through module.findPackageJSON, which reads files no wrapped fs call sees', (dir) => `const fs=require("node:fs");fs.writeFileSync(${JSON.stringify(path.join(dir, 'package.json'))},"{}");require("node:module").findPackageJSON(require("node:url").pathToFileURL(${JSON.stringify(path.join(dir, 'source.mjs'))}));process.stdout.write("j")`, (dir) => path.join(dir, 'reads.log'), 'j'],
     ['reads a file the reads log cannot record', (dir) => `require("node:fs").readFileSync(${JSON.stringify(path.join(dir, 'source.mjs'))});process.stdout.write("f")`, (dir) => path.join(dir, 'no-such-dir', 'reads.log'), 'f'],
   ])('@SCN004 has the repository coverage command mark a test that %s, so it is never reused', (_name, code, logOf, output) => {
     const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
@@ -469,6 +479,10 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(readPaths(log)).toBeNull();
     fs.writeFileSync(log, `${path.join(repoDir, '.gitignore')}\n`);
     expect(readPaths(log)).toEqual(['.gitignore']);
+    // A recorded repository path holding a backslash is no path a report's reads may name, so the test's reads are unknown
+    // rather than a report the gate refuses whole.
+    fs.appendFileSync(log, `${path.join(repoDir, 'fixtures\\x')}\n`);
+    expect(readPaths(log)).toBeNull();
   });
 
   it.each([
