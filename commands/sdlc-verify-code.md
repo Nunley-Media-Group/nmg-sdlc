@@ -14,7 +14,7 @@ Plugin paths: `${CLAUDE_PLUGIN_ROOT}` is the installed nmg-sdlc plugin root. Rea
 
 Verification has two phases, always in this order:
 
-1. **Review** — read the change against the Approved spec and the recorded validation evidence, and complete the review checklist. The review starts no test suite, build, project script or steering validation. Every finding goes back to implement in one handoff whenever one of them is `blocking`, `major` or `minor`. Under `/sdlc-execute`, a review that returned only `minor` findings, each naming its files, is not repeated once the repair lands inside those files: the branch goes to the gate.
+1. **Review** — read the change against the Approved spec and the recorded validation evidence, and complete the review checklist. The review starts no test suite, build, project script or steering validation, except the narrow checks that cover a repair it makes in place. A review with a `blocking` or `major` finding, a failing row, or a `minor` finding that names no files goes back to implement in one handoff. Under `/sdlc-execute`, a review whose findings are all `minor` and name their files is not repeated once the repair lands inside those files: the branch goes to the gate. The repair is made by implement, or by this worker in place and settled (Phase 1, *Repair in place*).
 2. **Gate** — run the pre-merge steering validations once, write the report and finalize. Implement has usually run them already; the runner carries each of those results that still holds for this head and runs the rest.
 
 A review that hands back ends verification before any validation starts. Defects that reading the code and the recorded evidence can find must be found here, not one per gate cycle.
@@ -88,7 +88,7 @@ The review is four lenses over the same change. Run them in parallel as subagent
 
 The review judges the code and the spec against evidence that already exists. Implement ran the validations before it handed off, and the gate carries or reruns them, so a run started here repeats that work, can take many minutes, and can leave a build lock or a device behind for the next stage.
 
-- Do not start a project test suite or a single test, a build, a device, emulator or simulator run, a project test or build script, or any steering validation. Calling it a probe does not change that.
+- Do not start a project test suite or a single test, a build, a device, emulator or simulator run, a project test or build script, or any steering validation. Calling it a probe does not change that. The one exception is the narrow check that covers a repair made under *Repair in place*, which the review runs on the files that repair changed.
 - Use read-only inspection: `Grep`, `Read`, `git diff`, `git log`, `git show`, and the review scripts named in this phase.
 - Read the recorded validation evidence instead of producing it: `.nmg-sdlc/verification/N.json` (each result's status, head, `carried`, `reused` and `durationMs`), the log paths it names, and the implement handoff.
 - When that evidence is missing, was recorded for a different head, or does not prove a criterion, record a finding that names the gap and the validation that should have produced it. Implement or the gate then produces the evidence; the review does not.
@@ -110,7 +110,7 @@ Edit `.nmg-sdlc/verification/N-review.json`:
 - Every lens gets `status: "complete"` and a one-line `summary`; only `correctness` may instead be `status: "not_run"`, with a `summary` saying why. A record opened before the fourth lens existed gets a `correctness` entry added.
 - Every defect is one entry in `findings`: `{ "id", "lens", "severity", "rows", "files", "summary" }`. `severity` is `blocking`, `major`, `minor` or `info`; `rows` names the checklist rows it breaks; `files` names every file a repair would touch. Record all of them — do not stop at the first, and do not hold minor ones back for a later pass.
 
-Under `/sdlc-execute`, do not edit source in this phase: findings go back to implement. Standalone, a safe and local fix may be applied (invoke the `skill-creator` skill with the `Skill` tool before any skill-bundled edit); a fix moves HEAD, so run `init` again afterwards.
+Under `/sdlc-execute`, do not edit source in this phase, except for the repair *Repair in place* allows for a review whose findings are all `minor`: every other finding goes back to implement. Standalone, a safe and local fix may be applied (invoke the `skill-creator` skill with the `Skill` tool before any skill-bundled edit); a fix moves HEAD, so run `init` again afterwards.
 
 ### Close the review
 
@@ -119,8 +119,31 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-review.mjs" finalize --issue N --spec s
 ```
 
 - `NMG_SDLC_REVIEW_REFUSED` with `reasonCode: "review_checklist_incomplete"` — a row, lens or finding is unevaluated; no handoff was written. The output names each one in `unevaluated`. Evaluate them and run `finalize` again. A review cannot be handed back, or passed, with a row left blank.
-- A failed handoff with `reasonCode: "review_findings"` and `next: "implement"` — at least one finding is `blocking`, `major` or `minor`, or a row is `fail` or `partial`. The handoff and `.nmg-sdlc/verification/N-review.md` carry every finding. Print the `NMG_SDLC_HANDOFF:` line unchanged and stop: no validation runs.
+- A failed handoff with `reasonCode: "review_findings"` and `next: "implement"` — at least one finding is `blocking` or `major`, a `minor` finding names no files, or a row is `fail` or `partial`. The handoff and `.nmg-sdlc/verification/N-review.md` carry every finding. Print the `NMG_SDLC_HANDOFF:` line unchanged and stop: no validation runs.
+- A failed handoff with `review_findings` that also lists `repairInPlace` — every finding is `minor`, names its files, and no row failed. Under `/sdlc-execute` the worker does not stop here: it runs *Repair in place* below. Standalone, print the line and stop, as for any other hand-back.
 - A passed handoff with `next: "verify"` — the review has no finding above `info`. The record and the handoff list in `mockedEntryPoints` each criterion whose tests mock the path under test, and the summary names them and any `info` note. Under `/sdlc-execute`, print the `NMG_SDLC_HANDOFF:` line unchanged and stop; the controller queues the branch and dispatches the gate. Standalone, continue with phase 2.
+
+### Repair in place
+
+Under `/sdlc-execute`, a review that handed back only `minor` findings (`repairInPlace`) is settled by this same worker. A `minor` finding that names its files is a small, local repair, and sending it back through implement would repeat the full validation and a second review for a change the gate checks anyway. Settling it here keeps the branch moving with one review.
+
+1. Repair each listed finding inside the union of its `files`, covering the finding's whole class and every instance the review found. Stay inside those files: settle accepts the repair only when it changed a file of each repaired finding and nothing outside the files they name.
+2. Run the narrow checks that cover the changed files: the tests the spec's tasks and feature files name for them. Take capacity from the heavy-job pool for any heavy command, as write-code does. Leave the pre-merge validations to the gate.
+3. A finding whose repair needs any other file is not repaired on this branch. File a follow-up issue for it in this repository through REST, with `gh api --method POST repos/{owner}/{repo}/issues`: the title from the finding, a body that holds the finding, its files, the reviewed head and `Follow-up from #N`. Keep each issue's URL.
+4. Commit and push the repair through the implement publication boundary, as write-code does: `node "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-safe-recoveries.mjs" bind --issue N --step implement --spec specs/N-SLUG --subject "fix: repair minor review findings for #N"` (with `--controller-run-id R` when the controller gave one), stage the changed paths, commit once with that exact subject, push, then `reconcile` with the same subject. A refusal from the helper is a publication failure: do not settle.
+5. Settle the review and print its handoff line:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-review.mjs" settle --issue N --spec specs/N-SLUG [--follow-up ID=URL ...] [--controller-run-id R]
+```
+
+   Pass one `--follow-up ID=URL` for each finding you filed an issue for. Settle is the check on the repair: it refuses unless the branch is clean and pushed, each finding that was not deferred changed one of its files, and the repair stayed inside the files of the findings it repaired.
+
+The outcomes:
+
+- A passed handoff with `next: "verify"` — the controller prints `#N: minor review findings repaired in place; review not repeated` and dispatches the gate at the head that merges. The gate runs the pre-merge validations there, carrying only the results whose dependencies did not change, exactly as for any other head.
+- `NMG_SDLC_REVIEW_REFUSED` with `reasonCode: "review_settle_refused"` — settle leaves the failed handoff from `finalize` in place and names a `reason`, adding each `--follow-up` it was given to that handoff's summary. Print that handoff's `NMG_SDLC_HANDOFF:` line and stop: the controller sends the branch back to implement with `review_findings`, and the summary is the evidence implement receives, so a follow-up issue you filed reaches implement and can be closed once it repairs that finding. Do not edit the handoff yourself.
+- Any repair or publication step that fails before settle — when you already filed a follow-up issue, still run settle with its `--follow-up` so the issue is recorded; settle then refuses. Otherwise print the failed handoff's line and stop. Either way the branch goes back to implement, the same hand-back.
 
 ## Phase 2: Gate
 

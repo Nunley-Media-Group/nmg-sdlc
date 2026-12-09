@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.60.0] - 2026-12-09
+
+### Changed
+
+- A passed review carries over to another machine when the issue's stage evidence on GitHub still covers the checkout's HEAD; a review whose findings are all `minor` and name their files is repaired in place and settled instead of being repeated; and the live smoke provider reads GitHub over REST with a declared `smoke-repository` host requirement, so it runs in cloud threads (#791)
+
 ### Fixed
 
 - nmg-sdlc's own `REVIEW.md` follows Anthropic's documented structure (what Important means, cap the nits, do not report, always check), asks a review to report every instance of a defect instead of "plus N similar", and requires a `file:line` citation for behavior claims (#788)

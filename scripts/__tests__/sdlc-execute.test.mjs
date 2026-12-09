@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs, validateHandoff, VALID_STEPS } from '../sdlc-execute.mjs';
+import { settleReview } from '../sdlc-review.mjs';
 import { reconcileBackground } from '../../src/execute-host.mjs';
 import { packageRoot } from '../../src/sdlc-workflows.mjs';
 import { inspectIssueSpecScope, specStatusOnRef } from '../issue-spec-scope.mjs';
@@ -814,5 +815,76 @@ describe('a finished worker\'s exited background commands (#574)', () => {
     const late = { ...record, background: [{ taskId: 'task-1', startedAt: 3 }, { taskId: 'task-2', startedAt: 7 }] };
     expect(reconcileBackground(late, [], 9, 7)).toEqual({ ...late, background: [{ taskId: 'task-2', startedAt: 7 }], updatedAt: 9 });
     expect(reconcileBackground(late, [], 9, 3)).toBe(late);
+  });
+});
+
+describe('a review handed back for repair in place (#791)', () => {
+  const FINDING = { id: 'F1', severity: 'minor', lens: 'acceptance', files: ['helper.py'], summary: 'Unused helper import' };
+  // An `info` note beside it names no files and is not marked for repair in place; it does not stop the settled review.
+  const NOTE = { id: 'F2', severity: 'info', lens: 'architecture', files: [], summary: 'A note with no files' };
+  const stagesOf = (f) => f.state.prompts.map(({ name, prompt }) => {
+    const step = name.split('-')[1];
+    return step !== 'verify' ? step : prompt.includes('Verify phase: gate.') ? 'gate' : 'review';
+  });
+  /** The review record the finalizer writes for a review of `headSha` that handed back F1 for repair in place. */
+  function writeReviewRecord(f, headSha, status) {
+    fs.mkdirSync(path.join(f.root, '.nmg-sdlc/verification'), { recursive: true });
+    fs.writeFileSync(path.join(f.root, '.nmg-sdlc/verification/42-review.json'), JSON.stringify({ schemaVersion: 1, issue: 42,
+      specPath: 'specs/42-example', headSha, mode: 'full', rows: [], findings: [FINDING, NOTE], lenses: [], status, repairInPlace: ['F1'] }));
+  }
+  // The runtime directory is git-ignored in a real checkout, so a settled review sees a clean branch.
+  const ignoreRuntime = (f) => fs.appendFileSync(path.join(f.root, '.git/info/exclude'), '.nmg-sdlc/\n');
+
+  it('@SCN012 sends a review settled after an in-place repair to the gate, not back to implement', () => {
+    const f = fixture();
+    ignoreRuntime(f);
+    let settled;
+    let reviews = 0;
+    f.setWorker((context) => {
+      if (context.step === 'verify' && !context.prompt.includes('Verify phase: gate.') && (reviews += 1) === 1) {
+        // The review worker repairs the finding inside its file, then settles the review on the pushed repair.
+        writeReviewRecord(f, git(f.root, 'rev-parse', 'HEAD'), 'findings');
+        fs.appendFileSync(path.join(f.root, 'helper.py'), '# unused import removed\n');
+        context.publish('fix: remove the unused helper import for #42');
+        settled = settleReview({ issue: 42, spec: 'specs/42-example', cwd: f.root });
+        return { handoff: false };
+      }
+      return phasedWorker()(context);
+    });
+
+    const outcome = f.execute('#42');
+
+    expect(settled).toMatchObject({ status: 0, handoff: { status: 'passed', next: 'verify', phase: 'review' } });
+    expect(outcome).toMatchObject({ status: 0, stdout: expect.stringContaining('#42: minor review findings repaired in place; review not repeated\n') });
+    expect(outcome.stdout).not.toContain('review passed');
+    expect(stagesOf(f)).toEqual(['review', 'gate', 'deliver']);
+  });
+
+  it('@SCN013 sends a minor-only review that ended without settling back to implement with review_findings', () => {
+    const f = fixture();
+    ignoreRuntime(f);
+    let reviews = 0;
+    f.setWorker((context) => {
+      if (context.step === 'verify' && !context.prompt.includes('Verify phase: gate.') && (reviews += 1) === 1) {
+        // The review worker repaired in place but ended without settling, so its failed handoff goes back to implement.
+        writeReviewRecord(f, git(f.root, 'rev-parse', 'HEAD'), 'findings');
+        return { status: 'failed', phase: 'review', next: 'implement', reasonCode: 'review_findings', repairInPlace: ['F1'],
+          summary: 'Review found 1 finding(s), 0 blocking, with no validation run: F1 [minor] Unused helper import',
+          findings: [FINDING], artifacts: ['.nmg-sdlc/verification/42-review.json'] };
+      }
+      if (context.step === 'implement') {
+        fs.appendFileSync(path.join(f.root, 'helper.py'), '# unused import removed\n');
+        context.publish('fix: remove the unused helper import for #42');
+        return { status: 'passed', next: 'verify' };
+      }
+      return phasedWorker()(context);
+    });
+
+    const outcome = f.execute('#42');
+
+    expect(stagesOf(f).slice(0, 2)).toEqual(['review', 'implement']);
+    expect(f.state.prompts[1].prompt).toContain('review_findings');
+    expect(f.state.prompts[1].prompt).toContain('F1 [minor] Unused helper import');
+    expect(outcome.stdout).not.toContain('repaired in place');
   });
 });
