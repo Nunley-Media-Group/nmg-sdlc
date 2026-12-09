@@ -849,7 +849,9 @@ describe('@SCN010 The controller stops a review that has not converged (#787 AC1
       fs.writeFileSync(file, JSON.stringify(record));
       return { status: 'failed', next: 'implement', phase: 'review', reasonCode: 'review_findings', round: 4,
         summary: 'round 4 still finds a defect', findings: [{ id: 'F1', severity: 'blocking', lens: 'correctness', files: ['src/app.js'],
-          summary: 'a directory listing is read as complete', class: classes[3] }] };
+          summary: 'a directory listing is read as complete', class: classes[3] },
+        // An info note names no defect class, so the diagnosis leaves its class out.
+        { id: 'F2', severity: 'info', lens: 'correctness', files: ['src/app.js'], summary: 'a note', class: 'an info note' }] };
     });
 
     const outcome = f.execute('#42');
@@ -857,6 +859,7 @@ describe('@SCN010 The controller stops a review that has not converged (#787 AC1
     expect(outcome.status).toBe(1);
     expect(outcome.stderr).toContain('review_not_converging: round 4: round 1: a test result reused after a change it reads; '
       + 'round 2: a README read; round 3: a copied file; round 4: a directory listing');
+    expect(outcome.stderr).not.toContain('an info note');
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['verify']);
   });
 });

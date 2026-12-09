@@ -46,15 +46,20 @@ function ok(result) { return result && !result.error && result.status === 0; }
 function lines(result) { return String(result?.stdout ?? '').split(/\r?\n/).filter(Boolean); }
 const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0;
 const checkedList = (value) => Array.isArray(value) && value.length > 0 && value.every(nonEmpty);
-/** The distinct classes of a round's findings, in the order they were recorded. An `info` note is no defect class. */
-function classesOf(findings) {
-  return [...new Set((findings ?? []).filter((finding) => finding?.severity !== 'info').map((finding) => finding?.class).filter(nonEmpty))];
+/** The findings that are defects: every finding but an `info` note, which names no defect and no defect class (#787).
+ * Every consumer of finding classes, convergence and hand-back findings filters through this one helper. */
+export function defectFindings(findings) {
+  return (findings ?? []).filter((finding) => finding && finding.severity !== 'info');
+}
+/** The distinct classes of a round's defect findings (`defectFindings`), in the order they were recorded. */
+export function defectClasses(findings) {
+  return [...new Set(defectFindings(findings).map((finding) => finding.class).filter(nonEmpty))];
 }
 /** `round` counts the hand-backs of one line of reviews; `missed` counts the defects an earlier round did not name,
  * so an `info` note never marks a review as not converging (#787). */
 function convergenceOf(round, findings) {
-  const missed = findings.filter((finding) => finding.origin === 'missed' && finding.severity !== 'info');
-  return { round, missed: missed.length, classes: classesOf(missed), notConverging: round >= 2 && missed.length > 0 };
+  const missed = defectFindings(findings).filter((finding) => finding.origin === 'missed');
+  return { round, missed: missed.length, classes: defectClasses(missed), notConverging: round >= 2 && missed.length > 0 };
 }
 
 export function reviewRecordPath(issue) { return `.nmg-sdlc/verification/${issue}-review.json`; }
@@ -227,7 +232,7 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     // without `round` counts as round 1 (#787 AC8, AC15).
     const handedBack = previous.status === 'findings';
     record.round = handedBack ? (previous.round ?? 1) + 1 : 1;
-    record.priorClasses = handedBack ? [...(previous.priorClasses ?? []), { round: previous.round ?? 1, classes: classesOf(previous.findings) }] : [];
+    record.priorClasses = handedBack ? [...(previous.priorClasses ?? []), { round: previous.round ?? 1, classes: defectClasses(previous.findings) }] : [];
     if (scope.scoped) {
       // Rows a prior finding named, and rows that did not pass, are checked again; the rest keep their verdicts.
       const recheck = new Set(previous.findings.flatMap((finding) => finding.rows ?? []));
@@ -374,7 +379,7 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const findings = reviewFindings(record);
   // Every finding goes back in one handoff; only an `info` note leaves the review passed.
   const failing = record.rows.some((row) => FAILING_VERDICTS.includes(row.verdict));
-  const returned = failing ? findings : findings.filter((finding) => finding.severity !== 'info');
+  const returned = failing ? findings : defectFindings(findings);
   const blocking = findings.filter((finding) => finding.severity === 'blocking');
   const mocked = record.rows.filter((row) => row.exercised === 'mocked').map((row) => row.id);
   const round = record.round ?? 1;

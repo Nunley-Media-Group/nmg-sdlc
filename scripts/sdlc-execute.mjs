@@ -26,7 +26,7 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { MAX_REVIEW_ROUNDS, readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
+import { MAX_REVIEW_ROUNDS, defectClasses, readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { conflictedPaths, resolveVersionConflicts } from './version-conflicts.mjs';
 import { conflictContext } from './sdlc-conflict-context.mjs';
@@ -226,9 +226,9 @@ export function stageEffort(step, failure, config = STAGE_MODEL_DEFAULTS, phase 
   return effort === 'default' ? undefined : effort;
 }
 /** The review rounds a review handoff reports, each with the classes its findings named: the rounds the record already
- * carries, then the round this handoff closes (#787 AC10). */
+ * carries, then the round this handoff closes (#787 AC10). An `info` note names no class in any round. */
 function reviewRoundsDiagnosis(priorClasses, handoff) {
-  const current = { round: handoff.round ?? 1, classes: [...new Set((handoff.findings ?? []).map((finding) => finding?.class).filter(Boolean))] };
+  const current = { round: handoff.round ?? 1, classes: defectClasses(handoff.findings) };
   return [...priorClasses, current].map(({ round, classes }) => `round ${round}: ${classes.length ? classes.join(', ') : 'no class recorded'}`).join('; ');
 }
 function repairDispatch(step, failure) {

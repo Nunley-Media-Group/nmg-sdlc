@@ -35,6 +35,10 @@ or summarize away an instance of an Important finding.
 - Changes to a public interface, command or file format: do existing callers still work?
 - Anything that deletes, overwrites or sends data outside the project.
 - Anything that lets a gate, check or verification pass on evidence that is stale, partial or from another head.
+- Code that decides what a piece of free text means by parsing it (sentences, lines, wrapped text): can a period in
+  a name, a wrapped line or a neighbouring sentence move the boundary? Prefer an exact, normalized comparison.
+- Code that counts, classifies or reports findings or results by severity: does each consumer leave out what the
+  rule leaves out (an `info` note names no defect), through one shared helper rather than its own filter?
 
 ## This repository
 

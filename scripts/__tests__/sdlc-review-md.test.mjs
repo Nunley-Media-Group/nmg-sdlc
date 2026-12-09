@@ -153,15 +153,81 @@ describe('@SCN015 Upgrade proposes the right REVIEW.md change for files derived 
 
     const state = detectReviewMd(root);
     expect(state).toMatchObject({ status: 'customized' });
-    expect(state.supersededLines).toEqual([
-      'Report at most five nits per review, and only where the fix is clear. Say "plus N similar" instead of listing',
-      'repeats.',
-    ]);
+    expect(state.supersededLines).toEqual(['Say "plus N similar" instead of listing repeats.']);
     const proposed = `${own.replace(/ Say "plus N similar" instead of listing\nrepeats\.\n/, '\n')}\n<!-- nmg-sdlc:rule every-instance -->\n- Report every instance.\n\n<!-- nmg-sdlc:rule evidence -->\n- Cite file:line.\n`;
     expect(proposed).not.toContain('repeats.');
 
     expect(patchReviewMd(root, { from: writeIn(root, 'proposed.md', proposed) })).toMatchObject({ status: 'patched' });
     expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(proposed);
+  });
+});
+
+describe('@SCN015 the superseded text is matched exactly, with whitespace collapsed, and nothing else is removable', () => {
+  const RULES = '\n<!-- nmg-sdlc:rule every-instance -->\n- Report every instance.\n\n<!-- nmg-sdlc:rule evidence -->\n- Cite file:line.\n';
+  const shipped = () => fs.readFileSync(path.join(FIXTURES, 'template-4.59.0.md'), 'utf8').replace('# ', '# Our ');
+  function attempt(own, proposed) {
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), own);
+    let thrown = null;
+    try { patchReviewMd(root, { from: writeIn(root, 'proposed.md', proposed) }); } catch (error) { thrown = error; }
+    return { thrown, now: fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8') };
+  }
+
+  it('refuses a proposal that also deletes the project sentence sharing the wrapped 4.59.0 sentence\'s line', () => {
+    const own = shipped();
+    const proposed = `${own.replace(/Report at most five nits per review, and only where the fix is clear\. Say "plus N similar" instead of listing\nrepeats\.\n/, '')}${RULES}`;
+    const { thrown, now } = attempt(own, proposed);
+    expect(thrown).toMatchObject({ reasonCode: 'review_md_patch_drops_line' });
+    expect(thrown.detail.lines[0]).toContain('at most five nits per review');
+    expect(now).toBe(own);
+  });
+
+  it('accepts removing the sentence when a period inside REVIEW.md or e.g. follows it on the same line', () => {
+    const own = '# Rules\n\nSay "plus N similar" instead of listing repeats. See REVIEW.md, e.g. its nits section, for more.\n';
+    const proposed = `# Rules\n\nSee REVIEW.md, e.g. its nits section, for more.\n${RULES}`;
+    const { thrown, now } = attempt(own, proposed);
+    expect(thrown).toBeNull();
+    expect(now).toBe(proposed);
+  });
+
+  it('accepts removing a sentence that starts at the end of the previous line, keeping the rest of both lines', () => {
+    const own = '# Rules\n\nKeep nits short. Say "plus N\nsimilar" instead of listing repeats. Cite tests.\n';
+    const { thrown: kept } = attempt(own, `${own}${RULES}`);
+    expect(kept).toMatchObject({ reasonCode: 'review_md_superseded_line_kept' });
+    const proposed = `# Rules\n\nKeep nits short.\nCite tests.\n${RULES}`;
+    const { thrown, now } = attempt(own, proposed);
+    expect(thrown).toBeNull();
+    expect(now).toBe(proposed);
+  });
+
+  it('reads a customized file checked out with CRLF line endings the same way', () => {
+    const own = shipped().replace(/\n/g, '\r\n');
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), own);
+    expect(detectReviewMd(root).supersededLines).toEqual(['Say "plus N similar" instead of listing repeats.']);
+    const proposed = `${own.replace(/ Say "plus N similar" instead of listing\r\nrepeats\./, '')}${RULES}`;
+    expect(patchReviewMd(root, { from: writeIn(root, 'proposed.md', proposed) })).toMatchObject({ status: 'patched' });
+  });
+
+  it('removes nothing but the exact superseded text: a project\'s own rewording is project text that must stay', () => {
+    const own = '# Rules\n\nSay "plus N similar" instead of listing every repeat.\n';
+    const { thrown } = attempt(own, `# Rules\n${RULES}`);
+    expect(thrown).toMatchObject({ reasonCode: 'review_md_patch_drops_line' });
+  });
+
+  it('refuses a patch of a project file already over a size or link limit, naming the limit, and reports it in detect', () => {
+    const root = tempDir();
+    const own = `# Rules\n\n${Array.from({ length: 65 }, (_, index) => `https://example.com/${index}`).join('\n')}\n`;
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), own);
+    expect(detectReviewMd(root).overLimit).toEqual({ reasonCode: 'review_md_original_over_limit',
+      detail: { limitExceeded: 'review_md_too_many_links', links: 65, limit: 64 } });
+    const refused = io();
+    expect(runCli(['patch', '--from', writeIn(root, 'proposed.md', `${own}${RULES}`), '--root', root], refused)).toBe(1);
+    expect(JSON.parse(refused.err())).toMatchObject({ ok: false, reasonCode: 'review_md_original_over_limit', limitExceeded: 'review_md_too_many_links' });
+    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(own);
+
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), `# Rules\n\n${'x'.repeat(150_001)}\n`);
+    expect(detectReviewMd(root).overLimit).toMatchObject({ detail: { limitExceeded: 'review_md_too_large', limit: 150000 } });
   });
 });
 
