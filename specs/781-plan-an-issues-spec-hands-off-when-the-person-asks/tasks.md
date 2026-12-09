@@ -17,19 +17,19 @@
 
 ### T002: Documentation
 
-**File(s)**: `references/projects-orchestration.md`, `references/interactive-gates.md`, `README.md`, `CHANGELOG.md`
+**File(s)**: `references/projects-orchestration.md`, `references/interactive-gates.md`, `README.md`, `CHANGELOG.md`, `VERSION`, `package.json`, `.claude-plugin/plugin.json`
 **Type**: Modify
 **Depends**: T001
 **Acceptance**:
-- AC3 holds and FR3 is met.
+- AC3 holds and FR3 is met; the version mirrors move to 4.58.0 together.
 
 ### T003: Tests
 
-**File(s)**: `scripts/__tests__/hands-off-planning.test.mjs`
+**File(s)**: `scripts/__tests__/hands-off-planning.test.mjs`, `scripts/__tests__/sdlc-run-command.test.mjs`
 **Type**: Create
 **Depends**: T001, T002
 **Acceptance**:
-- feature.gherkin scenarios pass.
+- feature.gherkin scenarios pass, and the /sdlc-run TUI-refusal expectation names the hands-off exception.
 
 ## Change History
 
