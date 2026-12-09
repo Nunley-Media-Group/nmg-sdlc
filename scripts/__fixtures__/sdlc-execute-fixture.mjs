@@ -226,6 +226,7 @@ export function fixture({ branch = '42-example', dirty = false, existingImplemen
       next: outcome.next ?? null, reasonCode: outcome.reasonCode ?? null,
       ...(outcome.phase ? { phase: outcome.phase } : {}),
       ...(outcome.findings ? { findings: outcome.findings } : {}),
+      ...(outcome.repairInPlace ? { repairInPlace: outcome.repairInPlace } : {}),
       ...(outcome.escalation ? { escalation: outcome.escalation } : {}),
       ...(step === 'start' ? { branch: '42-example', head: git(at(), 'rev-parse', 'HEAD'),
         ...(at() === root ? {} : { worktree: at() }) } : {}) }));

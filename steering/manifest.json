@@ -116,6 +116,17 @@
       "cwd": "scripts"
     }
   },
+  "capabilities": {
+    "smoke-repository": {
+      "program": "gh",
+      "args": [
+        "api",
+        "repos/Nunley-Media-Group/nmg-sdlc-smoke",
+        "--jq",
+        "if .permissions.push then \"ok\" else error(\"no push access\") end"
+      ]
+    }
+  },
   "validations": [
     {
       "id": "repository.tests",
@@ -188,7 +199,8 @@
         }
       },
       "requires": [
-        "tmux"
+        "tmux",
+        "smoke-repository"
       ]
     },
     {
@@ -253,7 +265,8 @@
       },
       "tier": "full",
       "requires": [
-        "tmux"
+        "tmux",
+        "smoke-repository"
       ]
     },
     {
