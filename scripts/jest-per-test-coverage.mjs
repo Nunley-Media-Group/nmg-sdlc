@@ -22,18 +22,20 @@
  *   whose path holds a colon, are left out.
  * - `dependenciesKnown`: reported on every test only when NMG_SDLC_COVERAGE_DEPENDENCIES=1, which only a gate that
  *   reads the key sets. `false` when the test started a child process, a worker thread or a cluster worker, copied a
- *   directory, listed or checked the repository root, used fs.glob, or read a file the reads log could not record
- *   (scripts/jest-child-process-probe.cjs, loaded as a Jest setup file, records it): V8 coverage sees only the Jest
- *   process, so such a test's `lines` may miss code it runs, and no later gate reuses it (#778). `true` otherwise: it
+ *   directory, made a relative symlink, used fs.glob, failed to resolve a relative module, listed or checked the
+ *   repository root, touched a path under .git (git state changes with every head), or when its reads log is missing
+ *   or held a path that could not be recorded (scripts/jest-child-process-probe.cjs, loaded as a Jest setup file, and
+ *   scripts/jest-resolve-probe.cjs, loaded as the Jest resolver, record these): V8 coverage sees only the Jest process,
+ *   so such a test's `lines` may miss code it runs, and no later gate reuses it (#778). `true` otherwise: it
  *   acknowledges the dependency contract, and a gate reuses only a test that reports it.
- * - `reads`: the sorted repository-relative paths the test read as text through fs (readFileSync, readFile,
- *   createReadStream, openSync, open), copied (the source of copyFileSync, copyFile, cpSync, cp), checked (existsSync,
- *   statSync, lstatSync, accessSync, stat, lstat, access) or listed (readdirSync, readdir, opendirSync, opendir), with
- *   their fs.promises forms, recorded by the same setup file. A source a test reads without importing it leaves no
- *   coverage line, so a later gate reruns the test when one of these paths changed, or a path under a directory it
- *   listed (#778). Files outside
- *   the repository, under node_modules or .git, or whose path holds a colon are left out; a test that read none has no
- *   such key. Reported, like `dependenciesKnown`, only when NMG_SDLC_COVERAGE_DEPENDENCIES=1.
+ * - `reads`: the sorted repository-relative paths the test read as text, opened, checked, listed, resolved, watched,
+ *   copied, linked or renamed through fs (and their real paths), and every module file Jest resolved for it, recorded
+ *   by the setup file and the resolver (see scripts/jest-child-process-probe.cjs for the calls), plus the files of this
+ *   command itself (TOOL_FILES: this file, its probes, the Jest configuration and the modules they load, and the
+ *   scripts/ package files), so a change to how coverage is collected reruns every test. A source a test reads without
+ *   importing it leaves no coverage line, so a later gate reruns the test when one of these paths changed, or a path
+ *   under a directory it listed (#778). Files outside the repository, under node_modules, or whose path holds a colon
+ *   are left out. Reported, like `dependenciesKnown`, only when NMG_SDLC_COVERAGE_DEPENDENCIES=1.
  * - `outcomes`: `<it title>:<status>` from Jest's --json results, where the title is the `it` block's own title without the
  *   file path or enclosing describe titles, so a moved `it` block keeps its outcome in another file; a suite that fails
  *   to run reports `(suite):failed`.
@@ -56,6 +58,7 @@ const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptsDir, '..');
 const jestBin = path.join(scriptsDir, 'node_modules', 'jest', 'bin', 'jest.js');
 const childProcessProbe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
+const resolveProbe = path.join(scriptsDir, 'jest-resolve-probe.cjs');
 /** The file the probe creates when the test starts a child process; see scripts/jest-child-process-probe.cjs. */
 export const CHILD_PROCESS_MARKER_ENV = 'NMG_SDLC_CHILD_PROCESS_MARKER';
 /** The file the probe appends each path the test reads to; see scripts/jest-child-process-probe.cjs. */
@@ -123,15 +126,17 @@ function blankLines(absolute) {
   return sourceLinesCache.get(absolute);
 }
 
-/** The sorted repository-relative paths of a reads log, without node_modules, .git or colon paths; [] when none. A path
- * the log names that is the repository root itself (a test that listed or checked the whole repository) depends on every
- * file, which no path list can say: the answer is then null, and the test is reported with `dependenciesKnown: false`. */
+/** The sorted repository-relative paths of a reads log, without node_modules or colon paths; [] when none. A path the
+ * log names that is the repository root itself (a test that listed or checked the whole repository) depends on every
+ * file, and a path under .git depends on git state, which changes with every head: no path list can say either, so the
+ * answer is then null, and the test is reported with `dependenciesKnown: false`. So is a log that cannot be read: the
+ * setup file creates it as it loads, so a missing log means the reads were lost (#778). */
 export function readPaths(log, root = repoRoot) {
   let text = '';
   try {
     text = fs.readFileSync(log, 'utf8');
   } catch {
-    return [];
+    return null;
   }
   const files = new Set();
   for (const absolute of text.split('\n')) {
@@ -140,10 +145,41 @@ export function readPaths(log, root = repoRoot) {
     if (!relative) return null;
     if (isOutside(relative)) continue;
     const posix = relative.split(path.sep).join('/');
-    if (posix.includes(':') || posix.split('/').some((segment) => segment === 'node_modules' || segment === '.git')) continue;
+    if (posix.split('/')[0] === '.git') return null;
+    if (posix.includes(':') || posix.split('/').some((segment) => segment === 'node_modules')) continue;
     files.add(posix);
   }
   return [...files].sort();
+}
+
+/** The relative modules and files a source names: static and dynamic imports, require calls and `new URL(...,
+ * import.meta.url)` references whose specifier starts with `./` or `../`. */
+const LOCAL_REFERENCE = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bnew\s+URL\s*\(\s*|\bpath\.join\(\s*scriptsDir\s*,\s*)['"](\.{0,2}\/?[^'"\n]+\.(?:mjs|cjs|js|json))['"]/g;
+
+/**
+ * The repository-relative files of this coverage command (#778): this file, its probes, scripts/jest.config.mjs and the
+ * Jest global setup and teardown it names, every local module they load, and the scripts/ package files. Each test's
+ * `reads` names them, so a later gate reruns every test after a change to how its coverage was collected, even when a
+ * test imports one of them in-process.
+ */
+export function toolFiles(root = repoRoot) {
+  const scripts = path.join(root, 'scripts');
+  const found = new Set();
+  const visit = (absolute) => {
+    if (found.has(absolute) || !fs.existsSync(absolute)) return;
+    found.add(absolute);
+    if (!/\.(mjs|cjs|js)$/.test(absolute)) return;
+    let text = '';
+    try { text = fs.readFileSync(absolute, 'utf8'); } catch { return; }
+    for (const [, specifier] of text.matchAll(LOCAL_REFERENCE)) {
+      if (specifier.startsWith('./') || specifier.startsWith('../')) visit(path.resolve(path.dirname(absolute), specifier));
+      else if (!specifier.includes('/')) visit(path.join(path.dirname(absolute), specifier));
+    }
+  };
+  for (const name of ['jest-per-test-coverage.mjs', 'jest-child-process-probe.cjs', 'jest-resolve-probe.cjs', 'jest.config.mjs',
+    'package.json', 'package-lock.json']) visit(path.join(scripts, name));
+  return [...found].map((absolute) => path.relative(root, absolute).split(path.sep).join('/'))
+    .filter((relative) => relative && !isOutside(relative) && !relative.split('/').includes('node_modules')).sort();
 }
 
 /** The test path relative to scripts/; one that would start with `-` keeps a leading `./`, so Jest never reads it as an option. */
@@ -154,12 +190,13 @@ function testPathArg(file) {
 
 /** The node argv that runs one test file under Jest with V8 coverage, by path. `--setupFiles` names only the probe and
  * replaces any `setupFiles` of scripts/jest.config.mjs (which sets none): a setup file the suite needs must be added here
- * too, or coverage runs would silently drop it. */
+ * too, or coverage runs would silently drop it. `--resolver` likewise replaces any `resolver` of the configuration (which
+ * sets none); the probe resolver defers to Jest's default one. */
 export function jestArguments(file, resultsFile, coverageDir) {
   return [
     '--experimental-vm-modules', jestBin,
     `--rootDir=${repoRoot}`, `--roots=${scriptsDir}`,
-    '--runInBand', '--ci', '--coverage', '--coverageProvider=v8', '--coverageReporters=json', `--setupFiles=${childProcessProbe}`,
+    '--runInBand', '--ci', '--coverage', '--coverageProvider=v8', '--coverageReporters=json', `--setupFiles=${childProcessProbe}`, `--resolver=${resolveProbe}`,
     '--json', `--outputFile=${resultsFile}`, `--coverageDirectory=${coverageDir}`,
     '--runTestsByPath', testPathArg(file),
   ];
@@ -192,8 +229,10 @@ export function runJest(file, tmp, spawn = spawnSync) {
     }
   };
   const reads = readsLog === null ? [] : readPaths(readsLog);
+  // The command's own files are among every test's reads, so a change to them reruns every test (#778).
+  const tools = asked ? toolFiles() : [];
   return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')),
-    spawned: (marker !== null && fs.existsSync(marker)) || reads === null, reads: reads ?? [], asked };
+    spawned: (marker !== null && fs.existsSync(marker)) || reads === null, reads: reads === null ? [] : [...new Set([...reads, ...tools])].sort(), asked };
 }
 
 /**

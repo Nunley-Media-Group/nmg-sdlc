@@ -1,21 +1,33 @@
 /** Jest setup file of the per-test coverage command (scripts/jest-per-test-coverage.mjs), loaded before the test file.
  *
  * V8 coverage sees only the Jest process, so code a test runs in a child process or a worker thread is missing from its
- * lines. While NMG_SDLC_CHILD_PROCESS_MARKER names a file, this module wraps every child_process launcher and the
- * worker_threads Worker so the first launch creates that file; the coverage command then reports the test with
- * `dependenciesKnown: false`, and no later gate reuses it (#778). The wrappers call the original with the same
- * arguments, so a test behaves exactly as before. Without the variable nothing is wrapped.
+ * lines. While NMG_SDLC_CHILD_PROCESS_MARKER names a file, this module wraps every child_process launcher (and
+ * ChildProcess.prototype.spawn, which every asynchronous launch goes through, even one through a reference captured
+ * before this module ran), cluster.fork and the worker_threads Worker so the first launch creates that file; the
+ * coverage command then reports the test with `dependenciesKnown: false`, and no later gate reuses it (#778). The
+ * wrappers call the original with the same arguments, so a test behaves exactly as before. Without the variable nothing
+ * is wrapped.
  *
  * Coverage also misses a file a test reads as text (a source it asserts strings in, a fixture, a document) or copies
- * elsewhere and loads from there, and a path it only checks or lists. While NMG_SDLC_FILE_READS_LOG names a file, this
- * module wraps the fs calls that read or open a path (readFileSync, readFile, createReadStream, openSync, open), check
- * it (existsSync, exists, statSync, stat, lstatSync, lstat, accessSync, access) or list it (readdirSync, readdir,
- * opendirSync, opendir), with their fs.promises forms, and the source of a copy (copyFileSync, copyFile, cpSync, cp
- * and their fs.promises forms), so each path is appended to that log once; the coverage command reports the repository
- * paths among them as the test's `reads`, and a later gate reruns the test when one of them, or a path under a
- * directory it listed, changed (#778). A copied source that is a directory names no single file, fs.glob names a
- * pattern, and a path the log cannot record leaves the test's reads incomplete: each creates the marker file above,
- * so the test is reported with `dependenciesKnown: false` and never reused. cluster.fork creates it too. */
+ * elsewhere and loads from there, and a path it only checks, lists, resolves or watches. While NMG_SDLC_FILE_READS_LOG
+ * names a file, this module creates it and wraps the fs calls that read or open a path (readFileSync, readFile,
+ * createReadStream, the ReadStream constructor, openSync, open, openAsBlob), check it (existsSync, exists, statSync,
+ * stat, lstatSync, lstat, accessSync, access, statfsSync, statfs), list it (readdirSync, readdir, opendirSync,
+ * opendir), resolve it (realpathSync, realpath and their `.native` forms, readlinkSync, readlink) or watch it (watch,
+ * watchFile), with their fs.promises forms, and the source of a copy, link or rename (copyFileSync, copyFile, cpSync,
+ * cp, linkSync, link, renameSync, rename, and the target of symlinkSync, symlink), so each path is appended to that log
+ * once, and so is its real path when a symbolic link leads elsewhere; the coverage command reports the repository paths
+ * among them as the test's `reads`, and a later gate reruns the test when one of them, or a path under a directory it
+ * listed, changed (#778). A copied source that is a directory or a relative symlink target names no single file, and
+ * fs.glob names a pattern: each creates the marker file above, so the test is reported with `dependenciesKnown: false`
+ * and never reused. cluster.fork creates it too.
+ *
+ * Fail closed: a path the log cannot record creates the marker instead, and when the marker cannot be created either,
+ * the call that would have used the path throws before it runs, so a test either fails (and the gate with it) or never
+ * used what could not be recorded. A log or marker that cannot be created while this module loads fails the test file.
+ * The coverage command reads a missing log as unknown reads. Module resolution (require, import, require.resolve,
+ * import.meta.resolve, createRequire) goes through Jest's own file system, which this module cannot see: the command's
+ * resolver, scripts/jest-resolve-probe.cjs, records each resolved file in the same log. */
 'use strict';
 
 const fs = require('node:fs');
@@ -29,17 +41,24 @@ const readsLog = process.env.NMG_SDLC_FILE_READS_LOG;
 
 const writeFileSync = fs.writeFileSync;
 let marked = false;
-// Creates the marker once: the test's coverage or reads may miss a file it depends on.
+// Creates the marker once: the test's coverage or reads may miss a file it depends on. A marker that cannot be created
+// (no variable, a full disk, a removed directory) throws, so the caller refuses the call it was about to make (#778).
 const mark = () => {
-  if (marked || !marker) return;
+  if (marked) return;
+  if (!marker) throw new Error('nmg-sdlc coverage probe: a dependency of this test cannot be recorded');
+  try { writeFileSync(marker, 'dependencies unknown\n'); } catch (error) {
+    throw new Error(`nmg-sdlc coverage probe: a dependency of this test cannot be recorded: ${error.message}`);
+  }
   marked = true;
-  try { writeFileSync(marker, 'dependencies unknown\n'); } catch { marked = false; }
 };
 
 if (readsLog) {
   const appendFileSync = fs.appendFileSync;
   const statSync = fs.statSync;
+  const realpathSync = fs.realpathSync.native;
   const seen = new Set();
+  // The log exists from the start, so the coverage command can tell a test that read nothing from a log that was lost.
+  try { appendFileSync(readsLog, ''); } catch { mark(); }
   let recording = false;
   // The absolute path a call names, or null for a file descriptor, a file handle or anything else that names no path.
   const absolute = (target) => {
@@ -50,14 +69,25 @@ if (readsLog) {
     } catch { /* a path that cannot be resolved is left to the call itself */ }
     return null;
   };
+  // Appends one absolute path to the log, or creates the marker when it cannot.
+  const append = (file) => {
+    if (seen.has(file) || file === readsLog || file === marker) return;
+    if (file.includes('\n')) { mark(); return; }
+    seen.add(file);
+    try { appendFileSync(readsLog, `${file}\n`); } catch { seen.delete(file); mark(); }
+  };
   const record = (target) => {
     const file = absolute(target);
     // The guard keeps the log's own writes, which may open it through a wrapped fs.openSync, from recording again.
-    if (file === null || recording || seen.has(file) || file === readsLog || file === marker) return;
-    if (file.includes('\n')) { mark(); return; }
-    seen.add(file);
+    if (file === null || recording) return;
     recording = true;
-    try { appendFileSync(readsLog, `${file}\n`); } catch { seen.delete(file); mark(); } finally { recording = false; }
+    try {
+      append(file);
+      // A path outside the repository may be a symbolic link into it: its real path is recorded too.
+      let real = null;
+      try { real = realpathSync(file); } catch { /* a missing path has no real path */ }
+      if (real !== null && real !== file) append(real);
+    } finally { recording = false; }
   };
   // A copy records its source file; a directory source names no single file, so the test's reads are unknown.
   const recordSource = (source) => {
@@ -67,6 +97,10 @@ if (readsLog) {
     try { directory = statSync(file).isDirectory(); } catch { /* a missing source fails in the copy itself */ }
     if (directory) mark(); else record(file);
   };
+  // A symlink target names a path relative to the link's directory, unless it is absolute.
+  const recordTarget = (target) => {
+    if (typeof target === 'string' && !path.isAbsolute(target)) mark(); else record(target);
+  };
   const wrap = (owner, name, note = record) => {
     const original = owner[name];
     if (typeof original !== 'function') return;
@@ -74,17 +108,34 @@ if (readsLog) {
       note(target);
       return original.call(this, target, ...args);
     };
-    for (const symbol of Object.getOwnPropertySymbols(original)) call[symbol] = original[symbol];
+    // Own properties such as realpathSync.native and util.promisify.custom stay reachable through the wrapper.
+    for (const key of Reflect.ownKeys(original)) {
+      if (!['length', 'name', 'prototype'].includes(key)) call[key] = original[key];
+    }
     owner[name] = call;
   };
-  // Reads, opens, existence and stat checks, and directory listings each record the path they name; a listed directory
-  // stands for every path under it, so a file added to it later reruns the test.
-  const NAMED = ['readFile', 'open', 'stat', 'lstat', 'access', 'readdir', 'opendir'];
+  // Reads, opens, existence and stat checks, directory listings, resolutions and watches each record the path they
+  // name; a listed directory stands for every path under it, so a file added to it later reruns the test.
+  const NAMED = ['readFile', 'open', 'stat', 'lstat', 'access', 'readdir', 'opendir', 'realpath', 'readlink', 'statfs', 'watch'];
   for (const name of [...NAMED, 'readFileSync', 'createReadStream', 'openSync', 'existsSync', 'statSync', 'lstatSync', 'accessSync',
-    'readdirSync', 'opendirSync', 'exists']) wrap(fs, name);
+    'readdirSync', 'opendirSync', 'exists', 'realpathSync', 'readlinkSync', 'statfsSync', 'watchFile', 'openAsBlob']) wrap(fs, name);
   for (const name of NAMED) wrap(fs.promises, name);
-  for (const name of ['copyFileSync', 'copyFile', 'cpSync', 'cp']) wrap(fs, name, recordSource);
-  for (const name of ['copyFile', 'cp']) wrap(fs.promises, name, recordSource);
+  wrap(fs.realpathSync, 'native');
+  wrap(fs.realpath, 'native');
+  for (const name of ['copyFileSync', 'copyFile', 'cpSync', 'cp', 'linkSync', 'link', 'renameSync', 'rename']) wrap(fs, name, recordSource);
+  for (const name of ['copyFile', 'cp', 'link', 'rename']) wrap(fs.promises, name, recordSource);
+  for (const name of ['symlinkSync', 'symlink']) wrap(fs, name, recordTarget);
+  wrap(fs.promises, 'symlink', recordTarget);
+  // new fs.ReadStream(path) opens a path without createReadStream.
+  const ReadStream = fs.ReadStream;
+  if (typeof ReadStream === 'function') {
+    fs.ReadStream = class extends ReadStream {
+      constructor(target, ...args) {
+        record(target);
+        super(target, ...args);
+      }
+    };
+  }
 }
 
 if (marker) {
@@ -115,6 +166,15 @@ if (marker) {
         return original.apply(this, args);
       };
     }
+  }
+  // Every asynchronous launch, including one through a reference Node captured before this module ran, spawns through it.
+  const ChildProcess = childProcess.ChildProcess;
+  const spawnChild = ChildProcess?.prototype?.spawn;
+  if (typeof spawnChild === 'function') {
+    ChildProcess.prototype.spawn = function spawn(...args) {
+      mark();
+      return spawnChild.apply(this, args);
+    };
   }
   // cluster.fork launches through a child_process.fork reference Node captured before this module ran.
   const cluster = require('node:cluster');

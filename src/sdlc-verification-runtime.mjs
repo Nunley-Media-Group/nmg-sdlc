@@ -433,7 +433,7 @@ function carryContext(root, key, runtime, specDir) {
     if (artifact.tier !== undefined && artifact.tier !== "pre-merge") return null;
     const fromHeadSha = artifact.identity?.headSha;
     const head = git(root, ["rev-parse", "HEAD"]).stdout.trim();
-    if (!/^[0-9a-f]{40}$/.test(fromHeadSha ?? "") || fromHeadSha === head) return null;
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(fromHeadSha ?? "") || fromHeadSha === head) return null;
     if (artifact.identity.steeringHash !== runtime.steeringHash || artifact.identity.specHash !== specHash(specDir)) return null;
     if (dirtyIdentity(root).treeState !== "clean") return null;
     if (git(root, ["merge-base", "--is-ancestor", fromHeadSha, "HEAD"], true).status !== 0) return null;
@@ -448,6 +448,27 @@ function carryContext(root, key, runtime, specDir) {
     // input data, so the per-test reuse plan must still place them (#778).
     return { fromHeadSha, artifact, changedSince: changed.sort(), paths, untraced: traced.filter((path) => !paths.includes(path)).sort() };
   } catch { return null; }
+}
+/**
+ * The repository files that configure the per-test coverage command (#778): steering/test-coverage.json and each file
+ * its coverage `program` or `args` names. A change to one may change how every test's coverage is collected, so the
+ * reuse plan reruns every selected test after it. A missing or invalid configuration names only its own file.
+ */
+function coverageConfigurationPaths(root) {
+  const paths = new Set(["steering/test-coverage.json"]);
+  try {
+    const { config, missing } = loadTestCoverageConfig(root);
+    if (!missing) {
+      for (const value of [config.coverage.program, ...config.coverage.args]) {
+        if (typeof value !== "string" || !value) continue;
+        const absolute = resolve(root, value);
+        const path = relative(root, absolute).split("\\").join("/");
+        if (!path || path === ".." || path.startsWith("../") || /^[a-zA-Z]:/.test(path)) continue;
+        try { if (statSync(absolute).isFile()) paths.add(path); } catch {}
+      }
+    }
+  } catch {}
+  return paths;
 }
 function setupIdentity(root, specDir, runtime) {
   let headSha = null;
@@ -679,9 +700,13 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
   const reusedTests = (reused?.tests ?? []).filter((test) => !freshIds.has(test.id)).map((test) => ({ ...test, lines: keptLines(test.lines) }));
   const merged = [...report.tests, ...reusedTests];
   const hit = unionRanges("lines", merged.map((test) => test.lines));
+  // A fresh report without executable lines falls back to the non-blank-line rule for every changed line: the recorded
+  // set says nothing of a file only this run's tests loaded, so it is used alone only when no test ran fresh.
   const freshExecutable = report.executableLines ?? null;
   const reusedExecutable = reused?.executableLines ? keptLines(reused.executableLines) : null;
-  const executable = reusedExecutable === null ? freshExecutable : unionRanges("lines", [freshExecutable ?? {}, reusedExecutable]);
+  const executable = reusedExecutable === null ? freshExecutable
+    : freshExecutable !== null ? unionRanges("lines", [freshExecutable, reusedExecutable])
+      : report.tests.length ? null : reusedExecutable;
   const reported = new Set([...Object.keys(hit), ...Object.keys(executable ?? {})]);
   const testFiles = merged.map((test) => test.file);
   const changed = changedLines(projectRoot, baseRef);
@@ -861,7 +886,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       ? planTestReuse({ carry, record: priorRecord, current: { steeringHash: runtime.steeringHash, specHash: specDir ? specHash(specDir) : null },
         earlierSelection: carry.artifact.selection, selectedTests: selection.tests,
         optedIn: runtime.validations.filter((validation) => optedIn(validation) && validation.afterCoverage !== true && applies(validation)),
-        earlierPassed: (validation) => Boolean(earlierOf(validation)) })
+        earlierPassed: (validation) => Boolean(earlierOf(validation)),
+        configuration: ((coverageFiles, fallbacks) => (path) => coverageFiles.has(path) || matches(path, fallbacks))(
+          coverageConfigurationPaths(root), fallbackPathsOf(runtime)) })
       : null;
     // The coverage the reused tests keep, for the coverage check of this run.
     // Two selected ids of one file share its report entries, so each entry is kept once, by its report id.

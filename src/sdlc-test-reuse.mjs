@@ -1,6 +1,6 @@
 // The per-test coverage a passed pre-merge gate records for the next gate run at a later head (#778). A later run reuses
 // a selected test's passed result and coverage only when the change cannot affect it: every changed path is a selected
-// test's own file or a file an earlier selected test covered, and that test's coverage misses every changed path. Any
+// test's own file or a file an earlier selected test covered or read, no configuration file changed, and that test's coverage and reads miss every changed path. Any
 // doubt reruns every selected test, so a reuse never skips a check the gate cannot establish. The record is written only
 // when the selection checks of a gate on a clean tree pass and every applicable opted-in validation passed (a later
 // project provider may still fail the gate), and only within MAX_TEST_REUSE_BYTES; every other outcome removes it.
@@ -12,7 +12,8 @@ import { testIdPath } from "./sdlc-test-selection.mjs";
 export const TEST_REUSE_FILE = "test-reuse.json";
 /** The largest record written or read. A larger record is not written (and not read), so the next run reuses nothing. */
 export const MAX_TEST_REUSE_BYTES = 32 * 1024 * 1024;
-const HEAD_SHA = /^[0-9a-f]{40}$/;
+/** A commit id: SHA-1 (40 hex digits) or SHA-256 (64). */
+const HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** The record path of one gate's key (an issue number, or `full`). */
 export function testReusePath(root, key) {
@@ -97,11 +98,13 @@ export function readTestReuse(root, key) {
  * `untraced`, `changedSince`),
  * `record` the record of that earlier gate, `current` the steering and spec hashes now, `earlierSelection` the earlier
  * gate's selection, `optedIn` the applicable validations that run the selected tests (other than `afterCoverage` ones),
- * and `earlierPassed(validation)` whether each one's earlier result would be carried apart from its declared
- * dependencies. Returns `{ fromHeadSha, run, reused: [{ test, fromHeadSha }], rerun: [{ test, reason }], doubt }`: `run`
+ * `earlierPassed(validation)` whether each one's earlier result would be carried apart from its declared
+ * dependencies, and `configuration(path)` whether a changed path configures how tests or their coverage run (the
+ * coverage command's own configuration and files, and `selection.fallbackPaths`). Returns `{ fromHeadSha, run, reused: [{ test, fromHeadSha }], rerun: [{ test, reason }], doubt }`: `run`
  * lists the tests to run again, and `doubt` names why every selected test runs again (null when a plan reuses on evidence).
  */
-export function planTestReuse({ carry, record, current, earlierSelection, selectedTests, optedIn = [], earlierPassed = () => false }) {
+export function planTestReuse({ carry, record, current, earlierSelection, selectedTests, optedIn = [], earlierPassed = () => false,
+  configuration = () => false }) {
   const fromHeadSha = carry?.fromHeadSha ?? null;
   const everything = (doubt) => ({ fromHeadSha, run: [...selectedTests], reused: [],
     rerun: selectedTests.map((test) => ({ test, reason: doubt })), doubt });
@@ -111,17 +114,22 @@ export function planTestReuse({ carry, record, current, earlierSelection, select
   if (earlierSelection?.mode !== "selected" || earlierSelection.rejection) return everything("earlier_selection_not_checked");
   const unearned = optedIn.find((validation) => !earlierPassed(validation));
   if (unearned) return everything(`earlier_validation_not_carried: ${unearned.id}`);
+  // A changed configuration file, lockfile or coverage command file may change how every test runs or how its coverage
+  // was collected, whether or not a test imports it, so every selected test runs again (AC4).
+  const configured = carry.paths.find((path) => configuration(path));
+  if (configured !== undefined) return everything(`configuration_changed: ${configured}`);
   const recorded = (test) => {
     const entry = Object.hasOwn(record.tests, test) ? record.tests[test] : null;
     return entry && Array.isArray(entry.report) ? entry : null;
   };
-  // A changed path is known when it is a selected test's own file or a file an earlier selected test covered. The
-  // documentation and version-only files changed since (`carry.untraced`) must be known too: no carry counts them, but a
-  // test may read one as data, which no coverage line shows, so an unplaced one reruns every selected test (AC4).
+  // A changed path is known when it is a selected test's own file or a file an earlier selected test covered or read.
+  // The documentation and version-only files changed since (`carry.untraced`) must be known too: no carry counts them,
+  // but a test may read one as data, so an unplaced one reruns every selected test (AC4). Only a file a report names
+  // exactly places a path; a path under a directory a test listed reruns that test but is not placed by it.
   const selectedFiles = new Set(selectedTests.map(testIdPath).filter((file) => file !== null));
   const covered = new Set(selectedTests.flatMap((test) => {
     const entry = recorded(test);
-    return entry ? entry.report.flatMap((item) => Object.keys(item?.lines ?? {})) : [];
+    return entry ? entry.report.flatMap(dependencyFiles) : [];
   }));
   const unknown = [...carry.paths, ...(carry.untraced ?? [])].find((path) => !selectedFiles.has(path) && !covered.has(path));
   if (unknown !== undefined) return everything(`unknown_changed_path: ${unknown}`);

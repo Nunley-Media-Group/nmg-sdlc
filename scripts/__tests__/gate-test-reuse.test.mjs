@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { testReusePath } from '../../src/sdlc-test-reuse.mjs';
-import { CHILD_PROCESS_MARKER_ENV, FILE_READS_LOG_ENV, jestArguments, main as coverageMain, runJest } from '../jest-per-test-coverage.mjs';
+import { CHILD_PROCESS_MARKER_ENV, FILE_READS_LOG_ENV, jestArguments, main as coverageMain, readPaths, runJest, toolFiles } from '../jest-per-test-coverage.mjs';
 
 const scriptsDir = fileURLToPath(new URL('..', import.meta.url));
 const repoDir = path.dirname(scriptsDir);
@@ -390,6 +390,11 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     ['checks a file through statSync', `process.stdout.write(String(require("node:fs").statSync(${JSON.stringify('PROBE')}).isFile()))`, 'true'],
     ['checks a file through fs.promises.access', `require("node:fs/promises").access(${JSON.stringify('PROBE')}).then(()=>process.stdout.write("a"))`, 'a'],
     ['lists its directory through readdirSync', `const path=require("node:path");process.stdout.write(String(require("node:fs").readdirSync(path.dirname(${JSON.stringify('PROBE')})).length>0))`, 'true', true],
+    ['resolves a file through realpathSync.native', `process.stdout.write(String(require("node:fs").realpathSync.native(${JSON.stringify('PROBE')}).length>0))`, 'true'],
+    ['resolves a file through fs.promises.realpath', `require("node:fs/promises").realpath(${JSON.stringify('PROBE')}).then(()=>process.stdout.write("rp"))`, 'rp'],
+    ['watches a file through watchFile', `const fs=require("node:fs");fs.watchFile(${JSON.stringify('PROBE')},()=>{});fs.unwatchFile(${JSON.stringify('PROBE')});process.stdout.write("w")`, 'w'],
+    ['reads a file through new fs.ReadStream', `const fs=require("node:fs");new fs.ReadStream(${JSON.stringify('PROBE')}).on("close",()=>process.stdout.write("s")).resume()`, 's'],
+    ['reads a file through a symbolic link outside its directory, whose real path is recorded', `const fs=require("node:fs"),l=${JSON.stringify('PROBE')}+".link";fs.symlinkSync(${JSON.stringify('PROBE')},l);fs.readFileSync(l);fs.rmSync(l);process.stdout.write("y")`, 'y'],
     ['lists its directory through fs.promises.opendir', `const path=require("node:path");require("node:fs/promises").opendir(path.dirname(${JSON.stringify('PROBE')})).then((d)=>d.close()).then(()=>process.stdout.write("l"))`, 'l', true],
   ])('@SCN004 has the repository coverage command record a file a test %s, so its report names the file it read', (_name, code, output, directory = false) => {
     const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
@@ -422,6 +427,32 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(run.stdout).toBe(output);
     expect(fs.existsSync(marker)).toBe(true);
   }, TIMEOUT);
+
+  it('@SCN004 has the repository coverage command refuse a read it can record neither in the reads log nor as a marker, so the test fails', () => {
+    const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-closed-'));
+    roots.push(dir);
+    const read = path.join(dir, 'source.mjs');
+    fs.writeFileSync(read, 'export {};\n');
+    const run = spawnSync(process.execPath, ['--require', probe, '-e', `require("node:fs").readFileSync(${JSON.stringify(read)});process.stdout.write("read")`],
+      { encoding: 'utf8', env: { ...process.env, [FILE_READS_LOG_ENV]: path.join(dir, 'gone', 'reads.log'), [CHILD_PROCESS_MARKER_ENV]: path.join(dir, 'gone', 'marker') } });
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).toBe('');
+    expect(run.stderr).toContain('cannot be recorded');
+  }, TIMEOUT);
+
+  it('@SCN004 has the repository coverage command read a lost reads log, a path under .git and the repository root as unknown reads', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-log-'));
+    roots.push(dir);
+    const log = path.join(dir, 'reads.log');
+    expect(readPaths(log)).toBeNull();
+    fs.writeFileSync(log, `${path.join(repoDir, 'src', 'data.mjs')}\n`);
+    expect(readPaths(log)).toEqual(['src/data.mjs']);
+    fs.appendFileSync(log, `${path.join(repoDir, '.git', 'HEAD')}\n`);
+    expect(readPaths(log)).toBeNull();
+    fs.writeFileSync(log, `${path.join(repoDir, '.gitignore')}\n`);
+    expect(readPaths(log)).toEqual(['.gitignore']);
+  });
 
   it.each([
     ['starts no child process', 'process.stdout.write("none")', false, 'none'],
@@ -471,7 +502,13 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
         fs.writeFileSync(path.join(option('coverageDirectory'), 'coverage-final.json'), '{}');
         return { status: 0, stdout: '', stderr: '' };
       };
-      coverageMain(['scripts/__tests__/spawns.test.mjs', 'scripts/__tests__/quiet.test.mjs', 'scripts/__tests__/lists.test.mjs'], { run: (file, tmp) => runJest(file, tmp, fakeJest) });
+      // Every test but `lost` has the reads log the setup file creates as it loads; `lost` lost it, so its reads are unknown.
+      const runFake = (program, args, options) => {
+        if (!args.at(-1).includes('lost') && options.env[FILE_READS_LOG_ENV]) fs.appendFileSync(options.env[FILE_READS_LOG_ENV], '');
+        return fakeJest(program, args, options);
+      };
+      coverageMain(['scripts/__tests__/spawns.test.mjs', 'scripts/__tests__/quiet.test.mjs', 'scripts/__tests__/lists.test.mjs',
+        'scripts/__tests__/lost.test.mjs'], { run: (file, tmp) => runJest(file, tmp, runFake) });
     } finally {
       write.mockRestore();
       if (saved === undefined) delete process.env.NMG_SDLC_COVERAGE_DEPENDENCIES; else process.env.NMG_SDLC_COVERAGE_DEPENDENCIES = saved;
@@ -480,10 +517,14 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     process.exitCode = savedExitCode;
     const report = JSON.parse(written.join(''));
     expect(report.tests.map((test) => [test.id, test.dependenciesKnown, test.reads])).toEqual([
-      ['scripts/__tests__/spawns.test.mjs', reported ? false : undefined, undefined],
-      ['scripts/__tests__/quiet.test.mjs', reported ? true : undefined, reported ? ['src/data.mjs'] : undefined],
+      ['scripts/__tests__/spawns.test.mjs', reported ? false : undefined, reported ? toolFiles() : undefined],
+      // The command's own files are among every test's reads, so a change to them reruns every test (#778).
+      ['scripts/__tests__/quiet.test.mjs', reported ? true : undefined, reported ? [...toolFiles(), 'src/data.mjs'].sort() : undefined],
       ['scripts/__tests__/lists.test.mjs', reported ? false : undefined, undefined],
+      ['scripts/__tests__/lost.test.mjs', reported ? false : undefined, undefined],
     ]);
+    if (reported) expect(toolFiles()).toEqual(expect.arrayContaining(['scripts/jest-per-test-coverage.mjs', 'scripts/jest-child-process-probe.cjs',
+      'scripts/jest-resolve-probe.cjs', 'scripts/jest.config.mjs', 'scripts/test-coverage.mjs', 'scripts/package-lock.json']));
   }, TIMEOUT);
 
   it('@SCN004 keeps a passing gate passing when its record cannot be written, and the next run reuses nothing', async () => {
@@ -501,7 +542,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(ranWith(root)).toEqual(TWO);
   }, TIMEOUT);
 
-  it('@SCN004 runs every selected test again when a changed file is unknown to the report', async () => {
+  it('@SCN004 runs every selected test again when a configuration file (a selection fallback path) changed', async () => {
     const root = await gatedProject({ selection: { docPaths: ['docs/**'], fallbackPaths: ['config/**'] } });
     expect((await verify(root)).ceiling).toBeNull();
     reset(root);
@@ -509,7 +550,29 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     const second = await verify(root, { verificationRunId: 'run-2' });
     expect(second.ceiling).toBeNull();
     expect(ranWith(root)).toEqual(TWO);
-    expect(second.selection.reuse).toMatchObject({ reused: [], doubt: 'unknown_changed_path: config/x.json' });
+    expect(second.selection.reuse).toMatchObject({ reused: [], doubt: 'configuration_changed: config/x.json' });
+  }, TIMEOUT);
+
+  it('@SCN004 runs every selected test again when a file of the coverage command changed, even while a selected test imports it', async () => {
+    // The coverage command is a repository file that steering/test-coverage.json names.
+    const root = await project({ baseline: { 'tests/other.test.js': '// other\n', 'tools/coverage.cjs': `process.argv.splice(1, 1);${COVERAGE_BY_ID}\n`,
+      'steering/test-coverage.json': `${JSON.stringify({ version: 1, suite: { program: process.execPath, args: ['-e', '0'] },
+        coverage: { program: process.execPath, args: ['tools/coverage.cjs'] } }, null, 2)}\n` } });
+    change(root, 'src/a.mjs', 'a();\n');
+    change(root, 'src/b.mjs', 'b();\n');
+    answer = { mode: 'selected', tests: TWO, surfaces: ['app'] };
+    // tests/app.test.js imports the coverage command's own file in-process, so the report knows that file.
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1', 'tools/coverage.cjs:1']), testEntry('tests/other.test.js', ['src/b.mjs:1'])],
+      ['src/a.mjs:1', 'src/b.mjs:1', 'tools/coverage.cjs:1']);
+    expect((await verify(root)).ceiling).toBeNull();
+    expect(coverageArgs(root)).toEqual(TWO);
+    reset(root);
+    change(root, 'tools/coverage.cjs', `process.argv.splice(1, 1);${COVERAGE_BY_ID};0\n`);
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(ranWith(root)).toEqual(TWO);
+    expect(coverageArgs(root)).toEqual(TWO);
+    expect(second.selection.reuse).toMatchObject({ reused: [], doubt: 'configuration_changed: tools/coverage.cjs' });
   }, TIMEOUT);
 
   it.each([
@@ -541,7 +604,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     roots.push(root);
     fs.mkdirSync(path.join(root, 'scripts', '__tests__'), { recursive: true });
     fs.mkdirSync(path.join(root, 'src'));
-    for (const name of ['jest-per-test-coverage.mjs', 'jest-child-process-probe.cjs', 'plugin-controller-path.mjs', 'test-coverage.mjs',
+    for (const name of ['jest-per-test-coverage.mjs', 'jest-child-process-probe.cjs', 'jest-resolve-probe.cjs', 'plugin-controller-path.mjs', 'test-coverage.mjs',
       'jest.config.mjs', 'jest-global-setup.mjs', 'jest-global-teardown.mjs', 'package.json']) fs.copyFileSync(path.join(scriptsDir, name), path.join(root, 'scripts', name));
     fs.copyFileSync(path.join(repoDir, 'src', 'test-coverage.mjs'), path.join(root, 'src', 'test-coverage.mjs'));
     // A junction needs no symlink privilege on Windows; elsewhere the type is ignored.
@@ -552,15 +615,32 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     fs.writeFileSync(path.join(root, 'scripts/__tests__/spawns.test.mjs'), "import { it, expect } from '@jest/globals';\nimport { spawnSync } from 'node:child_process';\n"
       + "it('spawns', () => { expect(spawnSync(process.execPath, ['-e', '0']).status).toBe(0); });\n");
     fs.writeFileSync(path.join(root, 'scripts/__tests__/quiet.test.mjs'), "import { it, expect } from '@jest/globals';\nit('quiet', () => { expect(1).toBe(1); });\n");
+    // `resolves` only resolves a file and loads a JSON module, which Jest reads through its own file system; `missing`
+    // resolves a relative file that does not exist, which no path list can name.
+    fs.writeFileSync(path.join(root, 'src', 'config.json'), '{"data":1}\n');
+    fs.writeFileSync(path.join(root, 'src', 'shape.json'), '{"shape":1}\n');
+    fs.writeFileSync(path.join(root, 'scripts/__tests__/resolves.test.mjs'), "import { it, expect } from '@jest/globals';\nimport { createRequire } from 'node:module';\n"
+      + "const require = createRequire(import.meta.url);\n"
+      + "it('resolves', () => { expect(require.resolve('../../src/config.json')).toContain('config.json'); expect(require('../../src/shape.json').shape).toBe(1); });\n");
+    fs.writeFileSync(path.join(root, 'scripts/__tests__/missing.test.mjs'), "import { it, expect } from '@jest/globals';\nimport { createRequire } from 'node:module';\n"
+      + "it('missing', () => { expect(() => createRequire(import.meta.url).resolve('../../src/none.json')).toThrow(); });\n");
     const run = spawnSync(process.execPath, ['scripts/jest-per-test-coverage.mjs', 'scripts/__tests__/spawns.test.mjs', 'scripts/__tests__/quiet.test.mjs',
-      'scripts/__tests__/reads.test.mjs'], { cwd: root, encoding: 'utf8', env: { ...process.env, NMG_SDLC_COVERAGE_DEPENDENCIES: '1' } });
+      'scripts/__tests__/reads.test.mjs', 'scripts/__tests__/resolves.test.mjs', 'scripts/__tests__/missing.test.mjs'],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, NMG_SDLC_COVERAGE_DEPENDENCIES: '1' } });
     expect(run.status).toBe(0);
     const report = JSON.parse(run.stdout);
     expect(report.tests.map((test) => [test.id, test.dependenciesKnown])).toEqual([
       ['scripts/__tests__/spawns.test.mjs', false],
       ['scripts/__tests__/quiet.test.mjs', true],
       ['scripts/__tests__/reads.test.mjs', true],
+      ['scripts/__tests__/resolves.test.mjs', true],
+      ['scripts/__tests__/missing.test.mjs', false],
     ]);
+    const resolvedReads = report.tests.find((test) => test.id === 'scripts/__tests__/resolves.test.mjs').reads;
+    expect(resolvedReads).toEqual(expect.arrayContaining(['src/config.json', 'src/shape.json']));
+    // The coverage command's own files are among every test's reads, so a change to them reruns every test.
+    expect(report.tests.find((test) => test.id === 'scripts/__tests__/quiet.test.mjs').reads)
+      .toEqual(expect.arrayContaining(['scripts/jest-per-test-coverage.mjs', 'scripts/jest-child-process-probe.cjs', 'scripts/jest-resolve-probe.cjs']));
     // The source read as text is among the reads of the test that read it, and of no other test.
     const readsOf = Object.fromEntries(report.tests.map((test) => [test.id, test.reads ?? []]));
     expect(readsOf['scripts/__tests__/reads.test.mjs']).toContain('src/data.mjs');
@@ -609,6 +689,22 @@ describe('@SCN005 reused coverage is checked as strictly as a full run (#778 AC5
     expect(second.ceiling).not.toBeNull();
     expect(byId(second)['unit.tests'].effectiveStatus).toBe('failed');
     expect(second.selection.rejection).toMatchObject({ reasonCode: 'selection_uncovered', uncovered: ['docs/guide.mjs:1'] });
+  }, TIMEOUT);
+
+  it('@SCN005 checks a changed line by the non-blank-line rule when this run\'s report has no executable lines but the record has them', async () => {
+    const root = await gatedProject();
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    // The fresh report of this run names no executable lines, so the recorded set, which cannot speak for the changed
+    // src/a.mjs, does not exempt its unhit changed line.
+    change(root, 'src/a.mjs', 'a2();\nmore();\n');
+    fs.writeFileSync(path.join(root, 'coverage-report.json'), JSON.stringify({ version: 1,
+      tests: [testEntry('tests/app.test.js', ['src/a.mjs:1']), testEntry('tests/other.test.js', ['src/b.mjs:1'])] }));
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.selection.reuse).toMatchObject({ doubt: null, run: ['tests/app.test.js'] });
+    expect(coverageArgs(root)).toEqual(['tests/app.test.js']);
+    expect(second.ceiling).not.toBeNull();
+    expect(second.selection.rejection).toMatchObject({ reasonCode: 'selection_uncovered', uncovered: ['src/a.mjs:2'] });
   }, TIMEOUT);
 
   it('@SCN005 passes when the rerun test hits the changed line of a file only a reused hit knew', async () => {

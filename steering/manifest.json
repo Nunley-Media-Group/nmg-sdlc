@@ -600,7 +600,8 @@
       "steering/manifest.json",
       "steering/extensions/**",
       "src/*.d.mts",
-      "scripts/jest-child-process-probe.cjs"
+      "scripts/jest-child-process-probe.cjs",
+      "scripts/jest-resolve-probe.cjs"
     ],
     "coveragePaths": [
       "src/**/*.mjs",
