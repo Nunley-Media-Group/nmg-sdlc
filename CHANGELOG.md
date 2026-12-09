@@ -16,6 +16,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 - After a passed pre-merge gate, a later gate reruns only the checks a small fix can affect: a passed result is carried per validation from what that validation declares (its `changed_paths` condition and its surfaces' `sources`), a changed `fallbackPaths` file stops only the carries that depend on it, and each selected test is reused at the head it passed at unless the change touches its file or a file it covered, with the report naming every rerun's reason, and any doubt reruns every selected test (a test that starts a child process or worker thread, whose coverage cannot show what it runs, is never reused); the README and `references/steering-schema.md` state these rules and what a project declares to benefit (#778)
 
+## [4.59.0] - 2026-12-09
+
+### Changed
+
+- The `/sdlc-execute` Safe actions name no container or Kubernetes runtime: the runtime example starts or restarts the runtime that the project's steering names, with the start command it gives, and a supervisor without steering finds the runtime from the project's own files or active context rather than starting or switching to another (#776)
+
 ## [4.58.0] - 2026-12-09
 
 ### Added
