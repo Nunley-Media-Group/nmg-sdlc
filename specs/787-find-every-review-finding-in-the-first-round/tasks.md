@@ -61,3 +61,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #787 | 2026-12-09 | Initial tasks |
+| #787 | 2026-12-09 | Simplified round cap and customized REVIEW.md handling (see design Change History) |

@@ -69,10 +69,11 @@ Feature: Find every review finding in the first round
 
   @SCN010
   Scenario: The controller stops at round 4
-    Given an execute run whose review hands back findings in round 4
-    When the controller reads the handoff
+    Given an execute run whose verify review has handed back findings three times in a row
+    When the controller reads a fourth review handoff with findings
     Then the run stops with "review_not_converging" naming each round's classes
     And no implement repair is dispatched
+    And a new execute run for the issue counts from round 1
 
   @SCN011
   Scenario: The review phase runs on the review model entry
@@ -121,10 +122,11 @@ Feature: Find every review finding in the first round
       | state                               | status     | proposal                                   |
       | absent                              | absent     | a hydrated file                            |
       | the 4.59.0 template unchanged       | stock      | a hydrated replacement                     |
-      | the project's own without the rules | customized | an additive edit adding the missing rules  |
+      | the project's own without the rules | customized | suggestions only, with nothing written     |
 
   @SCN016
-  Scenario: An additive patch never drops a project line
-    Given a customized REVIEW.md and a proposed edit that removes a project line
-    When "sdlc-review-md.mjs patch" runs
-    Then it is refused and REVIEW.md is unchanged
+  Scenario: A customized REVIEW.md is never edited
+    Given a customized REVIEW.md without the managed rules and with the "plus N similar" sentence
+    When "sdlc-review-md.mjs detect" runs
+    Then it lists each missing rule's template text and the superseded sentence's line
+    And no sdlc-review-md command writes the customized file
