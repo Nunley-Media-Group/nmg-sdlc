@@ -22,7 +22,7 @@ The hooks module runs each stage as a background subagent named `nmg-sdlc:execut
 
 Only the stage workers push to an issue branch. Nothing pushes to a delivery branch except the stage workers the controller starts: a session's own pull-request auto-fix, a reviewer bot's suggested commit, or a fix by hand would move the head under the controller and void the evidence the gate checked. Never push to it from this session, and never let a session's pull-request auto-fix act on it.
 
-A `redispatch` decision uses the `repair` entry (`nmg-sdlc:execute-repair`) with the same agent file as the stage it re-runs. The controller sends each worker the full inlined workflow as its spawn prompt, so the agent file only sets the worker's role and handoff contract. The stage's model and effort come from `steering/sdlc-models.json`, and its permission mode from `NMG_SDLC_WORKER_PERMISSION_MODE` (default `auto`).
+A `redispatch` decision uses the `repair` entry (`nmg-sdlc:execute-repair`) with the same agent file as the stage it re-runs, except in the verify review phase: a redispatched review keeps the `review` entry and runs as `nmg-sdlc:execute-verify`, so a re-review is never held to a lower effort than the first. The controller sends each worker the full inlined workflow as its spawn prompt, so the agent file only sets the worker's role and handoff contract. The stage's model and effort come from `steering/sdlc-models.json`, and its permission mode from `NMG_SDLC_WORKER_PERMISSION_MODE` (default `auto`).
 
 ## Start
 

@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runExecute, stageEffort, stageModel, VALID_STEPS, WORKER_PERMISSION_MODES, workerPermissionMode } from '../sdlc-execute.mjs';
+import { runExecute, stageEffort, stageModel, validateHandoff, VALID_STEPS, WORKER_PERMISSION_MODES, workerPermissionMode } from '../sdlc-execute.mjs';
+import { defectClasses } from '../sdlc-review.mjs';
 import { validateHostRequest } from '../../src/execute-host.mjs';
 import { packageRoot } from '../../src/sdlc-workflows.mjs';
 import { STAGE_MODEL_DEFAULTS, StageModelsError, validateStageModels } from '../sdlc-models.mjs';
@@ -749,5 +750,75 @@ describe('@SCN010 The controller stops a review that has not converged (#787 AC1
     stopAt[0] = reviews + 3;
     expect(f.execute('#42')).toMatchObject({ status: 0 });
     expect(f.state.starts.filter((entry) => entry.step === 'implement')).toHaveLength(3);
+  });
+
+  // A review hand-back with one blocking finding of the given class.
+  const handBack = (args, count, defect) => {
+    args.passReview('findings');
+    return { status: 'failed', next: 'implement', phase: 'review', reasonCode: 'review_findings',
+      summary: `review ${count} still finds a defect`, findings: [{ id: 'F1', severity: 'blocking', lens: 'correctness',
+        files: ['src/app.js'], summary: 'a defect', class: defect }] };
+  };
+
+  it('resets the count when a review passes in the run, so three more hand-backs after a failed gate do not stop it', () => {
+    const f = fixture();
+    let reviews = 0;
+    let gates = 0;
+    let repairs = 0;
+    f.setWorker((args) => {
+      if (args.step === 'implement') {
+        fs.appendFileSync(path.join(f.root, 'helper.py'), `# repair ${repairs += 1}\n`);
+        args.publish(`fix: repair ${repairs} for #42`);
+        return { status: 'passed', next: 'verify' };
+      }
+      if (args.step === 'verify' && args.prompt.includes('Verify phase: gate.') && gates++ === 0) {
+        return { status: 'failed', next: 'implement', reasonCode: 'tests_failed', summary: 'the gate failed', artifacts: [] };
+      }
+      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phasedWorker()(args);
+      reviews += 1;
+      // Reviews 1-3 and 5-7 hand back findings; review 4 passes before the failed gate, review 8 passes before delivery.
+      if (reviews % 4 === 0) {
+        // The fixture stops a run after ten dispatches; this run makes more, all with progress.
+        f.state.prompts.length = 0;
+        return phasedWorker()(args);
+      }
+      return handBack(args, reviews, `class ${reviews}`);
+    });
+
+    const outcome = f.execute('#42');
+
+    expect(outcome.stderr).not.toContain('review_not_converging');
+    expect(outcome).toMatchObject({ status: 0 });
+    expect(reviews).toBe(8);
+  });
+
+  it('counts a review hand-back the supervisor answers with a redispatch, and stops the fourth', () => {
+    const f = fixture();
+    let reviews = 0;
+    f.setWorker((args) => {
+      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phasedWorker()(args);
+      reviews += 1;
+      // A guard: a controller that never counts the redispatched reviews would loop; the sixth review passes instead.
+      if (reviews > 5) return phasedWorker()(args);
+      return handBack(args, reviews, `class ${reviews}`);
+    });
+    const supervise = (report) => (report.kind === 'stage' && report.handoff?.reasonCode === 'review_findings'
+      ? { action: 'redispatch', text: 'review again' } : { action: report.kind === 'stage' ? 'accept' : 'continue' });
+
+    const stopped = f.execute('#42', { supervise });
+
+    expect(stopped.status).toBe(1);
+    expect(stopped.stderr).toMatch(/review_not_converging: round 4: round 1 \([0-9a-f]{12}\): class 1; .*round 4 \([0-9a-f]{12}\): class 4/);
+    expect(reviews).toBe(4);
+  });
+
+  it('refuses a review hand-back whose findings are not a list as handoff_invalid, and reads them as no class', () => {
+    const handoff = { schemaVersion: 1, issue: 42, step: 'verify', phase: 'review', status: 'failed', intervention: false,
+      summary: 'review found defects', artifacts: [], next: 'implement', reasonCode: 'review_findings' };
+    expect(validateHandoff({ ...handoff, findings: [] })).toMatchObject({ findings: [] });
+    for (const findings of [{ F1: 'a defect' }, 'F1 a defect', null]) {
+      expect(() => validateHandoff({ ...handoff, findings })).toThrow('handoff_invalid');
+      expect(defectClasses(findings)).toEqual([]);
+    }
   });
 });

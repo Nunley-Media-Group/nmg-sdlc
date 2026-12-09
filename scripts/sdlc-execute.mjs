@@ -175,7 +175,9 @@ export function validateHandoff(input) {
     || !Array.isArray(value.artifacts) || !value.artifacts.every((item) => typeof item === 'string')
     || (value.next !== null && typeof value.next !== 'string')
     || (value.reasonCode !== null && typeof value.reasonCode !== 'string')
-    || (Object.hasOwn(value, 'justifiedTests') && !validJustifiedTests(value.justifiedTests))) {
+    || (Object.hasOwn(value, 'justifiedTests') && !validJustifiedTests(value.justifiedTests))
+    // A review hand-back lists its findings; anything but a list is malformed, never read as no findings (#787).
+    || (Object.hasOwn(value, 'findings') && !Array.isArray(value.findings))) {
     throw new Error('handoff_invalid');
   }
   return value;
@@ -1685,6 +1687,22 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         // Every outcome stops the finished stage's worker before the next worker spawns or the run stops.
         dispose(agentId);
         if (decision?.action === 'halt') throw new Error(`supervisor_halt: ${decision.text}`);
+        // Every review hand-back is counted here, before any decision branch, so a supervised redispatch counts too:
+        // a passed review clears the count, and a review that still finds defects at the cap stops the run (#787 AC10).
+        if (step === 'verify' && handoff?.phase === 'review') {
+          if (handoff.status === 'passed') reviewRounds.length = 0;
+          else if (handoff.status === 'failed' && handoff.reasonCode === 'review_findings') {
+            const head = checkout(at, run).head;
+            reviewRounds.push({ head, classes: defectClasses(handoff.findings) });
+            if (reviewRounds.length >= MAX_REVIEW_ROUNDS) {
+              const diagnosis = reviewRoundsDiagnosis(reviewRounds);
+              recordFailure({ step, head, reasonCode: 'review_not_converging',
+                summary: `round ${reviewRounds.length} of the review in this run still finds defects; the repair has not converged (${diagnosis})`,
+                artifacts: handoff.artifacts });
+              throw new Error(`review_not_converging: round ${reviewRounds.length}: ${diagnosis}`);
+            }
+          }
+        }
         if (decision?.action === 'redispatch') {
           if (handoff && handoff.status !== 'passed') {
             recordFailure({ step, head: checkout(at, run).head, reasonCode: handoff.reasonCode ?? 'failed',
@@ -1723,7 +1741,6 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             if (after.branch !== current.branch || !reviewCurrent(at, run, issue, after.head)) throw new Error('review_handoff_unproven');
             needsImplement = false;
             failure = null;
-            reviewRounds.length = 0;
             // A review settled in place reports its repair on the gate step below, not as a passed review (#791).
             const settled = readReview(at, issue);
             if (settled?.status !== 'findings' || !settled.settledAt) output.push(`#${issue}: review passed`);
@@ -1824,17 +1841,6 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         }
         if (handoff.status === 'blocked' || handoff.intervention) {
           throw new Error(`${handoff.reasonCode ?? 'intervention_required'}: ${handoff.summary}; preserved ${handoff.artifacts.join(', ')}`);
-        }
-        // A review that still finds defects at the round cap has not converged: no further repair is dispatched (#787 AC10).
-        if (reviewed && handoff.status === 'failed' && handoff.reasonCode === 'review_findings') {
-          reviewRounds.push({ head: after.head, classes: defectClasses(handoff.findings) });
-          if (reviewRounds.length >= MAX_REVIEW_ROUNDS) {
-            const diagnosis = reviewRoundsDiagnosis(reviewRounds);
-            recordFailure({ step, head: after.head, reasonCode: 'review_not_converging',
-              summary: `round ${reviewRounds.length} of the review in this run still finds defects; the repair has not converged (${diagnosis})`,
-              artifacts: handoff.artifacts });
-            throw new Error(`review_not_converging: round ${reviewRounds.length}: ${diagnosis}`);
-          }
         }
         recordFailure({ step, head: after.head, reasonCode: handoff.reasonCode ?? 'failed',
           summary: handoff.summary, artifacts: handoff.artifacts });

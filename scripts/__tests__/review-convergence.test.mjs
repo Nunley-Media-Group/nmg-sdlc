@@ -306,6 +306,22 @@ describe('@SCN008 A missed finding marks the review as not converging', () => {
       .toContain('- **F2** [major, test-quality] F2 summary (files: src/app.js); class: untracked test dependency; sweep: searched src/ for F2: nothing new; confidence: high; origin: missed');
   });
 
+  it('sends a not-converging review of minor findings to implement, never to repair in place', () => {
+    const cwd = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'minor')]; });
+    expect(finalize(cwd).handoff).toMatchObject({ repairInPlace: ['F1'] });
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair');
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F2', 'minor', { origin: 'missed' })]; });
+
+    const outcome = finalize(cwd);
+
+    expect(outcome.handoff).toMatchObject({ status: 'failed', next: 'implement', convergence: { notConverging: true } });
+    expect(Object.hasOwn(outcome.handoff, 'repairInPlace')).toBe(false);
+    expect(Object.hasOwn(readJson(cwd, RECORD), 'repairInPlace')).toBe(false);
+  });
+
   it('does not count a missed info note: the review converges and the note adds no class', () => {
     const cwd = project();
     init(cwd);

@@ -222,9 +222,9 @@ describe('@SCN014 command line branches, run in process', () => {
     const from = writeIn(dir, 'hydrated.md', HYDRATED);
     const target = path.join(dir, 'REVIEW.md');
     const write = fs.writeFileSync;
-    // The project's own file appears just before the exclusive create, after detect and the writer's own check.
+    // The project's own file appears while the temporary is written, after detect and the writer's own check.
     const racing = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
-      if (file === target && !fs.existsSync(target)) write(target, OWN);
+      if (String(file).includes('.REVIEW.md.') && !fs.existsSync(target)) write(target, OWN);
       return write(file, ...rest);
     });
     try {
@@ -234,5 +234,129 @@ describe('@SCN014 command line branches, run in process', () => {
     }
     expect(fs.readFileSync(target, 'utf8')).toBe(OWN);
     expect(fs.readdirSync(dir).sort()).toEqual(['REVIEW.md', 'hydrated.md']);
+  });
+});
+
+describe('@SCN014 a write that fails or races leaves REVIEW.md as it was', () => {
+  it('leaves no REVIEW.md, partial or whole, when the write fails midway', () => {
+    const dir = tempDir();
+    const from = writeIn(dir, 'hydrated.md', HYDRATED);
+    const write = fs.writeFileSync;
+    // A full disk: part of the text lands, then the write fails.
+    const failing = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, text, ...rest) => {
+      if (String(file).includes('.REVIEW.md.')) {
+        write(file, String(text).slice(0, 10), ...rest);
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      }
+      return write(file, text, ...rest);
+    });
+    const captured = io();
+    try {
+      expect(runCli(['ensure', '--from', from, '--root', dir], captured)).toBe(1);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(JSON.parse(captured.err())).toMatchObject({ ok: false, reasonCode: 'review_md_unwritable' });
+    expect(fs.readdirSync(dir).sort()).toEqual(['hydrated.md']);
+    expect(detectReviewMd(dir)).toEqual({ path: 'REVIEW.md', status: 'absent' });
+  });
+
+  it('creates the file on a filesystem without hard links, and still keeps a file that appeared first', () => {
+    const dir = tempDir();
+    const from = writeIn(dir, 'hydrated.md', HYDRATED);
+    const target = path.join(dir, 'REVIEW.md');
+    const noLinks = jest.spyOn(fs, 'linkSync').mockImplementation(() => { throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' }); });
+    try {
+      expect(ensureReviewMd(dir, { from })).toEqual({ path: 'REVIEW.md', status: 'created' });
+      expect(fs.readFileSync(target, 'utf8')).toBe(HYDRATED);
+
+      fs.rmSync(target);
+      const write = fs.writeFileSync;
+      const racing = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
+        if (String(file).includes('.REVIEW.md.') && !fs.existsSync(target)) write(target, OWN);
+        return write(file, ...rest);
+      });
+      try {
+        expect(ensureReviewMd(dir, { from })).toEqual({ path: 'REVIEW.md', status: 'present' });
+      } finally {
+        racing.mockRestore();
+      }
+    } finally {
+      noLinks.mockRestore();
+    }
+    expect(fs.readFileSync(target, 'utf8')).toBe(OWN);
+    expect(fs.readdirSync(dir).sort()).toEqual(['REVIEW.md', 'hydrated.md']);
+  });
+
+  it('refuses to replace a stock file edited after detection, and leaves the edit', () => {
+    const dir = tempDir();
+    const target = path.join(dir, 'REVIEW.md');
+    fs.copyFileSync(path.join(FIXTURES, 'template-4.59.0.md'), target);
+    const from = writeIn(dir, 'hydrated.md', HYDRATED);
+    const write = fs.writeFileSync;
+    // The person saves an edit while the replacement is being written.
+    const editing = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
+      if (String(file).includes('.REVIEW.md.')) fs.appendFileSync(target, 'Our own line.\n');
+      return write(file, ...rest);
+    });
+    const captured = io();
+    try {
+      expect(runCli(['ensure', '--from', from, '--root', dir, '--replace-stock'], captured)).toBe(1);
+    } finally {
+      editing.mockRestore();
+    }
+    expect(JSON.parse(captured.err())).toMatchObject({ ok: false, reasonCode: 'review_md_changed' });
+    expect(fs.readFileSync(target, 'utf8')).toBe(`${fs.readFileSync(path.join(FIXTURES, 'template-4.59.0.md'), 'utf8')}Our own line.\n`);
+    expect(fs.readdirSync(dir).sort()).toEqual(['REVIEW.md', 'hydrated.md']);
+  });
+
+  it('reports a file it cannot read as review_md_unreadable in check and detect', () => {
+    const dir = tempDir();
+    const candidate = writeIn(dir, 'candidate.md', HYDRATED);
+    writeIn(dir, 'REVIEW.md', OWN);
+    const read = fs.readFileSync;
+    const denied = jest.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) => {
+      if (file === candidate || file === path.join(dir, 'REVIEW.md')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return read(file, ...rest);
+    });
+    try {
+      for (const argv of [['check', '--file', candidate], ['detect', '--root', dir]]) {
+        const captured = io();
+        expect(runCli(argv, captured)).toBe(1);
+        expect(JSON.parse(captured.err())).toMatchObject({ ok: false, reasonCode: 'review_md_unreadable', message: 'EACCES' });
+      }
+    } finally {
+      denied.mockRestore();
+    }
+  });
+});
+
+describe('@SCN014 @SCN016 marker checks read only the file\'s own prose', () => {
+  it('refuses a hydrated file that keeps a rule marker but drops or rewords the rule under it', () => {
+    const root = tempDir();
+    const dropped = writeIn(root, 'dropped.md', HYDRATED.replace(RULES['every-instance'], '<!-- nmg-sdlc:rule every-instance -->'));
+    const reworded = writeIn(root, 'reworded.md', HYDRATED.replace(RULES.evidence, '<!-- nmg-sdlc:rule evidence -->\n- Cite things when convenient.'));
+    for (const [file, rule] of [[dropped, 'every-instance'], [reworded, 'evidence']]) {
+      const captured = io();
+      expect(runCli(['check', '--file', file], captured)).toBe(1);
+      expect(JSON.parse(captured.err())).toMatchObject({ reasonCode: 'review_md_rules_missing', rules: [rule] });
+    }
+    // The same rule rewrapped is the same rule.
+    const rewrapped = writeIn(root, 'rewrapped.md', HYDRATED.replace(RULES['every-instance'], RULES['every-instance'].replace(/\n\s+/g, ' ')));
+    expect(runCli(['check', '--file', rewrapped], io())).toBe(0);
+  });
+
+  it('suggests a rule whose marker a customized file only quotes in inline code', () => {
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), [
+      '# Rules', '', RULES.evidence, '', `We keep \`${RULES['every-instance'].split('\n')[0]}\` out of this file.`, '',
+    ].join('\n'));
+    expect(detectReviewMd(root)).toEqual({ path: 'REVIEW.md', status: 'customized', missingRules: [SUGGESTED[0]], supersededLines: [] });
+  });
+
+  it('passes a hydrated file that shows a hydrate marker inside fenced or inline code', () => {
+    const root = tempDir();
+    const shown = writeIn(root, 'shown.md', `${HYDRATED}\nThe template marks places with \`<!-- nmg-sdlc:hydrate key -->\`:\n\n\`\`\`markdown\n<!-- nmg-sdlc:hydrate path-bars -->\n\`\`\`\n`);
+    expect(runCli(['check', '--file', shown], io())).toBe(0);
   });
 });

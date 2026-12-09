@@ -23,8 +23,17 @@ ids that `detect` and `check` read, not placeholders.
    not state, and do not copy another project's file.
 2. Fill each marker. A marker whose source is empty is removed, and the section keeps its generic bullets.
 3. Keep the four sections (What Important means here, Cap the nits, Do not report, Always check) and both rule markers.
-4. Write the result to `.nmg-sdlc/plans/REVIEW.md` and run `node <plugin-root>/scripts/sdlc-review-md.mjs check --file
-   .nmg-sdlc/plans/REVIEW.md`. Fix every refusal the check names, then check again.
+4. Before proposing, read the result against "What a hydrated file must not do" below, because the plan is built in
+   native plan mode, which is read-only: nothing is written and no `check` runs until the person approves. Show the
+   full text in the plan as a fenced `markdown` block, and list these approved steps, in this order:
+   1. Write that exact text to `.nmg-sdlc/plans/REVIEW.md`.
+   2. Run `node <plugin-root>/scripts/sdlc-review-md.mjs check --file .nmg-sdlc/plans/REVIEW.md`.
+   3. Only when `check` passes, run `node <plugin-root>/scripts/sdlc-review-md.mjs ensure --from
+      .nmg-sdlc/plans/REVIEW.md --root .` (with `--replace-stock` for a stock file).
+
+   When `check` refuses the file after approval, `REVIEW.md` is left as it was: report the reason code it names, so
+   the next run of the command proposes a corrected file. Never edit the text after approval to make it pass, because
+   the person approved the text the plan showed.
 
 ## What a hydrated file must not do
 
@@ -33,7 +42,8 @@ ids that `detect` and `check` read, not placeholders.
   linking to it.
 - Use external links or any wording that summarizes repeated defects as a count. Every instance is reported with its
   `file:line`.
-- Drop, soften or reorder the every-instance and evidence rules. `check` refuses a file that lacks either rule marker
+- Drop, soften or reorder the every-instance and evidence rules. A rule counts only when its marker stands on a line of
+  its own, outside code, with the template's rule text under it; `check` refuses a file that lacks either rule
   with `review_md_rules_missing`, naming each one, because the next upgrade would otherwise report the file customized
   and propose the rules again.
 - Repeat project context that belongs in `CLAUDE.md`. `REVIEW.md` holds only the review-only rules.

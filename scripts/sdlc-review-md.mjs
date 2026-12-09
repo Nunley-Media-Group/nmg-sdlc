@@ -41,7 +41,10 @@ export const SUPERSEDED_TEXTS = Object.freeze([
 ]);
 const HYDRATE_MARKER = /<!--\s*nmg-sdlc:hydrate\b/;
 const LINK = /https?:\/\//g;
-const ruleMarker = (id) => new RegExp(`<!--\\s*nmg-sdlc:rule ${id}\\s*-->`);
+/** A managed rule's marker on a line of its own (leading and trailing spaces allowed). */
+const ruleMarkerLine = (id) => new RegExp(`^[ \\t]*<!--\\s*nmg-sdlc:rule ${id}\\s*-->[ \\t]*\\r?$`, 'gm');
+/** Text with every run of whitespace made one space, so a rewrapped rule still reads as the same rule. */
+const squash = (text) => String(text).replace(/\s+/g, ' ').trim();
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** A required section's heading, matched without regard to case (`## Always Check` is `## Always check`). */
 const sectionHeading = (name) => new RegExp(`^##[ \\t]+${escapeRegExp(name)}`, 'im');
@@ -56,7 +59,7 @@ const COMMAND_OPTIONS = Object.freeze({ detect: ['root'], check: ['file'], ensur
  * The text with every line inside a fenced code block (``` or ~~~) blanked to spaces, so headings, rule markers and
  * sentences in an example are never read as the file's own. Offsets and line numbers stay those of the original.
  */
-export function outsideFences(text) {
+function outsideFences(text) {
   let fence = null;
   return String(text).split('\n').map((line) => {
     const open = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
@@ -67,6 +70,40 @@ export function outsideFences(text) {
     if (open) { fence = open[1]; return line.replace(/[^\r]/g, ' '); }
     return line;
   }).join('\n');
+}
+
+/**
+ * The one Markdown scanner every marker, heading and sentence check reads (#787): the text with fenced code blocks
+ * (``` or ~~~) and inline code spans (a run of backticks to the next run of the same length) blanked to spaces, so an
+ * example or a quoted marker is never read as the file's own. Offsets and line numbers stay those of the original.
+ */
+export function markdownProse(text) {
+  return outsideFences(text).replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (span) => span.replace(/[^\r\n]/g, ' '));
+}
+
+/**
+ * The managed rules a file holds (#787): a rule counts only when its marker stands on a line of its own outside code,
+ * and the lines under it, through the next blank line, are the template's rule text (any whitespace between words).
+ */
+function presentRules(text, rules) {
+  const raw = String(text).replace(/\r\n/g, '\n');
+  const lines = raw.split('\n');
+  const prose = markdownProse(raw);
+  return new Set(MANAGED_RULES.filter((id) => [...prose.matchAll(ruleMarkerLine(id))].some((match) => {
+    const start = prose.slice(0, match.index).split('\n').length - 1;
+    const block = [];
+    for (let line = start; line < lines.length && lines[line].trim(); line += 1) block.push(lines[line]);
+    return squash(block.join('\n')) === squash(rules[id]);
+  })));
+}
+
+/** Reads a file as UTF-8; a failure to read is `review_md_unreadable`, never reported as a failure to write. */
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    throw new ReviewMdRefusal('review_md_unreadable', { file, message: error?.code ?? String(error?.message ?? error) });
+  }
 }
 
 /** A refusal names a stable reason code; nothing is written when one is raised. */
@@ -80,7 +117,7 @@ export class ReviewMdRefusal extends Error {
 }
 
 /** Each managed rule block of the template, verbatim: its marker line through the line before the next blank line. */
-export function templateRules(template = fs.readFileSync(TEMPLATE_PATH, 'utf8')) {
+export function templateRules(template = readText(TEMPLATE_PATH)) {
   const text = template.replace(/\r\n/g, '\n');
   return Object.fromEntries(MANAGED_RULES.map((id) => {
     const match = new RegExp(`^<!--\\s*nmg-sdlc:rule ${id}\\s*-->\\n(?:.+\\n?)*`, 'm').exec(text);
@@ -93,13 +130,14 @@ export function templateRules(template = fs.readFileSync(TEMPLATE_PATH, 'utf8'))
  * The first reason a hydrated file must not be written, or null when it may be (#787 FR6): a hydrate marker left, a
  * required section or managed rule missing outside fenced code, or a size or link limit passed.
  */
-export function reviewMdDefect(text) {
-  if (HYDRATE_MARKER.test(text)) return { reasonCode: 'review_md_placeholder', detail: { message: 'a hydrate marker is left: fill it from the project\'s own files' } };
-  const prose = outsideFences(text);
+export function reviewMdDefect(text, rules = templateRules()) {
+  const prose = markdownProse(text);
+  if (HYDRATE_MARKER.test(prose)) return { reasonCode: 'review_md_placeholder', detail: { message: 'a hydrate marker is left: fill it from the project\'s own files' } };
   const missing = REQUIRED_SECTIONS.filter((name) => !sectionHeading(name).test(prose));
   if (missing.length) return { reasonCode: 'review_md_sections_missing', detail: { missing } };
-  const rules = MANAGED_RULES.filter((id) => !ruleMarker(id).test(prose));
-  if (rules.length) return { reasonCode: 'review_md_rules_missing', detail: { rules } };
+  const present = presentRules(text, rules);
+  const missingRules = MANAGED_RULES.filter((id) => !present.has(id));
+  if (missingRules.length) return { reasonCode: 'review_md_rules_missing', detail: { rules: missingRules } };
   const bytes = Buffer.byteLength(text, 'utf8');
   if (bytes > MAX_REVIEW_MD_BYTES) return { reasonCode: 'review_md_too_large', detail: { bytes, limit: MAX_REVIEW_MD_BYTES } };
   const links = (text.match(LINK) ?? []).length;
@@ -112,7 +150,7 @@ export function readChecked(file) {
   let stat;
   try { stat = fs.lstatSync(file); } catch (error) { throw new ReviewMdRefusal('review_md_unreadable', { file, message: error.code ?? error.message }); }
   if (!stat.isFile() || stat.isSymbolicLink()) throw new ReviewMdRefusal('review_md_unreadable', { file, message: 'not a regular file' });
-  const text = fs.readFileSync(file, 'utf8');
+  const text = readText(file);
   const defect = reviewMdDefect(text);
   if (defect) throw new ReviewMdRefusal(defect.reasonCode, defect.detail);
   return text;
@@ -124,12 +162,13 @@ export function readChecked(file) {
  * and the text as the file has it. Fenced code is not read.
  */
 export function reviewMdSuggestions(text, rules = templateRules()) {
-  const prose = outsideFences(String(text));
+  const prose = markdownProse(String(text));
+  const present = presentRules(text, rules);
   const supersededLines = SUPERSEDED_TEXTS.flatMap((sentence) => [...prose.matchAll(supersededPattern(sentence))]
     .map((match) => ({ line: prose.slice(0, match.index).split('\n').length, text: match[0] })))
     .sort((a, b) => a.line - b.line);
   return {
-    missingRules: MANAGED_RULES.filter((id) => !ruleMarker(id).test(prose)).map((id) => ({ id, text: rules[id] })),
+    missingRules: MANAGED_RULES.filter((id) => !present.has(id)).map((id) => ({ id, text: rules[id] })),
     supersededLines,
   };
 }
@@ -140,19 +179,25 @@ export function reviewMdSuggestions(text, rules = templateRules()) {
  * non-regular file is `customized` and `unsafe`, with every rule suggested. No status leads to a write of a customized file.
  */
 export function detectReviewMd(root) {
+  const { digest, ...state } = inspectReviewMd(root);
+  return state;
+}
+
+/** `detectReviewMd`, plus the `digest` of a stock file's text, so a replace can tell that it has not changed since. */
+function inspectReviewMd(root) {
   const target = path.join(root, REVIEW_MD);
   let stat;
   try { stat = fs.lstatSync(target); } catch (error) {
     if (error?.code === 'ENOENT') return { path: REVIEW_MD, status: 'absent' };
-    throw error;
+    throw new ReviewMdRefusal('review_md_unreadable', { file: target, message: error?.code ?? String(error?.message ?? error) });
   }
   if (!stat.isFile() || stat.isSymbolicLink()) {
     return { path: REVIEW_MD, status: 'customized', ...reviewMdSuggestions(''), unsafe: true };
   }
-  const text = fs.readFileSync(target, 'utf8');
+  const text = readText(target);
   const digest = textDigest(text);
-  if (digest === textDigest(fs.readFileSync(TEMPLATE_PATH, 'utf8')) || SUPERSEDED_REVIEW_MD_TEMPLATES.includes(digest)) {
-    return { path: REVIEW_MD, status: 'stock' };
+  if (digest === textDigest(readText(TEMPLATE_PATH)) || SUPERSEDED_REVIEW_MD_TEMPLATES.includes(digest)) {
+    return { path: REVIEW_MD, status: 'stock', digest };
   }
   return { path: REVIEW_MD, status: 'customized', ...reviewMdSuggestions(text) };
 }
@@ -165,7 +210,7 @@ export function detectReviewMd(root) {
 export function ensureReviewMd(root, { from, replaceStock = false } = {}) {
   const text = readChecked(from);
   const target = path.join(root, REVIEW_MD);
-  const state = detectReviewMd(root);
+  const state = inspectReviewMd(root);
   if (state.unsafe) throw new ReviewMdRefusal('review_md_unreadable', { file: target, message: 'not a regular file' });
   if (state.status === 'absent') {
     try {
@@ -178,7 +223,12 @@ export function ensureReviewMd(root, { from, replaceStock = false } = {}) {
     return { path: REVIEW_MD, status: 'created' };
   }
   if (state.status === 'stock' && replaceStock) {
-    writeFileSafely(target, text, { createParent: false });
+    // Detected again immediately before the move: an edit saved since `detect` makes the file the project's own.
+    const stillStock = () => {
+      const now = inspectReviewMd(root);
+      if (now.status !== 'stock' || now.digest !== state.digest) throw new ReviewMdRefusal('review_md_changed', { file: target, message: 'REVIEW.md changed since it was detected; nothing was written' });
+    };
+    writeFileSafely(target, text, { createParent: false, beforeCommit: stillStock });
     return { path: REVIEW_MD, status: 'replaced' };
   }
   return { path: REVIEW_MD, status: state.status === 'stock' ? 'stock' : 'present' };

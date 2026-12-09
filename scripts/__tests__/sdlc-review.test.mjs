@@ -1085,3 +1085,58 @@ describe('@SCN011 settleReview records a deferred finding with its follow-up iss
     expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
   });
 });
+
+describe('#787 a review settled in place reads as passed, and every review write target is checked first', () => {
+  it('numbers the review after a settled one round 1, with no earlier classes and no origin needed', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+    pushed(repo.cwd);
+    expect(settle(repo.cwd)).toMatchObject({ status: 0, handoff: { status: 'passed' } });
+    // A later repair (a gate failure, say) moves HEAD; the next review follows a passed one.
+    commit(repo.cwd, { 'src/util.js': 'export const util = 2;\n' }, 'fix: repair the gate failure (#42)');
+
+    const { record } = init(repo.cwd);
+
+    expect(record).toMatchObject({ round: 1, priorClasses: [], previous: { status: 'passed' } });
+    complete(repo.cwd, (next) => { next.findings = [finding('F2', 'major')]; });
+    expect(finalize(repo.cwd)).toMatchObject({ status: 1, handoff: { round: 1, convergence: { round: 1, notConverging: false } } });
+  });
+
+  it('prints the round finalize will hold the review to when it resumes a record that has no round', () => {
+    const { cwd } = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    expect(finalize(cwd).status).toBe(1);
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair (#42)');
+    init(cwd);
+    const record = readJson(cwd, RECORD);
+    delete record.round;
+    fs.writeFileSync(path.join(cwd, RECORD), `${JSON.stringify(record, null, 2)}\n`);
+
+    const printed = cli(cwd, 'init', ...scoped);
+
+    expect(printed.status).toBe(0);
+    expect(JSON.parse(printed.stdout)).toMatchObject({ ok: true, resumed: true, round: 2 });
+  });
+
+  it.each(['finalize', 'settle'])('%s refuses a summary target that is not a regular file before it writes the record', (command) => {
+    const repo = command === 'finalize' ? reviewWith([finding('F1', 'minor')]) : handedBack([finding('F1', 'minor')]);
+    if (command === 'settle') {
+      commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+      pushed(repo.cwd);
+    }
+    fs.rmSync(path.join(repo.cwd, SUMMARY), { force: true });
+    fs.mkdirSync(path.join(repo.cwd, SUMMARY));
+    const recordBefore = fs.readFileSync(path.join(repo.cwd, RECORD), 'utf8');
+    const handoffBefore = exists(repo.cwd, HANDOFF) ? fs.readFileSync(path.join(repo.cwd, HANDOFF), 'utf8') : null;
+
+    const outcome = command === 'finalize' ? finalize(repo.cwd) : settle(repo.cwd);
+
+    expect(outcome).toMatchObject({ status: 1, handoff: null });
+    expect(refusal(outcome)).toMatchObject(command === 'finalize'
+      ? { reasonCode: 'review_target_unsafe', target: SUMMARY }
+      : { reasonCode: 'review_settle_refused', reason: 'review_target_unsafe', target: SUMMARY });
+    expect(fs.readFileSync(path.join(repo.cwd, RECORD), 'utf8')).toBe(recordBefore);
+    expect(exists(repo.cwd, HANDOFF) ? fs.readFileSync(path.join(repo.cwd, HANDOFF), 'utf8') : null).toBe(handoffBefore);
+  });
+});
