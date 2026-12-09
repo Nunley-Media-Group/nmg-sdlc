@@ -41,7 +41,7 @@
 **Acceptance**:
 - Renders the workflow with `renderInteractiveWorkflow('sdlc-execute', repoRoot, '')` from `src/sdlc-commands.mjs` (FR6)
 - AC1: asserts the Safe actions section authorizes any safe, reversible action that moves toward delivery without asking, names start, implement, verify, deliver, and non-report controller exits, gives the safe-and-reversible definition, and names the `prompt`, `redispatch`, and rerun-`supervise` continuations; asserts `### Environmental verify failures` is absent
-- AC2: asserts the examples are stated as not exhaustive and each of the nine examples appears (including `rdctl`, `.git/info/exclude`, project root, and regenerable caches)
+- AC2: asserts the examples are stated as not exhaustive and each of the nine examples appears (including the runtime example that #776 made runtime-neutral, `.git/info/exclude`, project root, and regenerable caches)
 - AC3: asserts the `halt` row contains the four limited cases and no longer contains "No worker can fix it"
 - AC4: asserts the prohibitions (product code, specs or other tracked repository files, commit, push, PRs, branch protection or required checks, `herdr server stop`) and the full-green registered gate at the exact source head remain
 - AC5: asserts the hung-process guidance (about 0% CPU, check process activity, stop the process or `prompt`, not `continue` again)
@@ -52,3 +52,4 @@
 | Issue | Date | Summary |
 |-------|------|---------|
 | #526 | 2026-10-26 | Initial feature tasks |
+| #776 | 2026-12-09 | Runtime example made runtime-neutral: names the project's steering runtime, not a product |

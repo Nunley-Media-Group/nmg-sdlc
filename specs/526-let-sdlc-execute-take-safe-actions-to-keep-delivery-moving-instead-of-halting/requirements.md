@@ -34,7 +34,7 @@ The rendered execute workflow (`workflows/execute/WORKFLOW.md`) permits environm
 **When** a reader looks up what the supervisor may do without asking
 **Then** the workflow states that the examples illustrate the AC1 rule and are not an exhaustive list
 **And** the examples include at least:
-- start or restart the local container/Kubernetes runtime (for example Rancher Desktop via `rdctl`)
+- start or restart the local container or Kubernetes runtime that the project's steering names, with the start command it gives (amended by #776, which removed the Rancher Desktop example)
 - boot an iOS simulator or Android emulator
 - restart a stopped host service or port forward
 - stop a hung test or build process the run itself started
@@ -90,3 +90,4 @@ The rendered execute workflow (`workflows/execute/WORKFLOW.md`) permits environm
 | Issue | Date | Summary |
 |-------|------|---------|
 | #526 | 2026-10-26 | Initial feature spec |
+| #776 | 2026-12-09 | Runtime example made runtime-neutral: names the project's steering runtime, not a product |

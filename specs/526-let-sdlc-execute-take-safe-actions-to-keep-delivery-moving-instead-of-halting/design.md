@@ -29,7 +29,7 @@ Edits to `workflows/execute/WORKFLOW.md`:
 1. The rule: at any stage (start, implement, verify, deliver), on a stage report, a check-in report, or a non-report controller exit, the supervisor takes any action that is safe, reversible, and moves the issue toward delivery of its spec, without asking the person. It does not need the action to be listed; it asks itself whether the person would make the same fix and whether it is safe and reversible.
 2. Safe and reversible means: it changes no tracked repository file, loses no work or data that cannot be regenerated, and touches no shared or production system.
 3. Examples (illustrative, not exhaustive):
-   - start or restart the local container/Kubernetes runtime (for example Rancher Desktop via `rdctl`)
+   - start or restart the local container or Kubernetes runtime that the project's steering names, with the start command it gives (amended by #776, which removed the Rancher Desktop example)
    - boot an iOS simulator or Android emulator
    - restart a stopped host service or port forward
    - stop a hung test or build process the run itself started
@@ -66,3 +66,4 @@ Edits to `workflows/execute/WORKFLOW.md`:
 | Issue | Date | Summary |
 |-------|------|---------|
 | #526 | 2026-10-26 | Initial feature design |
+| #776 | 2026-12-09 | Runtime example made runtime-neutral: names the project's steering runtime, not a product |
