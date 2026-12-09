@@ -13,6 +13,9 @@ export const COVERAGE_OUTPUT_ENV = 'NMG_SDLC_COVERAGE_OUTPUT';
 /** Set to `1` by the test-layer migration, which runs the coverage command with no test ids: the command must then
  * report every test. The pre-merge gate never sets it, so a run with no ids and no signal is never the whole suite. */
 export const COVERAGE_ALL_ENV = 'NMG_SDLC_COVERAGE_ALL';
+/** Set to `1` by a pre-merge gate that reads a test's optional `dependenciesKnown` (#778). A command adds the key only
+ * when it is set, so a gate of an earlier release, whose report validation knows no such key, never receives it. */
+export const COVERAGE_DEPENDENCIES_ENV = 'NMG_SDLC_COVERAGE_DEPENDENCIES';
 const TOP_LEVEL_KEYS = Object.freeze(['version', 'suite', 'coverage']);
 const COMMAND_KEYS = Object.freeze(['program', 'args']);
 const REPORT_KEYS = Object.freeze(['version', 'tests', 'executableLines']);

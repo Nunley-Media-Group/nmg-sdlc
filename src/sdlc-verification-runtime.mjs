@@ -10,7 +10,7 @@ import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, 
 import { carryTestReuse, planTestReuse, readTestReuse, removeTestReuse, writeTestReuse } from "./sdlc-test-reuse.mjs";
 import { StageModelsError } from "./stage-models.mjs";
 import { loadStageModels } from "./stage-models-file.mjs";
-import { COVERAGE_ALL_ENV, COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
+import { COVERAGE_ALL_ENV, COVERAGE_DEPENDENCIES_ENV, COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
 import { CANCEL_GRACE_MS, terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from "./process-supervision.mjs";
 
 const SAFE_ENV = ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
@@ -641,6 +641,8 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
     if (tests.length) {
       output = createCoverageOutput();
       env[COVERAGE_OUTPUT_ENV] = output.file;
+      // This gate reads `dependenciesKnown`, so the command may report it (#778).
+      env[COVERAGE_DEPENDENCIES_ENV] = "1";
       const response = await runCoverage(config.coverage.program, config.coverage.args.concat(tests),
         { cwd: projectRoot, env, timeout: timeoutMs, maxOutput: maxOutputBytes, signal });
       // A failed command leaves its log in `logDir` and names it, with the end of its stderr, in the summary.

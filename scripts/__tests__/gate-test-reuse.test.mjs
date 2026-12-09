@@ -32,7 +32,7 @@ const git = (root, ...args) => {
 // Records the test ids it was given, and exits 1 while a `fail-tests` marker exists.
 const RECORD_ARGS = "const fs=require('node:fs');fs.writeFileSync('ran.json',JSON.stringify(process.argv.slice(1)));process.exitCode=fs.existsSync('fail-tests')?1:0";
 // Records the ids it was given and prints the prepared report keeping only those tests; exits 1 while `fail-coverage` exists.
-const COVERAGE_BY_ID = "const fs=require('node:fs');const ids=process.argv.slice(1);fs.writeFileSync('coverage-args.json',JSON.stringify(ids));if(fs.existsSync('fail-coverage'))process.exit(1);const r=JSON.parse(fs.readFileSync('coverage-report.json','utf8'));r.tests=r.tests.filter((t)=>ids.includes(t.id));process.stdout.write(JSON.stringify(r))";
+const COVERAGE_BY_ID = "const fs=require('node:fs');const ids=process.argv.slice(1);fs.writeFileSync('coverage-args.json',JSON.stringify(ids));fs.writeFileSync('coverage-env.json',JSON.stringify(process.env.NMG_SDLC_COVERAGE_DEPENDENCIES??null));if(fs.existsSync('fail-coverage'))process.exit(1);const r=JSON.parse(fs.readFileSync('coverage-report.json','utf8'));r.tests=r.tests.filter((t)=>ids.includes(t.id));process.stdout.write(JSON.stringify(r))";
 const tests = { id: 'unit.tests', provider: 'builtin.command', required: true, when: { kind: 'always' }, tier: 'change',
   config: { program: process.execPath, args: ['-e', RECORD_ARGS], cwd: '.', env: [] } };
 const site = { id: 'site.smoke', provider: 'project.site', required: true, when: { kind: 'always' }, config: {} };
@@ -40,7 +40,7 @@ const plain = { id: 'lint', provider: 'project.site', required: true, when: { ki
 const scoped = (id, include) => ({ id, provider: 'project.site', required: true, when: { kind: 'changed_paths', include }, config: {} });
 const EXTENSION = `export const extension = Object.freeze({ schemaVersion: 1, id: 'test.site',
   providers: Object.freeze({ 'project.site': (request) => globalThis.__nmg778Provider(request) }) });\n`;
-const IGNORED = ['.nmg-sdlc/', 'ran.json', 'coverage-args.json', 'coverage-report.json', 'fail-tests', 'fail-coverage'];
+const IGNORED = ['.nmg-sdlc/', 'ran.json', 'coverage-args.json', 'coverage-env.json', 'coverage-report.json', 'fail-tests', 'fail-coverage'];
 const DEFAULT_SELECTION = { docPaths: ['docs/**'], fallbackPaths: ['package.json'] };
 
 /** A committed project on branch `work`, with unit.tests opted into the selection, site.smoke bound to the `site` surface. */
@@ -292,6 +292,8 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(second.ceiling).toBeNull();
     expect(ranWith(root)).toEqual(TWO);
     expect(coverageArgs(root)).toEqual(TWO);
+    // The gate asks for the key, so a command never sends it to a gate that cannot read it.
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'coverage-env.json'), 'utf8'))).toBe('1');
     expect(second.selection.reuse).toMatchObject({ doubt: null, reused: [] });
     expect(second.selection.reuse.rerun).toEqual([
       { test: 'tests/app.test.js', reason: 'depends_on_changed: src/a.mjs' },

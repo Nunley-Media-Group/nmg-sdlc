@@ -22,7 +22,8 @@
  *   whose path holds a colon, are left out.
  * - `dependenciesKnown: false`: set when the test started a child process or a worker thread (scripts/jest-child-process-
  *   probe.cjs, loaded as a Jest setup file, records the first launch). V8 coverage sees only the Jest process, so such a
- *   test's `lines` may miss code it runs, and no later gate reuses it (#778). A test that starts none has no such key.
+ *   test's `lines` may miss code it runs, and no later gate reuses it (#778). A test that starts none has no such key,
+ *   and no test has it unless NMG_SDLC_COVERAGE_DEPENDENCIES=1, which only a gate that reads the key sets.
  * - `outcomes`: `<it title>:<status>` from Jest's --json results, where the title is the `it` block's own title without the
  *   file path or enclosing describe titles, so a moved `it` block keeps its outcome in another file; a suite that fails
  *   to run reports `(suite):failed`.
@@ -39,7 +40,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isCliEntry } from './plugin-controller-path.mjs';
-import { COVERAGE_ALL_ENV } from './test-coverage.mjs';
+import { COVERAGE_ALL_ENV, COVERAGE_DEPENDENCIES_ENV } from './test-coverage.mjs';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptsDir, '..');
@@ -129,8 +130,10 @@ function runJest(file, tmp) {
   delete env.JEST_WORKER_ID;
   const resultsFile = path.join(tmp, 'results.json');
   const coverageDir = path.join(tmp, 'cov');
-  const marker = path.join(tmp, 'child-process');
-  env[CHILD_PROCESS_MARKER_ENV] = marker;
+  // The probe records child processes only for a gate that reads `dependenciesKnown`.
+  const marker = process.env[COVERAGE_DEPENDENCIES_ENV] === '1' ? path.join(tmp, 'child-process') : null;
+  if (marker) env[CHILD_PROCESS_MARKER_ENV] = marker;
+  else delete env[CHILD_PROCESS_MARKER_ENV];
   const args = jestArguments(file, resultsFile, coverageDir);
   const run = spawnSync(process.execPath, args, {
     cwd: scriptsDir, env, shell: false, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024,
@@ -143,7 +146,7 @@ function runJest(file, tmp) {
       return null;
     }
   };
-  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')), spawned: fs.existsSync(marker) };
+  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')), spawned: marker !== null && fs.existsSync(marker) };
 }
 
 /**
