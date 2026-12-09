@@ -16,6 +16,7 @@ import {
   patchReviewMd,
   runCli,
   templateRules,
+  unifiedDiff,
 } from '../sdlc-review-md.mjs';
 
 jest.setTimeout(60_000);
@@ -218,6 +219,42 @@ describe('@SCN015 patch builds the edit of a file derived from the 4.59.0 templa
     expect(now).toBe(`# Rules\n\nKeep nits short. Cite tests.\n\n## Always check\n${INSERTED()}`);
   });
 
+  it('removes a list item that holds only the sentence whole, leaving no empty item', () => {
+    const { now } = patched('# Rules\n\n- Read the diff first.\n- Say "plus N similar" instead of listing repeats.\n  * Say "plus N similar" instead of\n    listing repeats.\n1. Cite tests.\n');
+    expect(now).toBe(`# Rules\n\n- Read the diff first.\n1. Cite tests.\n\n## Always check\n${INSERTED()}`);
+  });
+
+  it('removes a sentence that ends its line with the blanks before and after it, leaving no space at the line end', () => {
+    const { now } = patched('# Rules\n\nCap it. Say "plus N similar" instead of listing repeats.   \n- Keep it. Say "plus N similar" instead of listing repeats.\t\nNext.\n');
+    expect(now).toBe(`# Rules\n\nCap it.\n- Keep it.\nNext.\n\n## Always check\n${INSERTED()}`);
+  });
+
+  it('shows an added final newline and an empty file in the plan diff as diff does', () => {
+    expect(unifiedDiff('a\nb', 'a\nb\n')).toBe('--- a/REVIEW.md\n+++ b/REVIEW.md\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n');
+    expect(unifiedDiff('', 'a\n')).toBe('--- a/REVIEW.md\n+++ b/REVIEW.md\n@@ -0,0 +1,1 @@\n+a\n');
+    expect(unifiedDiff('a\n', '')).toBe('--- a/REVIEW.md\n+++ b/REVIEW.md\n@@ -1,1 +0,0 @@\n-a\n');
+    expect(unifiedDiff('a\r\n', 'a\r\n')).toBe('');
+  });
+
+  it('writes the dry run\'s proposal into a plans directory that does not exist yet, and refuses a link at --out', () => {
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), OWN);
+    const out = path.join(root, '.nmg-sdlc', 'plans', 'REVIEW.md');
+    const planned = io();
+    expect(runCli(['patch', '--dry-run', '--out', out, '--root', root], planned)).toBe(0);
+    expect(JSON.parse(planned.out())).toMatchObject({ ok: true, status: 'proposed', out });
+    expect(fs.readFileSync(out, 'utf8')).toBe(patchReviewMd(root, { dryRun: true }).text);
+
+    const outside = writeIn(tempDir(), 'outside.md', 'outside\n');
+    fs.rmSync(out);
+    fs.symlinkSync(outside, out);
+    const refused = io();
+    expect(runCli(['patch', '--dry-run', '--out', out, '--root', root], refused)).toBe(1);
+    expect(JSON.parse(refused.err())).toMatchObject({ ok: false, reasonCode: 'review_md_unwritable' });
+    expect(fs.readFileSync(outside, 'utf8')).toBe('outside\n');
+    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(OWN);
+  });
+
   it('removes nothing but the exact superseded text: a project\'s own rewording stays', () => {
     const own = '# Rules\n\nSay "plus N similar" instead of listing every repeat.\n';
     const root = tempDir();
@@ -292,7 +329,7 @@ describe('@SCN016 An additive patch never drops a project line', () => {
     expect(fs.readdirSync(root)).toEqual(['REVIEW.md']);
   });
 
-  it('replaces a REVIEW.md link swapped in after detection instead of writing through it', () => {
+  it('refuses a REVIEW.md link swapped in after detection instead of writing through it or replacing it', () => {
     const root = tempDir();
     const outside = writeIn(tempDir(), 'outside.md', 'outside\n');
     fs.writeFileSync(path.join(root, 'REVIEW.md'), OWN);
@@ -306,13 +343,13 @@ describe('@SCN016 An additive patch never drops a project line', () => {
       return text;
     });
     try {
-      expect(patchReviewMd(root)).toMatchObject({ status: 'patched' });
+      expect(() => patchReviewMd(root)).toThrow(expect.objectContaining({ reasonCode: 'write_target_unsafe' }));
     } finally {
       swap.mockRestore();
     }
     expect(fs.readFileSync(outside, 'utf8')).toBe('outside\n');
-    expect(fs.lstatSync(path.join(root, 'REVIEW.md')).isSymbolicLink()).toBe(false);
-    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toContain('<!-- nmg-sdlc:rule evidence -->');
+    expect(fs.lstatSync(path.join(root, 'REVIEW.md')).isSymbolicLink()).toBe(true);
+    expect(fs.readdirSync(root)).toEqual(['REVIEW.md']);
   });
 });
 

@@ -7,15 +7,18 @@
  * and otherwise passes the review. After a repair, `init` scopes the next review to the listed findings and the
  * repair diff unless the repair reaches files outside the findings' scope. No validation runs here. */
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { inspectIssueSpecScope, isSpecApproved, resolveSpecDir } from './issue-spec-scope.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
 import { enterControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { declaredOverlap } from './sdlc-shared-state.mjs';
 import { integratedSpecs } from './sdlc-conflict-context.mjs';
+import { writeFileSafely } from './sdlc-safe-write.mjs';
 
-const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--controller-run-id ID]';
+const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--controller-run-id ID]\n'
+  + '       node scripts/sdlc-review.mjs reset-rounds --issue N --spec specs/N-SLUG --reason TEXT [--controller-run-id ID]';
 const SHA = /^[0-9a-f]{40}$/;
 export const REVIEW_LENSES = Object.freeze(['acceptance', 'failure-paths', 'test-quality', 'correctness']);
 /** Lenses a host may lack the tool for: `correctness` runs Claude Code's `/code-review` skill, so where that skill is
@@ -64,48 +67,102 @@ function convergenceOf(round, findings) {
 
 export function reviewRecordPath(issue) { return `.nmg-sdlc/verification/${issue}-review.json`; }
 export function reviewSummaryPath(issue) { return `.nmg-sdlc/verification/${issue}-review.md`; }
-/** The append-only ledger of finalized reviews (#787 AC8, AC10): one entry per finalized head, never rewritten by `init`. */
+/**
+ * The ledger of review rounds (#787 AC8, AC10): one short entry per finalized head (its status, round, defect classes and
+ * the ids and summaries of its findings), never rewritten by `init`. A `reset` entry, which `reset-rounds` appends when
+ * the person resumes after a `review_not_converging` stop, starts a new line of reviews, and so does an amended spec.
+ */
 export function reviewRoundsPath(issue) { return `.nmg-sdlc/verification/${issue}-review-rounds.json`; }
+const LEDGER_STATUSES = Object.freeze(['passed', 'findings', 'reset']);
+/** The ledger keeps its latest entries only; a line of reviews stops at MAX_REVIEW_ROUNDS long before this. */
+const MAX_LEDGER_ENTRIES = 64;
+const reviewError = (reasonCode, message) => Object.assign(new Error(message), { reasonCode });
 
-/** The ledger's entries, or null when it is absent, unsafe or malformed. */
+/**
+ * The ledger's entries, or null when it is absent. A ledger that exists but is unsafe, oversize or malformed throws
+ * `review_rounds_unreadable`: replacing it would reset the count of rounds, so nothing is written over it.
+ */
 export function readReviewRounds(cwd, issue) {
   const path = join(cwd, reviewRoundsPath(issue));
+  let stat;
+  try { stat = lstatSync(path); } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw reviewError('review_rounds_unreadable', `${reviewRoundsPath(issue)}: ${error?.code ?? error?.message}`);
+  }
+  let ledger = null;
   try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4 * 1024 * 1024) return null;
-    const ledger = JSON.parse(readFileSync(path, 'utf8'));
-    return ledger?.schemaVersion === 1 && ledger.issue === issue && Array.isArray(ledger.entries)
-      && ledger.entries.every((entry) => entry && ['passed', 'findings'].includes(entry.status) && Array.isArray(entry.classes)) ? ledger.entries : null;
-  } catch { return null; }
+    if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 1024 * 1024) ledger = JSON.parse(readFileSync(path, 'utf8'));
+  } catch { ledger = null; }
+  if (ledger?.schemaVersion === 1 && ledger.issue === issue && Array.isArray(ledger.entries)
+    && ledger.entries.every((entry) => entry && LEDGER_STATUSES.includes(entry.status) && Array.isArray(entry.classes))) return ledger.entries;
+  throw reviewError('review_rounds_unreadable', `${reviewRoundsPath(issue)} is not a readable review-rounds ledger; run sdlc-review.mjs reset-rounds to start a new one`);
 }
+function writeReviewRounds(cwd, issue, entries) {
+  writeJson(cwd, reviewRoundsPath(issue), { schemaVersion: 1, issue, entries: entries.slice(-MAX_LEDGER_ENTRIES) });
+}
+
+/** The content of the spec's four files, hashed: a ledger entry made under another spec belongs to another line of reviews. */
+export function specDigest(cwd, specPath) {
+  const hash = createHash('sha256');
+  for (const name of ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin']) {
+    let text = '';
+    try { text = readFileSync(join(cwd, specPath, name), 'utf8').replace(/\r\n/g, '\n'); } catch { text = ''; }
+    hash.update(`${name}\0${text}\0`);
+  }
+  return hash.digest('hex');
+}
+
+/** A finding as the ledger keeps it: enough to name it in a later round, never its full record. */
+const ledgerFinding = ({ id, severity, class: defect, files, summary }) => ({ id, severity, class: defect,
+  files: Array.isArray(files) ? files.slice(0, 20) : [], summary: String(summary ?? '').slice(0, 300) });
 
 /**
  * The ledger a review record from before the ledger stands for (#787 AC15): the earlier rounds it names, which carry no
  * head, then the record itself. Only a finalized record seeds it; a review record never changes the ledger after that.
  */
-function seededRounds(previous) {
+function seededRounds(previous, specHash) {
   if (!previous || !['passed', 'findings'].includes(previous.status) || !SHA.test(previous.headSha ?? '')) return [];
   const earlier = (Array.isArray(previous.priorClasses) ? previous.priorClasses : [])
-    .map((entry) => ({ headSha: null, status: 'findings', classes: Array.isArray(entry?.classes) ? entry.classes : [], findings: [] }));
-  return [...earlier, { headSha: previous.headSha, status: previous.status, classes: defectClasses(previous.findings), findings: previous.findings }];
+    .map((entry) => ({ headSha: null, status: 'findings', specHash, classes: Array.isArray(entry?.classes) ? entry.classes : [], findings: [] }));
+  return [...earlier, { headSha: previous.headSha, status: previous.status, specHash, classes: defectClasses(previous.findings),
+    findings: (previous.findings ?? []).map(ledgerFinding) }];
 }
 
 /**
  * The hand-backs the review at `headSha` continues: the trailing run of `findings` entries of the ledger whose heads are
- * ancestors of HEAD, back to the last `passed` one. An entry at HEAD itself is the review being redone, and an entry at a
- * head this branch no longer contains belongs to no line of this review; neither counts. A headless entry is an earlier
- * round a pre-ledger record named, so it belongs to the run it precedes.
+ * ancestors of HEAD, back to the last `passed` one, the last `reset` one, or the last one made under another spec. An
+ * entry at HEAD itself is the review being redone, and an entry at a head this branch no longer contains belongs to no
+ * line of this review; neither counts. A headless entry is an earlier round a pre-ledger record named, so it belongs to
+ * the run it precedes.
  */
-function handBacks(entries, headSha, cwd, run) {
+function handBacks(entries, headSha, specHash, cwd, run) {
   const trail = [];
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
+    if (entry.status === 'reset') break;
     if (entry.headSha === headSha) continue;
     if (entry.headSha !== null && !(SHA.test(entry.headSha ?? '') && ok(run('git', ['merge-base', '--is-ancestor', entry.headSha, 'HEAD'], { cwd })))) continue;
-    if (entry.status === 'passed') break;
+    if (entry.status === 'passed' || (entry.specHash && entry.specHash !== specHash)) break;
     trail.unshift(entry);
   }
   return trail;
+}
+
+/**
+ * Starts a new line of reviews (#787 AC10): appends a `reset` entry, with the person's reason, so the next review is
+ * round 1. The person runs it after deciding how to go on from a `review_not_converging` stop. An unreadable ledger is
+ * replaced by one holding only the reset, which the entry records.
+ */
+export function resetReviewRounds({ issue, spec, reason, cwd = process.cwd(), run = defaultRun, now = () => new Date() } = {}) {
+  if (!nonEmpty(reason)) throw reviewError('review_reset_reason_missing', 'reset-rounds needs --reason');
+  const specPath = String(spec ?? '').split('\\').join('/').replace(/\/$/, '');
+  let entries;
+  let replacedUnreadable = false;
+  try { entries = readReviewRounds(cwd, issue) ?? []; } catch { entries = []; replacedUnreadable = true; }
+  const entry = { headSha: head(cwd, run), status: 'reset', classes: [], reason: reason.trim().slice(0, 500),
+    specHash: specDigest(cwd, specPath), at: now().toISOString(), ...(replacedUnreadable ? { replacedUnreadable } : {}) };
+  writeReviewRounds(cwd, issue, [...entries, entry]);
+  return entry;
 }
 
 /** The stored review record for an issue, or null when it is absent, unsafe or malformed. */
@@ -120,10 +177,7 @@ export function readReview(cwd, issue) {
   } catch { return null; }
 }
 function writeJson(cwd, relativePath, value) {
-  const path = join(cwd, relativePath);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.${process.pid}.tmp`, typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(`${path}.${process.pid}.tmp`, path);
+  writeFileSafely(join(cwd, relativePath), typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`);
 }
 
 function headings(text, pattern) {
@@ -210,11 +264,12 @@ export function repairPathsSince(cwd, run, since) {
 }
 
 /**
- * Whether the next review after `previous` may be scoped: the repair touches only files inside the prior findings'
- * scope (their files, or the files the prior review covered when it had no finding).
+ * Whether the next review after `previous` may be scoped: the repair touches only files inside the prior defect
+ * findings' scope (their files, or the files the prior review covered when it had none). An `info` note names no
+ * defect, so its files never widen the scope (`defectFindings`, #787).
  */
 export function repairScope(previous, repairPaths) {
-  const findingFiles = [...new Set(previous.findings.flatMap((finding) => finding.files ?? []))];
+  const findingFiles = [...new Set(defectFindings(previous.findings).flatMap((finding) => finding.files ?? []))];
   const scope = findingFiles.length ? findingFiles : previous.reviewedPaths ?? [];
   const inside = declaredOverlap(repairPaths, scope);
   const outside = repairPaths.filter((path) => !inside.includes(path));
@@ -263,13 +318,15 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     rows, findings: [], dropped: [], status: 'pending', createdAt: now().toISOString(),
   };
   // The round and the earlier rounds' classes come from the ledger alone, so a pending, restarted or abandoned record
-  // cannot reset them (#787 AC8, AC10). A ledger that is absent is seeded once from a finalized pre-ledger record (AC15).
+  // cannot reset them (#787 AC8, AC10). A ledger that is absent is seeded once from a finalized pre-ledger record (AC15);
+  // one that is unreadable stops the review (`review_rounds_unreadable`) rather than being replaced.
+  const specHash = specDigest(cwd, specPath);
   let entries = readReviewRounds(cwd, issue);
   if (!entries) {
-    entries = previous?.specPath === specPath ? seededRounds(previous) : [];
-    if (entries.length) writeJson(cwd, reviewRoundsPath(issue), { schemaVersion: 1, issue, entries });
+    entries = previous?.specPath === specPath ? seededRounds(previous, specHash) : [];
+    if (entries.length) writeReviewRounds(cwd, issue, entries);
   }
-  const continued = handBacks(entries, headSha, cwd, run);
+  const continued = handBacks(entries, headSha, specHash, cwd, run);
   record.round = continued.length + 1;
   record.priorClasses = continued.map((entry, index) => ({ round: index + 1, classes: entry.classes }));
   const finalized = previous && ['passed', 'findings'].includes(previous.status) && previous.specPath === specPath
@@ -437,15 +494,21 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const repairNote = convergence.notConverging
     ? `The repair must replace the approach for each missed class (${convergence.classes.join('; ') || 'none named'}) with one that holds by construction, fix every instance of each class, and add an always-check rule for each class to the project's REVIEW.md. `
     : '';
+  const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
+  const handoffTarget = (() => { try { return lstatSync(join(cwd, handoffPath)); } catch { return null; } })();
+  if (handoffTarget && (handoffTarget.isSymbolicLink() || !handoffTarget.isFile())) return refuse('handoff_target_unsafe', {});
+  let ledger;
+  try { ledger = readReviewRounds(cwd, issue) ?? []; } catch (error) { return refuse(error.reasonCode, { ledger: reviewRoundsPath(issue) }); }
   record.status = returned.length ? 'findings' : 'passed';
   record.mockedEntryPoints = mocked;
   record.finalizedAt = now().toISOString();
+  // The ledger entry is written before the record, so a stop between the two leaves the round counted; finalizing the
+  // same head again replaces that head's entry.
+  const entries = ledger.filter((entry, index, all) => !(index === all.length - 1 && entry.headSha === record.headSha && entry.status !== 'reset'));
+  entries.push({ headSha: record.headSha, status: record.status, round, specHash: specDigest(cwd, specPath), classes: defectClasses(findings),
+    findings: findings.map(ledgerFinding), finalizedAt: record.finalizedAt });
+  writeReviewRounds(cwd, issue, entries);
   writeJson(cwd, reviewRecordPath(issue), record);
-  // The ledger gains one entry per finalized head; finalizing the same head again replaces that head's entry.
-  const entries = (readReviewRounds(cwd, issue) ?? []).filter((entry, index, all) => !(index === all.length - 1 && entry.headSha === record.headSha));
-  entries.push({ headSha: record.headSha, status: record.status, round, classes: defectClasses(findings), findings: findings.map(handoffFinding),
-    finalizedAt: record.finalizedAt });
-  writeJson(cwd, reviewRoundsPath(issue), { schemaVersion: 1, issue, entries });
   writeJson(cwd, reviewSummaryPath(issue), summaryMarkdown(record, findings));
   const listed = findings.map((finding) => `${finding.id} [${finding.severity}] ${finding.summary}`).join('; ').slice(0, 6000);
   const handoff = returned.length
@@ -453,24 +516,23 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
       { reviewHead: record.headSha, mockedEntryPoints: mocked, round, convergence, findings: findings.map(handoffFinding) })
     : reviewHandoff(issue, 'passed', `Review of #${issue} passed at ${record.headSha.slice(0, 12)}${findings.length ? ` with ${findings.length} non-blocking finding(s): ${listed}` : ''}${mocked.length ? `; criteria tested through mocks: ${mocked.join(', ')}` : ''}`,
       { reviewHead: record.headSha, mockedEntryPoints: mocked, round, convergence });
-  const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
-  const absolute = join(cwd, handoffPath);
-  if (existsSync(absolute) && (lstatSync(absolute).isSymbolicLink() || !lstatSync(absolute).isFile())) return refuse('handoff_target_unsafe', {});
   writeJson(cwd, handoffPath, handoff);
   return { status: returned.length ? 1 : 0, stdout: `NMG_SDLC_HANDOFF: ${handoffPath}\n`, stderr: '', handoff, handoffPath };
 }
 
 function parseCli(argv) {
   const [command, ...rest] = argv;
-  if (!['init', 'finalize', 'status'].includes(command)) return null;
+  if (!['init', 'finalize', 'status', 'reset-rounds'].includes(command)) return null;
   const options = { command, restart: false };
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === '--restart') { options.restart = true; continue; }
-    const name = { '--issue': 'issue', '--spec': 'spec', '--base': 'base', '--controller-run-id': 'controllerRunId' }[rest[index]];
+    const name = { '--issue': 'issue', '--spec': 'spec', '--base': 'base', '--controller-run-id': 'controllerRunId', '--reason': 'reason' }[rest[index]];
     if (!name || rest[index + 1] === undefined || options[name] !== undefined) return null;
     options[name] = rest[index += 1];
   }
   if (!/^#?[1-9]\d*$/.test(options.issue ?? '')) return null;
+  // Only reset-rounds takes a reason, and it needs one.
+  if ((command === 'reset-rounds') !== (options.reason !== undefined)) return null;
   options.issue = Number(String(options.issue).replace(/^#/, ''));
   if (!new RegExp(`^specs/${options.issue}-[^/]+/?$`).test(String(options.spec ?? '').split('\\').join('/'))) return null;
   return options;
@@ -497,6 +559,11 @@ export function runCli(argv = process.argv.slice(2)) {
         headSha: record.headSha, rows: record.rows.map(({ id, kind, verdict, carried }) => ({ id, kind, verdict, ...(carried ? { carried } : {}) })),
         lenses: REVIEW_LENSES, repairPaths: record.repairPaths, previousFindings: record.previousFindings,
         ...(record.scopeEscape?.length ? { fullReviewBecause: record.scopeEscape } : {}) }, null, 2)}\n`);
+      return 0;
+    }
+    if (options.command === 'reset-rounds') {
+      const entry = resetReviewRounds(options);
+      process.stdout.write(`${JSON.stringify({ ok: true, ledger: reviewRoundsPath(options.issue), reset: entry })}\n`);
       return 0;
     }
     const outcome = finalizeReview(options);

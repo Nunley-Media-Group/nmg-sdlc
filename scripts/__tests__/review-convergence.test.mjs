@@ -6,13 +6,14 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FINDING_CONFIDENCE, FINDING_ORIGINS, FINDING_REMEDIES, MAX_REVIEW_ROUNDS, finalizeReview, initReview } from '../sdlc-review.mjs';
+import { FINDING_CONFIDENCE, FINDING_ORIGINS, FINDING_REMEDIES, MAX_REVIEW_ROUNDS, finalizeReview, initReview, resetReviewRounds } from '../sdlc-review.mjs';
 
 jest.setTimeout(60_000);
 
 const SPEC = 'specs/42-example';
 const RECORD = '.nmg-sdlc/verification/42-review.json';
 const HANDOFF = '.nmg-sdlc/handoffs/42-verify.json';
+const ROUNDS = '.nmg-sdlc/verification/42-review-rounds.json';
 
 const roots = [];
 afterEach(() => {
@@ -225,6 +226,80 @@ describe('@SCN006 Rounds count consecutive hand-backs', () => {
   });
 });
 
+describe('@SCN006 A new line of reviews starts only by the person\'s reset or an amended spec', () => {
+  /** Four review rounds that each hand back a finding, as the controller sees them before its review_not_converging stop. */
+  function fourRounds() {
+    const cwd = project();
+    for (let round = 1; round <= 4; round += 1) {
+      expect(init(cwd).record.round).toBe(round);
+      complete(cwd, (record) => { record.findings = [finding(`F${round}`, 'blocking', round > 1 ? { origin: 'missed' } : {})]; });
+      expect(finalize(cwd).status).toBe(1);
+      commit(cwd, { 'src/app.js': `export const app = ${round + 2};\n` }, `fix: repair ${round}`);
+    }
+    return cwd;
+  }
+
+  it('keeps counting past the cap until the person resets, and a restart does not reset', () => {
+    const cwd = fourRounds();
+    expect(init(cwd).record.round).toBe(5);
+    expect(initReview({ issue: 42, spec: SPEC, cwd, restart: true }).record.round).toBe(5);
+
+    const reset = resetReviewRounds({ issue: 42, spec: SPEC, cwd, reason: 'the approach was replaced by an allowlist', now: () => new Date('2026-12-09T00:00:00Z') });
+
+    expect(reset).toMatchObject({ status: 'reset', headSha: git(cwd, 'rev-parse', 'HEAD'), reason: 'the approach was replaced by an allowlist' });
+    const resumed = initReview({ issue: 42, spec: SPEC, cwd, restart: true }).record;
+    expect(resumed).toMatchObject({ round: 1, priorClasses: [] });
+    // The rounds before the reset stay in the ledger as a record of what happened.
+    expect(readJson(cwd, ROUNDS).entries.map((entry) => entry.status)).toEqual(['findings', 'findings', 'findings', 'findings', 'reset']);
+    expect(() => resetReviewRounds({ issue: 42, spec: SPEC, cwd, reason: ' ' })).toThrow(expect.objectContaining({ reasonCode: 'review_reset_reason_missing' }));
+  });
+
+  it('starts a new line when the spec is amended', () => {
+    const cwd = fourRounds();
+    commit(cwd, { [`${SPEC}/design.md`]: '**Issue**: #42\n**Status**: Approved\n\n# Design\n\n## Overview\n\n- Save the widget through one writer\n' }, 'docs: amend the spec (#42)');
+    expect(init(cwd).record).toMatchObject({ round: 1, priorClasses: [] });
+  });
+
+  it('counts the round when the review stops after the ledger is written and before the record is', () => {
+    const cwd = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    // The record's write fails: the ledger entry written before it stays.
+    const rename = fs.renameSync;
+    const failing = jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === path.join(cwd, RECORD)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      return rename(from, to);
+    });
+    try {
+      expect(() => finalize(cwd)).toThrow('ENOSPC');
+    } finally {
+      failing.mockRestore();
+    }
+    expect(readJson(cwd, RECORD).status).toBe('pending');
+    expect(readJson(cwd, ROUNDS).entries).toMatchObject([{ status: 'findings', round: 1, classes: ['F1 class'], findings: [{ id: 'F1', class: 'F1 class' }] }]);
+    expect(readJson(cwd, ROUNDS).entries[0].findings[0]).not.toHaveProperty('sweep');
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair');
+    expect(init(cwd).record.round).toBe(2);
+  });
+
+  it('refuses to open or finalize a review over an unreadable ledger, and leaves it as it is', () => {
+    const cwd = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    fs.mkdirSync(path.dirname(path.join(cwd, ROUNDS)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ROUNDS), '{ not json');
+
+    expect(refusal(finalize(cwd))).toMatchObject({ reasonCode: 'review_rounds_unreadable' });
+    expect(() => initReview({ issue: 42, spec: SPEC, cwd, restart: true })).toThrow(expect.objectContaining({ reasonCode: 'review_rounds_unreadable' }));
+    expect(fs.readFileSync(path.join(cwd, ROUNDS), 'utf8')).toBe('{ not json');
+    expect(exists(cwd, HANDOFF)).toBe(false);
+
+    // Only the person's reset replaces it, and the reset says so.
+    expect(resetReviewRounds({ issue: 42, spec: SPEC, cwd, reason: 'the ledger was damaged' })).toMatchObject({ replacedUnreadable: true });
+    expect(initReview({ issue: 42, spec: SPEC, cwd, restart: true }).record.round).toBe(1);
+  });
+});
+
 describe('@SCN007 A re-review finding needs an origin', () => {
   it('refuses a round 2 finding that has no origin', () => {
     const cwd = project();
@@ -296,11 +371,36 @@ describe('@SCN009 A record from before this change counts as round 1', () => {
     earlier.findings = earlier.findings.map(({ id, severity, lens, files, summary }) => ({ id, severity, lens, files, summary }));
     earlier.lenses = earlier.lenses.map(({ id, status, summary }) => ({ id, status, summary }));
     fs.writeFileSync(path.join(cwd, RECORD), `${JSON.stringify(earlier, null, 2)}\n`);
+    // The earlier plugin kept no rounds ledger: the round comes from the record alone.
+    fs.rmSync(path.join(cwd, ROUNDS));
     commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair');
 
     const { record } = init(cwd);
 
     expect(record.round).toBe(2);
+    expect(record.priorClasses).toEqual([{ round: 1, classes: [] }]);
     expect(record.previousFindings).toEqual(earlier.findings);
+    // The ledger is seeded from that record once.
+    expect(readJson(cwd, ROUNDS).entries).toMatchObject([{ status: 'findings', headSha: earlier.headSha }]);
+  });
+
+  it('counts the earlier rounds a record from before the ledger names, and the record itself', () => {
+    const cwd = project();
+    init(cwd);
+    complete(cwd, (record) => {
+      record.round = 3;
+      record.findings = [finding('F3', 'blocking', { origin: 'missed' })];
+    });
+    expect(finalize(cwd).status).toBe(1);
+    const earlier = readJson(cwd, RECORD);
+    earlier.priorClasses = [{ round: 1, classes: ['first class'] }, { round: 2, classes: ['second class'] }];
+    fs.writeFileSync(path.join(cwd, RECORD), `${JSON.stringify(earlier, null, 2)}\n`);
+    fs.rmSync(path.join(cwd, ROUNDS));
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair');
+
+    const { record } = init(cwd);
+
+    expect(record.round).toBe(4);
+    expect(record.priorClasses).toEqual([{ round: 1, classes: ['first class'] }, { round: 2, classes: ['second class'] }, { round: 3, classes: ['F3 class'] }]);
   });
 });

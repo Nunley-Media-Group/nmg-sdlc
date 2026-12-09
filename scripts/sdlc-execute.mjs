@@ -209,13 +209,15 @@ export function workerPermissionMode(env = process.env) {
 }
 // Failures that wait on outside evidence rather than a repair: the next dispatch keeps its stage model.
 const REPAIR_EXEMPT_REASONS = new Set(['pr_evidence_pending', 'mergeability_reverification_required', 'selection_escalation', 'worktree_setup_failed']);
-/** The steering/sdlc-models.json entry a stage worker runs on: the repair entry for a repair re-dispatch, the review
- * entry for the verify review phase (#787), otherwise the stage's own entry. */
+/** The steering/sdlc-models.json entry a stage worker runs on: the review entry for every verify review phase, a
+ * retried one included (#787 AC7), the repair entry for any other repair re-dispatch, otherwise the stage's own entry.
+ * The dispatch phase decides, never the failure that preceded it. */
 function stageEntry(step, failure, config, phase = null) {
   if (!VALID_STEPS.includes(step)) throw new Error(`unknown stage: ${step}`);
-  if (repairDispatch(step, failure)) return config.repair;
-  return step === 'verify' && phase === 'review' ? reviewModel(config) : config[step];
+  if (reviewPhase(step, phase)) return reviewModel(config);
+  return repairDispatch(step, failure) ? config.repair : config[step];
 }
+const reviewPhase = (step, phase) => step === 'verify' && phase === 'review';
 /** Claude Code model alias for a stage worker, from the project configuration. */
 export function stageModel(step, failure, config = STAGE_MODEL_DEFAULTS, phase = null) {
   return stageEntry(step, failure, config, phase).model;
@@ -236,9 +238,10 @@ function repairDispatch(step, failure) {
   // runs as itself, not as a repair (#760).
   return step !== 'start' && Boolean(failure) && failure.step !== 'start' && !REPAIR_EXEMPT_REASONS.has(failure.reasonCode);
 }
-/** The stage_models entry name a worker is registered under: `repair` for a repair redispatch, otherwise the stage. */
-function entryName(step, failure) {
-  return repairDispatch(step, failure) ? 'repair' : step;
+/** The stage_models entry name a worker is registered under: `repair` for a repair redispatch other than a verify
+ * review phase, otherwise the stage. */
+function entryName(step, failure, phase = null) {
+  return !reviewPhase(step, phase) && repairDispatch(step, failure) ? 'repair' : step;
 }
 /**
  * The checkout's branch and head. `detachedOk` accepts a detached HEAD as branch `''`: a cloud session (a Projects
@@ -1656,7 +1659,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         const budget = supervise ? budgetForStage(cwd, run, phase ? `${step}:${phase}` : step) : null;
         // The spawn carries the whole worker prompt; the hooks module registers `execute-<entry>` with this model and effort.
         const { agentId } = host.spawn({
-          issue, step, entry: entryName(step, failure), agent: STAGE_AGENTS[step], name,
+          issue, step, entry: entryName(step, failure, phase), agent: STAGE_AGENTS[step], name,
           model: stageModel(step, failure, stageModels.config, phase),
           effort: stageEffort(step, failure, stageModels.config, phase) ?? null,
           permissionMode: workerPermissionMode(env), prompt: instructions, cwd: at,

@@ -37,6 +37,28 @@ describe('per-project stage models (steering/sdlc-models.json)', () => {
     expect(startOf(f.state, 'deliver')).toMatchObject({ model: 'haiku', effort: 'xhigh' });
   });
 
+  it('@SCN011 spawns every review phase on the review entry, a review retried after a lost handoff included, and the gate on verify', () => {
+    // #787 AC7: the dispatch phase decides the entry, never the failure that preceded the dispatch.
+    const f = fixture({ stageModels: stageFile({ verify: { model: 'sonnet', effort: 'low' }, repair: { model: 'haiku', effort: 'high' } }) });
+    let reviews = 0;
+    const phased = phasedWorker();
+    f.setWorker((context) => {
+      if (context.step === 'verify' && context.prompt.includes('Verify phase: review.') && reviews++ === 0) return { handoff: false };
+      return phased(context);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    const verifies = f.state.starts.filter((start) => start.step === 'verify');
+    const phases = f.state.prompts.filter(({ name }) => name.split('-')[1] === 'verify')
+      .map(({ prompt }) => (prompt.includes('Verify phase: review.') ? 'review' : 'gate'));
+    expect(phases).toEqual(['review', 'review', 'gate']);
+    expect(f.state.prompts[1].prompt).toContain('missing_handoff');
+    expect(verifies.map(({ entry, model, effort }) => ({ entry, model, effort }))).toEqual([
+      { entry: 'verify', model: 'opus', effort: 'xhigh' },
+      { entry: 'verify', model: 'opus', effort: 'xhigh' },
+      { entry: 'verify', model: 'sonnet', effort: 'low' },
+    ]);
+  });
+
   it('prints the missing-file warning exactly once and dispatches plugin defaults', () => {
     const f = fixture({ stageModels: null });
     const response = f.execute('');

@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isCliEntry } from './plugin-controller-path.mjs';
+import { writeFileSafely } from './sdlc-safe-write.mjs';
 
 export const REVIEW_MD = 'REVIEW.md';
 export const TEMPLATE_PATH = fileURLToPath(new URL('../references/review-md-template.md', import.meta.url));
@@ -67,7 +68,8 @@ const supersededPattern = (superseded) => new RegExp(superseded.split(' ').map(e
 
 /**
  * The span of `text` a superseded match removes: the match itself and the spaces that separated it from what it leaves,
- * so no space is left at a line end and no blank line is left where the match filled whole lines. Nothing else.
+ * so no space is left at a line end and no blank line is left where the match filled whole lines. A list item that held
+ * only the match is removed whole, marker and all, so no empty item is left. Nothing else.
  */
 function removalSpan(text, start, end) {
   const blank = (char) => char === ' ' || char === '\t';
@@ -75,13 +77,16 @@ function removalSpan(text, start, end) {
   while (before > 0 && blank(text[before - 1])) before -= 1;
   let after = end;
   while (after < text.length && blank(text[after])) after += 1;
-  const lineStart = before === 0 || text[before - 1] === '\n';
+  const lineBegin = text.lastIndexOf('\n', before - 1) + 1;
+  // Only blanks and a list marker (`-`, `*`, `+`, `1.` or `1)`) before the match: the match starts the line's content.
+  const lineStart = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?$/.test(text.slice(lineBegin, start));
   const lineEnd = after === text.length || text[after] === '\n' || text[after] === '\r';
   if (lineStart && lineEnd) {
     const eol = text.startsWith('\r\n', after) ? 2 : text[after] === '\n' ? 1 : 0;
-    return [before, after + eol];
+    return [lineBegin, after + eol];
   }
-  return lineEnd ? [before, end] : [start, after];
+  if (lineStart) return [start, after];
+  return lineEnd ? [before, after] : [start, after];
 }
 
 /** Each managed rule block of the template, verbatim: its marker line through the line before the next blank line. */
@@ -128,9 +133,13 @@ export function buildReviewMdPatch(current, rules = templateRules()) {
   return { text, added, removed };
 }
 
-/** A unified diff of two texts by line (Myers), with three lines of context, for the upgrade plan. */
+/**
+ * A unified diff of two texts by line (Myers), with three lines of context, for the upgrade plan. Lines are compared
+ * with their line ending, so an added or removed final newline shows as a change, marked `\ No newline at end of file`
+ * as `diff` marks it; an empty text has no lines.
+ */
 export function unifiedDiff(before, after, name = REVIEW_MD) {
-  const linesOf = (text) => (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
+  const linesOf = (text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const a = linesOf(before);
   const b = linesOf(after);
   const max = a.length + b.length;
@@ -173,32 +182,20 @@ export function unifiedDiff(before, after, name = REVIEW_MD) {
     }
     hunkEnd = Math.min(ops.length, hunkEnd + 4);
     const before_ = ops.slice(0, hunkStart);
-    const oldStart = before_.filter(([kind]) => kind !== '+').length + 1;
-    const newStart = before_.filter(([kind]) => kind !== '-').length + 1;
     const hunk = ops.slice(hunkStart, hunkEnd);
-    out.push(`@@ -${oldStart},${hunk.filter(([kind]) => kind !== '+').length} +${newStart},${hunk.filter(([kind]) => kind !== '-').length} @@`);
-    for (const [kind, line] of hunk) out.push(`${kind}${line.replace(/\r$/, '')}`);
+    const oldCount = hunk.filter(([kind]) => kind !== '+').length;
+    const newCount = hunk.filter(([kind]) => kind !== '-').length;
+    // A side with no line in the hunk starts at the line before it, as `diff` writes it (`-0,0` for an empty file).
+    const oldStart = before_.filter(([kind]) => kind !== '+').length + (oldCount ? 1 : 0);
+    const newStart = before_.filter(([kind]) => kind !== '-').length + (newCount ? 1 : 0);
+    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    for (const [kind, line] of hunk) {
+      out.push(`${kind}${line.replace(/\r?\n$/, '').replace(/\r$/, '')}`);
+      if (!line.endsWith('\n')) out.push('\\ No newline at end of file');
+    }
     index = hunkEnd;
   }
   return `${out.join('\n')}\n`;
-}
-
-/**
- * Replaces `target` through a new temporary file and a rename, so a link swapped in at `target` is replaced, not
- * followed. The temporary file takes the mode of the file it replaces, so a project's file keeps its permissions.
- */
-function replaceFile(target, text) {
-  const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
-  let mode;
-  try { mode = fs.lstatSync(target).mode & 0o7777; } catch { mode = undefined; }
-  try {
-    fs.writeFileSync(temporary, text, { flag: 'wx', ...(mode === undefined ? {} : { mode }) });
-    if (mode !== undefined) fs.chmodSync(temporary, mode);
-    fs.renameSync(temporary, target);
-  } catch (error) {
-    fs.rmSync(temporary, { force: true });
-    throw error;
-  }
 }
 
 /**
@@ -295,7 +292,7 @@ export function ensureReviewMd(root, { from, replaceStock = false } = {}) {
   if (state.unsafe) throw new ReviewMdRefusal('review_md_unreadable', { file: target, message: 'not a regular file' });
   if (state.status === 'absent') {
     try {
-      fs.writeFileSync(target, text, { flag: 'wx' });
+      writeFileSafely(target, text, { exclusive: true, createParent: false });
     } catch (error) {
       // A file that appeared since `detect` is the project's own: nothing is written.
       if (error?.code === 'EEXIST') return { path: REVIEW_MD, status: 'present' };
@@ -304,7 +301,7 @@ export function ensureReviewMd(root, { from, replaceStock = false } = {}) {
     return { path: REVIEW_MD, status: 'created' };
   }
   if (state.status === 'stock' && replaceStock) {
-    replaceFile(target, text);
+    writeFileSafely(target, text, { createParent: false });
     return { path: REVIEW_MD, status: 'replaced' };
   }
   return { path: REVIEW_MD, status: state.status === 'stock' ? 'stock' : 'present' };
@@ -330,7 +327,8 @@ export function patchReviewMd(root, { from, dryRun = false, out } = {}) {
   const defect = reviewMdDefect(text, { sections: false });
   if (defect) throw new ReviewMdRefusal(defect.reasonCode, defect.detail);
   if (dryRun) {
-    if (out) fs.writeFileSync(out, text);
+    // The plans directory may not exist yet, and a link at `out` is refused rather than followed.
+    if (out) writeFileSafely(out, text);
     return { path: REVIEW_MD, status: 'proposed', added, removed, diff: unifiedDiff(current, text), ...(out ? { out } : { text }) };
   }
   if (from !== undefined) {
@@ -340,7 +338,7 @@ export function patchReviewMd(root, { from, dryRun = false, out } = {}) {
     if (fs.readFileSync(from, 'utf8') !== text) throw new ReviewMdRefusal('review_md_patch_stale', { message: 'REVIEW.md changed since the approved plan, or the file is not the patch built from it: run patch --dry-run again' });
   }
   if (text === current) return { path: REVIEW_MD, status: 'unchanged', added, removed };
-  replaceFile(target, text);
+  writeFileSafely(target, text, { createParent: false });
   return { path: REVIEW_MD, status: 'patched', added, removed };
 }
 

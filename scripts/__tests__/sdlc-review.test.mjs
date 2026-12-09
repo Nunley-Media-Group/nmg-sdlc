@@ -774,6 +774,9 @@ describe('@SCN032 scoped re-review after a repair (#551 AC16, FR27)', () => {
     expect(repairScope(previous, [])).toMatchObject({ scoped: false, outside: [] });
     expect(repairScope({ findings: [], reviewedPaths: ['README.md'] }, ['README.md'])).toEqual({ scoped: true, outside: [], scope: ['README.md'] });
     expect(repairScope({ findings: [] }, ['README.md'])).toEqual({ scoped: false, outside: ['README.md'], scope: [] });
+    // An info note's files never widen the scope: it names no defect (#787).
+    expect(repairScope({ findings: [{ severity: 'minor', files: ['src/app.js'] }, { severity: 'info', files: ['README.md'] }] }, ['README.md']))
+      .toEqual({ scoped: false, outside: ['README.md'], scope: ['src/app.js'] });
   });
 });
 
