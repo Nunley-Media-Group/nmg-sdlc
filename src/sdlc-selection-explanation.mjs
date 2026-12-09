@@ -21,7 +21,7 @@ function reuseNote(reuse, test) {
   return again ? `: runs again (${again.reason})` : "";
 }
 
-function testLines({ runtime, selectionPaths, versionOnly, selection, docsOnly, carriedFrom, reuse = null }) {
+function testLines({ runtime, selectionPaths, versionOnly, selection, docsOnly, carriedFrom, reuse = null, applies = () => true, carried = null }) {
   if (carriedFrom) return ["Tests:", `  none run: the gate passed at ${carriedFrom} and nothing it depends on changed`];
   if (!selection) return ["Tests:", "  no change selection is declared; validations run their full commands"];
   const lines = ["Tests:"];
@@ -33,6 +33,11 @@ function testLines({ runtime, selectionPaths, versionOnly, selection, docsOnly, 
     lines.push(`  ${selection.tests.length} test(s) selected by the gate:selection call (claude:${selection.model})${reused}`);
     for (const test of selection.tests) lines.push(`    ${test}${reuseNote(reuse, test)}`);
     if (reuse?.doubt) lines.push(`  no test reused: ${reuse.doubt}`);
+    // The reuse covers the coverage check and the validations without `afterCoverage`; an `afterCoverage` one still runs
+    // every selected test, as the gate does.
+    const everyTest = reuse && !reuse.doubt ? runtime.validations.filter((validation) => validation.selection === true
+      && validation.afterCoverage === true && applies(validation) && !carried?.[validation.id]).map((validation) => validation.id) : [];
+    if (everyTest.length) lines.push(`  every selected test still runs in ${everyTest.join(", ")} (afterCoverage)`);
   } else {
     lines.push(`  no test selected${docsOnly ? " (docs-only change)" : ""}`);
   }
@@ -107,7 +112,7 @@ export function explainSelection({ issue, runtime, paths, selectionPaths = paths
   selectedSurfaces = null, docsOnly = false, rejection = null, carriedFrom = null, reuse = null, carried = null }) {
   const subject = issue === null || issue === undefined ? "the full run" : `#${issue}`;
   const lines = [`Gate selection for ${subject}: ${paths.length} changed path(s)`];
-  lines.push(...testLines({ runtime, selectionPaths, versionOnly, selection, docsOnly, carriedFrom, reuse }));
+  lines.push(...testLines({ runtime, selectionPaths, versionOnly, selection, docsOnly, carriedFrom, reuse, applies, carried }));
   if (selectedSurfaces && !carriedFrom) lines.push(surfacesLine(selectedSurfaces, selection?.requiredSurfaces ?? []));
   lines.push(...validationLines({ runtime, paths, applies, selection, selectedSurfaces, carriedFrom, reuse, carried }));
   if (rejection) lines.push(`Rejection: ${rejectionSummary(rejection)}`);

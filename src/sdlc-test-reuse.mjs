@@ -2,14 +2,14 @@
 // a selected test's passed result and coverage only when the change cannot affect it: every changed path is a selected
 // test's own file or a file an earlier selected test covered, and that test's coverage misses every changed path. Any
 // doubt reruns every selected test, so a reuse never skips a check the gate cannot establish. The record is written only
-// after a passing, checked gate on a clean tree; every other outcome removes it.
+// after a passing, checked gate on a clean tree, and only within MAX_TEST_REUSE_BYTES; every other outcome removes it.
 import { mkdirSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { testIdPath } from "./sdlc-test-selection.mjs";
 
 /** The record's file name, in the gate's verification log directory of the issue (or `full`). */
 export const TEST_REUSE_FILE = "test-reuse.json";
-/** The largest record written. A larger record is not written, so the next run reuses nothing. */
+/** The largest record written or read. A larger record is not written (and not read), so the next run reuses nothing. */
 export const MAX_TEST_REUSE_BYTES = 32 * 1024 * 1024;
 const HEAD_SHA = /^[0-9a-f]{40}$/;
 
@@ -26,14 +26,28 @@ export function removeTestReuse(root, key) {
 /**
  * Writes the record `{ schemaVersion, headSha, steeringHash, specHash, tests, executableLines }` of a passed, checked
  * gate, where `tests` maps each selected test id to `{ passedAt, report: [{ id, file, lines }] }`. A record over
- * MAX_TEST_REUSE_BYTES is written too, but readTestReuse refuses it, so the next run reuses nothing.
+ * MAX_TEST_REUSE_BYTES is not written. Never throws: a record that cannot be serialized or written (a full disk, a
+ * read-only directory) is removed instead, so the next run reuses nothing and the gate's own result is unchanged.
+ * Returns whether the record was written.
  */
 export function writeTestReuse(root, key, record) {
   const path = testReusePath(root, key);
-  mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(record)}\n`, "utf8");
-  renameSync(temporary, path);
+  try {
+    const text = `${JSON.stringify(record)}\n`;
+    if (Buffer.byteLength(text, "utf8") > MAX_TEST_REUSE_BYTES) {
+      removeTestReuse(root, key);
+      return false;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(temporary, text, "utf8");
+    renameSync(temporary, path);
+    return true;
+  } catch {
+    try { rmSync(temporary, { force: true }); } catch { /* nothing more to clean */ }
+    removeTestReuse(root, key);
+    return false;
+  }
 }
 
 /** The record of the last passed, checked gate of `key`, or null when none is readable, valid or within the size cap. */
@@ -49,7 +63,8 @@ export function readTestReuse(root, key) {
 }
 
 /**
- * The reuse plan for the selected tests of one gate run. `carry` is the run's carry context (`fromHeadSha`, `paths`),
+ * The reuse plan for the selected tests of one gate run. `carry` is the run's carry context (`fromHeadSha`, `paths`,
+ * `changedSince`),
  * `record` the record of that earlier gate, `current` the steering and spec hashes now, `earlierSelection` the earlier
  * gate's selection, `optedIn` the applicable validations that run the selected tests (other than `afterCoverage` ones),
  * and `earlierPassed(validation)` whether each one's earlier result would be carried apart from its declared
@@ -78,6 +93,7 @@ export function planTestReuse({ carry, record, current, earlierSelection, select
   }));
   const unknown = carry.paths.find((path) => !selectedFiles.has(path) && !covered.has(path));
   if (unknown !== undefined) return everything(`unknown_changed_path: ${unknown}`);
+  const changedSince = [...new Set([...(carry.changedSince ?? []), ...carry.paths])].sort();
   const reused = [];
   const rerun = [];
   for (const test of selectedTests) {
@@ -85,13 +101,35 @@ export function planTestReuse({ carry, record, current, earlierSelection, select
     const file = testIdPath(test);
     // The reason the test runs again, by the order the design gives them: not run before, dependencies unknown, its own file
     // changed, or a path its recorded coverage hit changed. A test with no reason is reused at the head it passed at.
-    const hit = entry ? carry.paths.find((path) => entry.report.some((item) => Object.hasOwn(item.lines ?? {}, path))) : undefined;
+    // Both checks read every path changed since the record's head (`changedSince`), documentation and version-only
+    // files included: the coverage check drops a reused test's hits in those files, so a test that hit one runs again
+    // rather than lose them (AC4, AC5).
+    const hit = entry ? changedSince.find((path) => entry.report.some((item) => Object.hasOwn(item?.lines ?? {}, path))) : undefined;
     const reason = !entry ? "not_run_before"
       : file === null || !HEAD_SHA.test(entry.passedAt ?? "") || entry.report.length === 0 || entry.report.some((item) => item?.file !== file)
         ? "dependencies_unknown"
-        : carry.paths.includes(file) ? "test_changed" : hit !== undefined ? `depends_on_changed: ${hit}` : null;
+        : changedSince.includes(file) ? "test_changed" : hit !== undefined ? `depends_on_changed: ${hit}` : null;
     if (reason) rerun.push({ test, reason });
     else reused.push({ test, fromHeadSha: entry.passedAt });
   }
   return { fromHeadSha, run: rerun.map(({ test }) => test), reused, rerun, doubt: null };
+}
+
+/**
+ * Moves the record of `key` to `headSha` when the whole gate is carried there (#778): the carried artifact names that
+ * head, so the record must too, or the next run's head check refuses it. The record moves only when none of its tests,
+ * and none of its executable lines, touch a file changed since its head (`carry.changedSince`), so every recorded line
+ * still sits where the record says; otherwise, or without a record of the carried head, the record is removed.
+ */
+export function carryTestReuse(root, key, record, carry, headSha) {
+  const changed = new Set(carry?.changedSince ?? []);
+  const touches = (lines) => Object.keys(lines && typeof lines === "object" && !Array.isArray(lines) ? lines : {}).some((file) => changed.has(file));
+  const movable = record && carry && record.headSha === carry.fromHeadSha && HEAD_SHA.test(headSha ?? "")
+    && Object.values(record.tests).every((entry) => !Array.isArray(entry?.report) || !entry.report.some((item) => touches(item?.lines)))
+    && !touches(record.executableLines);
+  if (!movable) {
+    removeTestReuse(root, key);
+    return false;
+  }
+  return writeTestReuse(root, key, { ...record, headSha });
 }

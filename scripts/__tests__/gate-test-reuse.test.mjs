@@ -167,6 +167,42 @@ describe('@SCN003 only the affected selected tests run again (#778 AC3)', () => 
   }, TIMEOUT);
 });
 
+describe('@SCN003 reuse across a carried gate and a whole carry (#778 AC3)', () => {
+  it('@SCN003 keeps the record at the head a whole-gate carry names, so the next small fix still reuses', async () => {
+    const root = await gatedProject();
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    change(root, 'docs/notes.md', 'notes\n');
+    const carried = await verify(root, { verificationRunId: 'run-2' });
+    expect(carried.carried).toBeDefined();
+    const record = JSON.parse(fs.readFileSync(testReusePath(root, 42), 'utf8'));
+    expect(record.headSha).toBe(carried.identity.headSha);
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const third = await verify(root, { verificationRunId: 'run-3' });
+    expect(third.ceiling).toBeNull();
+    expect(third.selection.reuse).toMatchObject({ fromHeadSha: carried.identity.headSha, run: ['tests/app.test.js'], doubt: null });
+    expect(ranWith(root)).toEqual(['tests/app.test.js']);
+  }, TIMEOUT);
+
+  it('@SCN003 records no per-test run for an opted-in validation carried whole', async () => {
+    const webUnit = { ...tests, id: 'web.unit', selection: true, when: { kind: 'changed_paths', include: ['web/**'] } };
+    const root = await gatedProject({ validations: [webUnit] });
+    change(root, 'web/page.js', 'p();\n');
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1', 'web/page.js:1']), testEntry('tests/other.test.js', ['src/b.mjs:1'])],
+      ['src/a.mjs:1', 'src/b.mjs:1', 'web/page.js:1']);
+    const first = await verify(root);
+    expect(first.ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(byId(second)['web.unit']).toMatchObject({ effectiveStatus: 'passed', carried: { fromHeadSha: first.identity.headSha } });
+    expect(byId(second)['web.unit'].tests).toBeUndefined();
+    expect(byId(second)['unit.tests'].tests).toEqual({ ran: ['tests/app.test.js'], reused: ['tests/other.test.js'] });
+  }, TIMEOUT);
+});
+
 describe('@SCN004 doubt runs the test (#778 AC4)', () => {
   it('@SCN004 reruns a selected test whose own file changed, and reuses the others', async () => {
     const root = await gatedProject();
@@ -199,6 +235,25 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(second.selection.reuse.reused.map((entry) => entry.test)).toEqual(['tests/app.test.js']);
   }, TIMEOUT);
 
+  it('@SCN004 reruns a test whose recorded report holds an invalid entry, instead of failing the gate', async () => {
+    const root = await gatedProject();
+    expect((await verify(root)).ceiling).toBeNull();
+    const file = testReusePath(root, 42);
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    record.tests['tests/other.test.js'].report = [null];
+    fs.writeFileSync(file, JSON.stringify(record));
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.runtimeError).toBeUndefined();
+    expect(second.ceiling).toBeNull();
+    expect(ranWith(root)).toEqual(TWO);
+    expect(second.selection.reuse.rerun).toEqual([
+      { test: 'tests/app.test.js', reason: 'depends_on_changed: src/a.mjs' },
+      { test: 'tests/other.test.js', reason: 'dependencies_unknown' },
+    ]);
+  }, TIMEOUT);
+
   it('@SCN004 runs every selected test again when a changed file is unknown to the report', async () => {
     const root = await gatedProject({ selection: { docPaths: ['docs/**'], fallbackPaths: ['config/**'] } });
     expect((await verify(root)).ceiling).toBeNull();
@@ -212,7 +267,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
 });
 
 describe('@SCN005 reused coverage is checked as strictly as a full run (#778 AC5)', () => {
-  it('@SCN005 does not use a reused hit of a file changed since the earlier head, so its changed executable line fails', async () => {
+  it('@SCN005 reruns a test whose recorded hits include a file changed since the earlier head, and requires its changed line from that run', async () => {
     const root = await project({ selection: { docPaths: ['docs/**'], fallbackPaths: ['package.json'] }, baseline: { 'docs/guide.mjs': 'g();\n', 'tests/other.test.js': '// other\n' } });
     change(root, 'src/a.mjs', 'a();\n');
     answer = { mode: 'selected', tests: TWO, surfaces: ['app'] };
@@ -220,16 +275,39 @@ describe('@SCN005 reused coverage is checked as strictly as a full run (#778 AC5
       ['src/a.mjs:1', 'docs/guide.mjs:1']);
     expect((await verify(root)).ceiling).toBeNull();
     reset(root);
-    // The docs file is covered by the reused test but is no changed path the reuse reruns, so its changed line is not
-    // hit by any test this run executed.
+    // docs/guide.mjs is a documentation path, so it is no counted change, but the reused test hit it: that test runs
+    // again rather than lose those hits, and this run's report is the only coverage of the changed file.
     change(root, 'docs/guide.mjs', 'g2();\n');
     change(root, 'src/a.mjs', 'a2();\n');
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1']), testEntry('tests/other.test.js', [])], ['src/a.mjs:1', 'docs/guide.mjs:1']);
     const second = await verify(root, { verificationRunId: 'run-2' });
-    // The failed uncovered check defers the project validations, so the ceiling is the incomplete one the gate gives then.
+    expect(second.selection.reuse.rerun).toEqual([
+      { test: 'tests/app.test.js', reason: 'depends_on_changed: src/a.mjs' },
+      { test: 'tests/other.test.js', reason: 'depends_on_changed: docs/guide.mjs' },
+    ]);
+    expect(coverageArgs(root)).toEqual(TWO);
+    // The changed line no test of this run hits fails the selection, exactly as a full run of both tests would.
     expect(second.ceiling).not.toBeNull();
     expect(byId(second)['unit.tests'].effectiveStatus).toBe('failed');
     expect(second.selection.rejection).toMatchObject({ reasonCode: 'selection_uncovered', uncovered: ['docs/guide.mjs:1'] });
-    expect(second.selection.reuse.reused.map((entry) => entry.test)).toEqual(['tests/other.test.js']);
+  }, TIMEOUT);
+
+  it('@SCN005 passes when the rerun test hits the changed line of a file only a reused hit knew', async () => {
+    const root = await project({ selection: { docPaths: ['docs/**'], fallbackPaths: ['package.json'] }, baseline: { 'docs/guide.mjs': 'g();\n', 'tests/other.test.js': '// other\n' } });
+    change(root, 'src/a.mjs', 'a();\n');
+    answer = { mode: 'selected', tests: TWO, surfaces: ['app'] };
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1']), testEntry('tests/other.test.js', ['docs/guide.mjs:1'])],
+      ['src/a.mjs:1', 'docs/guide.mjs:1']);
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    change(root, 'docs/guide.mjs', 'g2();\n');
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(second.selection.rejection).toBeNull();
+    // The record keeps the changed file's hit from this run, so a later change to it still reruns that test.
+    const record = JSON.parse(fs.readFileSync(testReusePath(root, 42), 'utf8'));
+    expect(Object.keys(record.tests['tests/other.test.js'].report[0].lines)).toEqual(['docs/guide.mjs']);
   }, TIMEOUT);
 });
 
@@ -310,5 +388,20 @@ describe('@SCN008 the preview and the artifact list the reuse (#778 AC7)', () =>
     const artifact = await verify(root, { verificationRunId: 'run-2' });
     expect(artifact.selection.reuse).toEqual(reuse);
     expect(ranWith(root)).toEqual(['tests/app.test.js']);
+  }, TIMEOUT);
+
+  it('@SCN008 names an afterCoverage validation as running every selected test, and never shows an implement-left validation as carried', async () => {
+    const after = { ...tests, id: 'unit.after', selection: true, afterCoverage: true };
+    const prepared = { ...scoped('web.release', ['web/**']), preparedBy: 'verify' };
+    const root = await gatedProject({ validations: [after, prepared] });
+    const first = await verify(root);
+    expect(first.ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const previewed = await verify(root, { previewOnly: true, stage: 'implement' });
+    const lines = previewed.explanation.split('\n');
+    expect(lines).toContain('  every selected test still runs in unit.after (afterCoverage)');
+    expect(previewed.preview.validations.find((entry) => entry.id === 'web.release')?.carried ?? false).toBe(false);
+    expect(lines.some((line) => line.startsWith('  web.release: carried'))).toBe(false);
   }, TIMEOUT);
 });
