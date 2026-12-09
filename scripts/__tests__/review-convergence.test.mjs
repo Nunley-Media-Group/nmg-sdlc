@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FINDING_CONFIDENCE, FINDING_ORIGINS, FINDING_REMEDIES, MAX_REVIEW_ROUNDS, finalizeReview, initReview, resetReviewRounds } from '../sdlc-review.mjs';
+import { FINDING_CONFIDENCE, FINDING_ORIGINS, FINDING_REMEDIES, MAX_REVIEW_ROUNDS, finalizeReview, initReview, resetReviewRounds, runCli } from '../sdlc-review.mjs';
 
 jest.setTimeout(60_000);
 
@@ -252,6 +252,26 @@ describe('@SCN006 A new line of reviews starts only by the person\'s reset or an
     // The rounds before the reset stay in the ledger as a record of what happened.
     expect(readJson(cwd, ROUNDS).entries.map((entry) => entry.status)).toEqual(['findings', 'findings', 'findings', 'findings', 'reset']);
     expect(() => resetReviewRounds({ issue: 42, spec: SPEC, cwd, reason: ' ' })).toThrow(expect.objectContaining({ reasonCode: 'review_reset_reason_missing' }));
+  });
+
+  it('records the person\'s reset from the command line, which needs a reason', () => {
+    const cwd = project();
+    const printed = [];
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(cwd);
+    const out = jest.spyOn(process.stdout, 'write').mockImplementation((text) => { printed.push(String(text)); return true; });
+    const err = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let statuses;
+    try {
+      statuses = [runCli(['reset-rounds', '--issue', '42', '--spec', SPEC]), runCli(['init', '--issue', '42', '--spec', SPEC, '--reason', 'x']),
+        runCli(['reset-rounds', '--issue', '42', '--spec', SPEC, '--reason', 'resume after the redesign'])];
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+      cwdSpy.mockRestore();
+    }
+    expect(statuses).toEqual([2, 2, 0]);
+    expect(JSON.parse(printed.join(''))).toMatchObject({ ok: true, ledger: ROUNDS, reset: { status: 'reset', reason: 'resume after the redesign' } });
+    expect(readJson(cwd, ROUNDS).entries).toMatchObject([{ status: 'reset' }]);
   });
 
   it('starts a new line when the spec is amended', () => {

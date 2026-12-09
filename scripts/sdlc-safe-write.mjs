@@ -20,17 +20,10 @@ export class UnsafeWriteTarget extends Error {
   }
 }
 
-/** The target's lstat, or null when it does not exist. */
-function existing(target) {
-  try { return fs.lstatSync(target); } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw error;
-  }
-}
-
 export function writeFileSafely(target, text, { exclusive = false, createParent = true } = {}) {
   if (createParent) fs.mkdirSync(dirname(target), { recursive: true });
-  const stat = existing(target);
+  // Absent is undefined; any other failure to look is an error, not an absent file.
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.isSymbolicLink())) throw new UnsafeWriteTarget(target);
   if (stat && exclusive) throw Object.assign(new Error(`file exists: ${target}`), { code: 'EEXIST' });
   const mode = stat ? stat.mode & 0o7777 : undefined;
