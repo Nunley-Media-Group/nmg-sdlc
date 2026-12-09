@@ -12,6 +12,8 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.62.0] - 2026-12-09
+
 ### Changed
 
 - The verify review finds every defect in its first round: each lens reports every candidate, a separate pass confirms or drops each one with a recorded reason, each lens lists what it checked, each finding names its class, the sweep that searched for its siblings, its confidence and its remedy, and a run whose review hands back findings four times in a row stops with `review_not_converging` naming each round's classes, counted in the controller's own run state, so a new run starts at round 1 and nothing is reset by hand. The review worker runs on a new `review` entry in `steering/sdlc-models.json` (default `opus` at `xhigh`) while the gate keeps `verify`, the correctness lens runs `/code-review xhigh --max-findings all`, and REVIEW.md is hydrated from the project's own rules, checked before it is written, and never edited when customized: upgrade lists each missing rule's template text and each superseded sentence's line as suggestions (#787)
