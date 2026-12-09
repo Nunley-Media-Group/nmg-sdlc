@@ -12,8 +12,6 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
-## [4.58.0] - 2026-12-09
-
 ### Changed
 
 - The `/sdlc-execute` Safe actions name no container or Kubernetes runtime: the runtime example starts or restarts the runtime that the project's steering names, with the start command it gives, and a supervisor without steering finds the runtime from the project's own files or active context rather than starting or switching to another (#776)
