@@ -27,7 +27,7 @@
 ### Controller (`scripts/sdlc-execute.mjs`)
 
 - The verify dispatch in phase `review` uses `reviewModel`. A repair redispatch still uses `repair`.
-- A failed review handoff with `round >= MAX_REVIEW_ROUNDS` records the failure and throws `review_not_converging: round N: <round: classes; …>`, so no implement is dispatched. The per-round classes come from `priorClasses` and the handoff.
+- The controller keeps `reviewRounds` for the issue in its own run state: each failed review hand-back with findings appends `{ head, classes }`; a passed review clears it. A new run starts empty. When the list reaches `MAX_REVIEW_ROUNDS`, the controller records the failure and throws `review_not_converging: round N: <round: classes; …>`, so no implement is dispatched. It never reads the record's `round` or any file outside its run state to decide this, so there is no ledger and no reset command.
 
 ### Workflows
 
@@ -86,9 +86,9 @@ The reference is stack-agnostic.
   - `review_md_too_large`: over 150,000 bytes
   - `review_md_too_many_links`: over 64 links
 - `ensure --from F` writes a checked file when `REVIEW.md` is absent, or stock with `--replace-stock`.
-- `patch --from F` writes an approved additive edit of a customized file, and only when the result still contains every original non-superseded line.
+- No command edits a customized file. For `customized`, `detect` returns each missing rule's exact template text and each superseded sentence with its line number, and upgrade shows them as suggestions.
 
-**Onboard and upgrade workflows**: hydrate, run `check`, show the file or the diff in the plan, and write only after approval. Upgrade category `review-md` covers `absent`, `stock` and `customized`.
+**Onboard and upgrade workflows**: hydrate, run `check`, show the file or the diff in the plan, and write only after approval. Upgrade category `review-md` covers `absent` and `stock` (write after approval) and `customized` (suggestions only; nothing is written).
 
 ### Documentation
 
@@ -107,7 +107,8 @@ README (verify review, `review` model entry, `REVIEW.md` hydration) and CHANGELO
 - Invalid `review` entry in `steering/sdlc-models.json`: `StageModelsError` naming it
 - Hydrated `REVIEW.md` with a leftover marker, missing section, over 150,000 bytes or over 64 links: refused, nothing written
 - `REVIEW.md` appears between detect and write: `ensure` reports `present` and writes nothing
-- Additive patch that would drop a project line: refused, nothing written
+- Customized `REVIEW.md`: never written; missing rules and superseded sentences are listed for the person
+- A new `/sdlc-execute` run after a `review_not_converging` stop: starts counting at round 1
 - `/code-review` unavailable: correctness lens reviews by hand with the same enumeration, or `not_run` with a reason
 
 ## Alternatives Considered
@@ -122,3 +123,4 @@ README (verify review, `review` model entry, `REVIEW.md` hydration) and CHANGELO
 | Issue | Date | Summary |
 |-------|------|---------|
 | #787 | 2026-12-09 | Initial feature design |
+| #787 | 2026-12-09 | Simplified after round 5 (approved by Rich): the round cap is counted in the controller's run state (no ledger, no reset command), and a customized REVIEW.md gets suggestions instead of an automatic edit |
