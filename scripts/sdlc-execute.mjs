@@ -15,7 +15,7 @@ import { packageRoot } from '../src/sdlc-workflows.mjs';
 import { clearGuidance, storedGuidance, writeGuidance } from '../src/sdlc-test-selection.mjs';
 import { executeGoalCondition } from '../src/host-events.mjs';
 import { ACTIVE_AGENT_STATUSES, activityRecord, STAGE_AGENTS, WORKER_PERMISSION_MODES } from '../src/execute-host.mjs';
-import { loadStageModels, STAGE_MODEL_DEFAULTS, stageModelsWarning } from './sdlc-models.mjs';
+import { loadStageModels, reviewModel, STAGE_MODEL_DEFAULTS, stageModelsWarning } from './sdlc-models.mjs';
 import { loadTestLayers, TEST_LAYER_TYPES } from './test-layers.mjs';
 import { collectEvidence, parseIssueBranch } from './sdlc-status.mjs';
 import { declaredSpecEntries, inspectPublicationScope } from './sdlc-safe-recoveries.mjs';
@@ -26,7 +26,7 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { passedReviewCovers, readReview, repairPathsSince, repairScope, restoredReviewRecord, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
+import { MAX_REVIEW_ROUNDS, defectClasses, defectFindings, passedReviewCovers, readReview, repairPathsSince, repairScope, restoredReviewRecord, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { conflictedPaths, resolveVersionConflicts } from './version-conflicts.mjs';
 import { conflictContext } from './sdlc-conflict-context.mjs';
@@ -175,7 +175,9 @@ export function validateHandoff(input) {
     || !Array.isArray(value.artifacts) || !value.artifacts.every((item) => typeof item === 'string')
     || (value.next !== null && typeof value.next !== 'string')
     || (value.reasonCode !== null && typeof value.reasonCode !== 'string')
-    || (Object.hasOwn(value, 'justifiedTests') && !validJustifiedTests(value.justifiedTests))) {
+    || (Object.hasOwn(value, 'justifiedTests') && !validJustifiedTests(value.justifiedTests))
+    // A review hand-back lists its findings; anything but a list is malformed, never read as no findings (#787).
+    || (Object.hasOwn(value, 'findings') && !Array.isArray(value.findings))) {
     throw new Error('handoff_invalid');
   }
   return value;
@@ -209,29 +211,38 @@ export function workerPermissionMode(env = process.env) {
 }
 // Failures that wait on outside evidence rather than a repair: the next dispatch keeps its stage model.
 const REPAIR_EXEMPT_REASONS = new Set(['pr_evidence_pending', 'mergeability_reverification_required', 'selection_escalation', 'worktree_setup_failed']);
-/** The steering/sdlc-models.json entry a stage worker runs on: the repair entry for a repair
- * re-dispatch, otherwise the stage's own entry. */
-function stageEntry(step, failure, config) {
+/** The steering/sdlc-models.json entry a stage worker runs on: the review entry for every verify review phase, a
+ * retried one included (#787 AC7), the repair entry for any other repair re-dispatch, otherwise the stage's own entry.
+ * The dispatch phase decides, never the failure that preceded it. */
+function stageEntry(step, failure, config, phase = null) {
   if (!VALID_STEPS.includes(step)) throw new Error(`unknown stage: ${step}`);
+  if (reviewPhase(step, phase)) return reviewModel(config);
   return repairDispatch(step, failure) ? config.repair : config[step];
 }
+const reviewPhase = (step, phase) => step === 'verify' && phase === 'review';
 /** Claude Code model alias for a stage worker, from the project configuration. */
-export function stageModel(step, failure, config = STAGE_MODEL_DEFAULTS) {
-  return stageEntry(step, failure, config).model;
+export function stageModel(step, failure, config = STAGE_MODEL_DEFAULTS, phase = null) {
+  return stageEntry(step, failure, config, phase).model;
 }
 /** Claude Code effort level for a stage worker; `default` yields none, so no `--effort` flag is passed. */
-export function stageEffort(step, failure, config = STAGE_MODEL_DEFAULTS) {
-  const effort = stageEntry(step, failure, config).effort;
+export function stageEffort(step, failure, config = STAGE_MODEL_DEFAULTS, phase = null) {
+  const effort = stageEntry(step, failure, config, phase).effort;
   return effort === 'default' ? undefined : effort;
+}
+/** The diagnosis of a review that has not converged: each consecutive hand-back of this run, with the classes its
+ * findings named (#787 AC10). An `info` note names no class. */
+function reviewRoundsDiagnosis(rounds) {
+  return rounds.map(({ head, classes }, index) => `round ${index + 1} (${String(head ?? '').slice(0, 12)}): ${classes.length ? classes.join(', ') : 'no class recorded'}`).join('; ');
 }
 function repairDispatch(step, failure) {
   // A failed start (worktree, setup, branch) is environmental: the code was never implemented, so the next implement
   // runs as itself, not as a repair (#760).
   return step !== 'start' && Boolean(failure) && failure.step !== 'start' && !REPAIR_EXEMPT_REASONS.has(failure.reasonCode);
 }
-/** The stage_models entry name a worker is registered under: `repair` for a repair redispatch, otherwise the stage. */
-function entryName(step, failure) {
-  return repairDispatch(step, failure) ? 'repair' : step;
+/** The stage_models entry name a worker is registered under: `repair` for a repair redispatch other than a verify
+ * review phase, otherwise the stage. */
+function entryName(step, failure, phase = null) {
+  return !reviewPhase(step, phase) && repairDispatch(step, failure) ? 'repair' : step;
 }
 /**
  * The checkout's branch and head. `detachedOk` accepts a detached HEAD as branch `''`: a cloud session (a Projects
@@ -461,7 +472,7 @@ function cleanupInsideWorktree(cwd, run, issue, current) {
   return [...(remoteWarning ? [`#${issue}: remote branch cleanup skipped: ${remoteWarning}`] : []),
     `#${issue}: worktree cleanup skipped: run_inside_worktree (${cwd})`];
 }
-/** Whether a review that handed back only `minor` findings needs no second review: every finding names its files, no
+/** Whether a review that handed back only `minor` findings needs no second review: every defect finding names its files, no
  * row failed, and the repair that landed since stays inside those files. The pre-merge validations still run on it. */
 export function minorFindingsRepaired(cwd, run, record, head) {
   if (!SHA.test(record.headSha ?? '') || record.headSha === head) return false;
@@ -472,7 +483,8 @@ export function minorFindingsRepaired(cwd, run, record, head) {
   const deferred = new Set((record.deferred ?? []).map((entry) => entry.id));
   const marked = Array.isArray(record.repairInPlace) ? new Set(record.repairInPlace) : null;
   const open = findings.filter((finding) => !deferred.has(finding.id) && (!marked || marked.has(finding.id)));
-  if (!open.length || open.some((finding) => !['minor', 'info'].includes(finding.severity) || !finding.files?.length)) return false;
+  // Only the defect findings (`defectFindings`) need files to scope the repair; an info note names no defect (#787).
+  if (!open.length || defectFindings(open).some((finding) => finding.severity !== 'minor' || !finding.files?.length)) return false;
   if (!succeeded(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return false;
   const repair = repairPathsSince(cwd, run, record.headSha);
   return Array.isArray(repair) && repairScope({ ...record, findings: open }, repair).scoped;
@@ -1284,6 +1296,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
     for (const issue of issues) {
       let failure = null;
       const history = [];
+      // The consecutive review hand-backs with findings in this run (#787 AC10): a passed review clears it, a new run
+      // starts it empty, and nothing outside this run's state (no review record, no file) decides the round cap.
+      const reviewRounds = [];
       // The checkout this issue is worked in, once it has one; until then the invoking checkout only starts it.
       let workdir = null;
       let queued = false;
@@ -1654,9 +1669,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         const budget = supervise ? budgetForStage(cwd, run, phase ? `${step}:${phase}` : step) : null;
         // The spawn carries the whole worker prompt; the hooks module registers `execute-<entry>` with this model and effort.
         const { agentId } = host.spawn({
-          issue, step, entry: entryName(step, failure), agent: STAGE_AGENTS[step], name,
-          model: stageModel(step, failure, stageModels.config),
-          effort: stageEffort(step, failure, stageModels.config) ?? null,
+          issue, step, entry: entryName(step, failure, phase), agent: STAGE_AGENTS[step], name,
+          model: stageModel(step, failure, stageModels.config, phase),
+          effort: stageEffort(step, failure, stageModels.config, phase) ?? null,
           permissionMode: workerPermissionMode(env), prompt: instructions, cwd: at,
         });
         spawned.set(agentId, { attempts: 0, confirmed: false });
@@ -1672,6 +1687,22 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         // Every outcome stops the finished stage's worker before the next worker spawns or the run stops.
         dispose(agentId);
         if (decision?.action === 'halt') throw new Error(`supervisor_halt: ${decision.text}`);
+        // Every review hand-back is counted here, before any decision branch, so a supervised redispatch counts too:
+        // a passed review clears the count, and a review that still finds defects at the cap stops the run (#787 AC10).
+        if (step === 'verify' && handoff?.phase === 'review') {
+          if (handoff.status === 'passed') reviewRounds.length = 0;
+          else if (handoff.status === 'failed' && handoff.reasonCode === 'review_findings') {
+            const head = checkout(at, run).head;
+            reviewRounds.push({ head, classes: defectClasses(handoff.findings) });
+            if (reviewRounds.length >= MAX_REVIEW_ROUNDS) {
+              const diagnosis = reviewRoundsDiagnosis(reviewRounds);
+              recordFailure({ step, head, reasonCode: 'review_not_converging',
+                summary: `round ${reviewRounds.length} of the review in this run still finds defects; the repair has not converged (${diagnosis})`,
+                artifacts: handoff.artifacts });
+              throw new Error(`review_not_converging: round ${reviewRounds.length}: ${diagnosis}`);
+            }
+          }
+        }
         if (decision?.action === 'redispatch') {
           if (handoff && handoff.status !== 'passed') {
             recordFailure({ step, head: checkout(at, run).head, reasonCode: handoff.reasonCode ?? 'failed',

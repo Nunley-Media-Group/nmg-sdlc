@@ -29,6 +29,7 @@ function configFromValid(parsed) {
     };
   }
   if (Object.hasOwn(parsed, 'selection')) config.selection = { ...parsed.selection };
+  if (Object.hasOwn(parsed, 'review')) config.review = { ...parsed.review };
   return config;
 }
 

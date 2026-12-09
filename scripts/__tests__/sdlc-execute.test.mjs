@@ -220,7 +220,8 @@ describe('branch-first execute', () => {
     // The new branch has no commits relative to main, so it is implemented before anything is verified.
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['start', 'implement', 'verify', 'deliver']);
     expect(f.state.starts.map((entry) => entry.model)).toEqual(['haiku', 'haiku', 'opus', 'haiku']);
-    expect(f.state.starts.map((entry) => entry.effort)).toEqual([null, 'xhigh', 'medium', 'xhigh']);
+    // The verify here is its review phase (no review yet at its head), so it runs on the review entry at xhigh (#787 AC7).
+    expect(f.state.starts.map((entry) => entry.effort)).toEqual([null, 'xhigh', 'xhigh', 'xhigh']);
   });
   it('continues an explicit queue on the default branch after the previous issue is delivered', () => {
     const f = fixture({ branch: 'main' });
@@ -581,11 +582,12 @@ describe('branch-first execute', () => {
       'implement', 'verify', 'implement', 'verify', 'implement', 'verify', 'deliver',
     ]);
     // Fresh implement on haiku; each repair implement after a failed verify on opus; deliver after the pass on haiku.
+    // Each verify runs its review phase (a new head has no review yet), so it uses the review entry at xhigh (#787 AC7).
     expect(f.state.starts.map((entry) => entry.model)).toEqual([
       'haiku', 'opus', 'opus', 'opus', 'opus', 'opus', 'haiku',
     ]);
     expect(f.state.starts.map((entry) => entry.effort)).toEqual([
-      'xhigh', 'medium', null, 'medium', null, 'medium', 'xhigh',
+      'xhigh', 'xhigh', null, 'xhigh', null, 'xhigh', 'xhigh',
     ]);
     expect(f.state.prompts[2].prompt).toContain('gate-1.json');
     expect(f.state.prompts[4].prompt).toContain('gate-2.json');

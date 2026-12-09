@@ -141,12 +141,14 @@ function complete(cwd, edit = () => {}) {
     row.evidence = `${row.id} checked against the code`;
     if (row.kind === 'acceptance') row.exercised = 'real_entry_point';
   }
-  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed` });
+  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed`, checked: [`${lens.id} enumerated`] });
   edit(record);
   fs.writeFileSync(path.join(cwd, RECORD), `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }
-const finding = (id, severity, extra = {}) => ({ id, severity, lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`, ...extra });
+/** A finding with every field a confirmed non-info finding needs (#787): its class, sweep and confidence. */
+const finding = (id, severity, extra = {}) => ({ id, severity, lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`,
+  class: `${id} class`, sweep: `searched src/ for ${id}; nothing new`, confidence: 'high', ...extra });
 const fail = (record, id, verdict = 'fail') => Object.assign(rowOf(record, id), { verdict, evidence: `${id} does not hold` });
 const settle = (cwd, options = {}) => settleReview({ issue: 42, spec: SPEC, cwd, ...options });
 /** Records the current HEAD as pushed to origin, as a push would, without a network: the upstream is what settle reads. */
@@ -241,14 +243,14 @@ describe('@SCN032 initReview', () => {
     expect(readReview(cwd, 42)).toEqual(record);
     expect(record).toEqual({
       schemaVersion: 1, issue: 42, specPath: SPEC, headSha: head, baseRef: 'main', mode: 'full', previous: null,
-      reviewedPaths: ['src/app.js', 'src/util.js'], repairPaths: [], previousFindings: [],
+      round: 1, priorClasses: [], reviewedPaths: ['src/app.js', 'src/util.js'], repairPaths: [], previousFindings: [],
       lenses: [
-        { id: 'acceptance', status: 'pending', summary: '' },
-        { id: 'failure-paths', status: 'pending', summary: '' },
-        { id: 'test-quality', status: 'pending', summary: '' },
-        { id: 'correctness', status: 'pending', summary: '' },
+        { id: 'acceptance', status: 'pending', summary: '', checked: [] },
+        { id: 'failure-paths', status: 'pending', summary: '', checked: [] },
+        { id: 'test-quality', status: 'pending', summary: '', checked: [] },
+        { id: 'correctness', status: 'pending', summary: '', checked: [] },
       ],
-      rows: checklistRows(cwd, 42, SPEC), findings: [], status: 'pending', createdAt: '2026-03-04T05:06:07.000Z',
+      rows: checklistRows(cwd, 42, SPEC), findings: [], dropped: [], status: 'pending', createdAt: '2026-03-04T05:06:07.000Z',
     });
     expect(record.rows.map(({ id }) => id)).toEqual(ROW_IDS);
     // Building the checklist writes no handoff and no summary.
@@ -449,7 +451,8 @@ describe('@SCN032 finalizeReview hands every finding back at once (#551 AC14, FR
     const handoff = {
       schemaVersion: 1, issue: 42, step: 'verify', phase: 'review', status: 'failed', intervention: false, summary,
       artifacts: [RECORD, SUMMARY], next: 'implement', reasonCode: 'review_findings', reviewHead: head, mockedEntryPoints: [],
-      findings: findings.map(({ id, severity, lens, files, summary: text }) => ({ id, severity, lens, files, summary: text })),
+      round: 1, convergence: { round: 1, missed: 0, classes: [], notConverging: false },
+      findings: findings.map(({ id, severity, lens, files, summary: text, class: defect, sweep, confidence }) => ({ id, severity, lens, files, summary: text, class: defect, sweep, confidence })),
     };
     expect(outcome).toEqual({ status: 1, stdout: `NMG_SDLC_HANDOFF: ${HANDOFF}\n`, stderr: '', handoff, handoffPath: HANDOFF });
     expect(readJson(cwd, HANDOFF)).toEqual(handoff);
@@ -464,7 +467,7 @@ describe('@SCN032 finalizeReview hands every finding back at once (#551 AC14, FR
     expect(markdown).toContain('**Mode**: full\n**Result**: findings');
     expect(markdown).toContain('| AC2 | acceptance | fail | real_entry_point | AC2 does not hold |');
     expect(markdown).toContain('- **F3** [blocking, failure-paths] Disk full loses the old settings (files: src/app.js, src/util.js)');
-    expect(markdown).toContain('- **F4** [minor, acceptance] Unused import\n');
+    expect(markdown).toContain('- **F4** [minor, acceptance] Unused import; class: F4 class; sweep: searched src/ for F4; nothing new; confidence: high\n');
     expect(markdown).toContain('- test-quality: complete — test-quality reviewed');
     expect(git(cwd, 'status', '--porcelain')).toBe('');
   });
@@ -477,13 +480,13 @@ describe('@SCN032 finalizeReview hands every finding back at once (#551 AC14, FR
       fail(record, 'DP2', 'partial');
       fail(record, 'FR2');
       // FR2 is already named by a recorded finding, so it implies no second one.
-      record.findings = [{ severity: 'major', lens: 'acceptance', files: ['src/app.js'], rows: ['FR2'], summary: 'Failure is reported late' }];
+      record.findings = [finding('F1', 'major', { rows: ['FR2'], summary: 'Failure is reported late' })];
     });
 
     const outcome = finalize(cwd);
 
     expect(outcome).toMatchObject({ status: 1, handoff: { status: 'failed', phase: 'review', reasonCode: 'review_findings', next: 'implement' } });
-    expect(outcome.handoff.findings).toEqual([
+    expect(outcome.handoff.findings).toMatchObject([
       { id: 'F1', severity: 'major', lens: 'acceptance', files: ['src/app.js'], summary: 'Failure is reported late' },
       { id: 'row:AC1', severity: 'blocking', lens: 'acceptance', files: [], summary: 'AC1 is fail: AC1 does not hold' },
       { id: 'row:DP2', severity: 'blocking', lens: 'failure-paths', files: [], summary: 'DP2 is partial: DP2 does not hold' },
@@ -518,6 +521,7 @@ describe('@SCN032 finalizeReview passes a clean review (#551 FR24)', () => {
     const handoff = {
       schemaVersion: 1, issue: 42, step: 'verify', phase: 'review', status: 'passed', intervention: false,
       summary: `Review of #42 passed at ${head.slice(0, 12)}`, artifacts: [RECORD, SUMMARY], next: 'verify', reasonCode: null, reviewHead: head, mockedEntryPoints: [],
+      round: 1, convergence: { round: 1, missed: 0, classes: [], notConverging: false },
     };
     expect(outcome).toEqual({ status: 0, stdout: `NMG_SDLC_HANDOFF: ${HANDOFF}\n`, stderr: '', handoff, handoffPath: HANDOFF });
     expect(readJson(cwd, HANDOFF)).toEqual(handoff);
@@ -729,14 +733,15 @@ describe('@SCN032 scoped re-review after a repair (#551 AC16, FR27)', () => {
     init(cwd);
     complete(cwd, (record) => {
       fail(record, 'REPAIR');
-      record.findings = [finding('F1', 'blocking', { rows: ['REPAIR'], files: ['src/app.js'], summary: 'The repair drops the old settings' })];
+      // The second round: the repair itself broke the failing row, so the finding is a regression of it (#787 AC8).
+      record.findings = [finding('F1', 'blocking', { rows: ['REPAIR'], files: ['src/app.js'], summary: 'The repair drops the old settings', origin: 'regression' })];
     });
     expect(finalize(cwd).status).toBe(1);
     commit(cwd, { 'src/app.js': 'export const app = 4;\n' }, 'fix: keep the old settings');
 
     const { record } = init(cwd);
 
-    expect(record).toMatchObject({ mode: 'scoped', previous: { headSha: second, status: 'findings' }, repairPaths: ['src/app.js'] });
+    expect(record).toMatchObject({ mode: 'scoped', round: 3, previous: { headSha: second, status: 'findings' }, repairPaths: ['src/app.js'] });
     expect(record.rows.map(({ id }) => id)).toEqual([...ROW_IDS, 'REPAIR']);
     expect(rowOf(record, 'REPAIR')).toMatchObject({ verdict: null, evidence: '', title: `Repair diff since ${second.slice(0, 12)}: src/app.js` });
     expect(record.rows.filter((row) => row.verdict === null).map(({ id }) => id)).toEqual(['REPAIR']);
@@ -786,6 +791,9 @@ describe('@SCN032 scoped re-review after a repair (#551 AC16, FR27)', () => {
     expect(repairScope(previous, [])).toMatchObject({ scoped: false, outside: [] });
     expect(repairScope({ findings: [], reviewedPaths: ['README.md'] }, ['README.md'])).toEqual({ scoped: true, outside: [], scope: ['README.md'] });
     expect(repairScope({ findings: [] }, ['README.md'])).toEqual({ scoped: false, outside: ['README.md'], scope: [] });
+    // An info note's files never widen the scope: it names no defect (#787).
+    expect(repairScope({ findings: [{ severity: 'minor', files: ['src/app.js'] }, { severity: 'info', files: ['README.md'] }] }, ['README.md']))
+      .toEqual({ scoped: false, outside: ['README.md'], scope: ['src/app.js'] });
   });
 });
 
@@ -818,7 +826,7 @@ describe('@SCN032 command line', () => {
     expect(started.stderr).toBe('');
     expect(started.status).toBe(0);
     expect(JSON.parse(started.stdout)).toEqual({
-      ok: true, resumed: false, record: RECORD, mode: 'full', headSha: head,
+      ok: true, resumed: false, record: RECORD, mode: 'full', round: 1, headSha: head,
       rows: checklistRows(cwd, 42, SPEC).map(({ id, kind }) => ({ id, kind, verdict: null })),
       lenses: ['acceptance', 'failure-paths', 'test-quality', 'correctness'], repairPaths: [], previousFindings: [],
     });
@@ -872,6 +880,25 @@ describe('@SCN032 command line', () => {
     const result = cli(cwd, 'init', ...scoped);
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, reasonCode: 'review_head_unreadable' });
+  });
+});
+
+describe('@SCN032 command line, run in process', () => {
+  it('init writes the record and prints its checklist, with the same exit code as the command line', () => {
+    const { cwd, head } = project();
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(cwd);
+    const printed = [];
+    const writeSpy = jest.spyOn(process.stdout, 'write').mockImplementation((text) => { printed.push(String(text)); return true; });
+    let status;
+    try {
+      status = runCli(['init', '--issue', '42', '--spec', SPEC, '--base', 'main']);
+    } finally {
+      writeSpy.mockRestore();
+      cwdSpy.mockRestore();
+    }
+    expect(status).toBe(0);
+    expect(JSON.parse(printed.join(''))).toMatchObject({ ok: true, resumed: false, record: RECORD, mode: 'full', round: 1, headSha: head });
+    expect(exists(cwd, RECORD)).toBe(true);
   });
 });
 
@@ -1056,5 +1083,60 @@ describe('@SCN011 settleReview records a deferred finding with its follow-up iss
     });
     expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'failed', next: 'implement' });
     expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
+  });
+});
+
+describe('#787 a review settled in place reads as passed, and every review write target is checked first', () => {
+  it('numbers the review after a settled one round 1, with no earlier classes and no origin needed', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+    pushed(repo.cwd);
+    expect(settle(repo.cwd)).toMatchObject({ status: 0, handoff: { status: 'passed' } });
+    // A later repair (a gate failure, say) moves HEAD; the next review follows a passed one.
+    commit(repo.cwd, { 'src/util.js': 'export const util = 2;\n' }, 'fix: repair the gate failure (#42)');
+
+    const { record } = init(repo.cwd);
+
+    expect(record).toMatchObject({ round: 1, priorClasses: [], previous: { status: 'passed' } });
+    complete(repo.cwd, (next) => { next.findings = [finding('F2', 'major')]; });
+    expect(finalize(repo.cwd)).toMatchObject({ status: 1, handoff: { round: 1, convergence: { round: 1, notConverging: false } } });
+  });
+
+  it('prints the round finalize will hold the review to when it resumes a record that has no round', () => {
+    const { cwd } = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    expect(finalize(cwd).status).toBe(1);
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair (#42)');
+    init(cwd);
+    const record = readJson(cwd, RECORD);
+    delete record.round;
+    fs.writeFileSync(path.join(cwd, RECORD), `${JSON.stringify(record, null, 2)}\n`);
+
+    const printed = cli(cwd, 'init', ...scoped);
+
+    expect(printed.status).toBe(0);
+    expect(JSON.parse(printed.stdout)).toMatchObject({ ok: true, resumed: true, round: 2 });
+  });
+
+  it.each(['finalize', 'settle'])('%s refuses a summary target that is not a regular file before it writes the record', (command) => {
+    const repo = command === 'finalize' ? reviewWith([finding('F1', 'minor')]) : handedBack([finding('F1', 'minor')]);
+    if (command === 'settle') {
+      commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+      pushed(repo.cwd);
+    }
+    fs.rmSync(path.join(repo.cwd, SUMMARY), { force: true });
+    fs.mkdirSync(path.join(repo.cwd, SUMMARY));
+    const recordBefore = fs.readFileSync(path.join(repo.cwd, RECORD), 'utf8');
+    const handoffBefore = exists(repo.cwd, HANDOFF) ? fs.readFileSync(path.join(repo.cwd, HANDOFF), 'utf8') : null;
+
+    const outcome = command === 'finalize' ? finalize(repo.cwd) : settle(repo.cwd);
+
+    expect(outcome).toMatchObject({ status: 1, handoff: null });
+    expect(refusal(outcome)).toMatchObject(command === 'finalize'
+      ? { reasonCode: 'review_target_unsafe', target: SUMMARY }
+      : { reasonCode: 'review_settle_refused', reason: 'review_target_unsafe', target: SUMMARY });
+    expect(fs.readFileSync(path.join(repo.cwd, RECORD), 'utf8')).toBe(recordBefore);
+    expect(exists(repo.cwd, HANDOFF) ? fs.readFileSync(path.join(repo.cwd, HANDOFF), 'utf8') : null).toBe(handoffBefore);
   });
 });

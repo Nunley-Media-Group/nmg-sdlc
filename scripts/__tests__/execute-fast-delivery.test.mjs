@@ -48,6 +48,11 @@ describe('@SCN007 a review with only minor findings is not repeated (#650 AC7)',
     commit(state.root, 'VERSION', 'feat: deliver issue #42');
     expect(repaired(state)).toBe(true);
   });
+  it('needs no second review when only an info note names no file: an info note names no defect (#787)', () => {
+    const state = reviewed([finding('minor'), { ...finding('info', []), id: 'F2' }]);
+    commit(state.root, 'src/a.js');
+    expect(repaired(state)).toBe(true);
+  });
   it('is reviewed again before any repair lands', () => {
     expect(repaired(reviewed([finding('minor')]))).toBe(false);
   });
@@ -57,6 +62,8 @@ describe('@SCN007 a review with only minor findings is not repeated (#650 AC7)',
     ['a failing row', [finding('minor')], [{ id: 'AC1', kind: 'acceptance', verdict: 'fail', evidence: 'missing' }], 'src/a.js'],
     ['a repair outside the findings\' files', [finding('minor')], [], 'src/b.js'],
     ['a finding that names no file', [finding('minor', [])], [], 'src/a.js'],
+    // An info note names no defect, so its files never widen the repair's scope (#787).
+    ['a repair of a file only an info note names', [finding('minor'), { ...finding('info', ['src/b.js']), id: 'F2' }], [], 'src/b.js'],
   ])('is reviewed again with %s', (_name, findings, rows, file) => {
     const state = reviewed(findings, rows);
     commit(state.root, file);

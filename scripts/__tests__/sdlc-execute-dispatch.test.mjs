@@ -4,10 +4,11 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runExecute, stageEffort, stageModel, VALID_STEPS, WORKER_PERMISSION_MODES, workerPermissionMode } from '../sdlc-execute.mjs';
+import { runExecute, stageEffort, stageModel, validateHandoff, VALID_STEPS, WORKER_PERMISSION_MODES, workerPermissionMode } from '../sdlc-execute.mjs';
+import { defectClasses } from '../sdlc-review.mjs';
 import { validateHostRequest } from '../../src/execute-host.mjs';
 import { packageRoot } from '../../src/sdlc-workflows.mjs';
-import { STAGE_MODEL_DEFAULTS } from '../sdlc-models.mjs';
+import { STAGE_MODEL_DEFAULTS, StageModelsError, validateStageModels } from '../sdlc-models.mjs';
 import { ensureWorktree } from '../sdlc-worktree.mjs';
 import { roots, env, git, result, fixture, phasedWorker, ABSENT_STAGE_MODELS_WARNING, issueDeliveryRun, closingRef, closedIssue, mergedPr, advanceOrigin } from '../__fixtures__/sdlc-execute-fixture.mjs';
 
@@ -28,12 +29,35 @@ describe('per-project stage models (steering/sdlc-models.json)', () => {
   });
 
   it('dispatches the verify worker with the project model and effort', () => {
-    const f = fixture({ stageModels: stageFile({ verify: { model: 'sonnet', effort: 'max' } }) });
+    // A fresh verify is its review phase, which runs on the review entry (#787 AC7); the project's review entry reaches it.
+    const f = fixture({ stageModels: stageFile({ review: { model: 'sonnet', effort: 'max' } }) });
     const response = f.execute('');
     expect(response).toMatchObject({ status: 0, stderr: '' });
     expect(response.stdout).not.toContain('Warning: steering/sdlc-models.json');
     expect(startOf(f.state, 'verify')).toMatchObject({ model: 'sonnet', effort: 'max' });
     expect(startOf(f.state, 'deliver')).toMatchObject({ model: 'haiku', effort: 'xhigh' });
+  });
+
+  it('@SCN011 spawns every review phase on the review entry, a review retried after a lost handoff included, and the gate on verify', () => {
+    // #787 AC7: the dispatch phase decides the entry, never the failure that preceded the dispatch.
+    const f = fixture({ stageModels: stageFile({ verify: { model: 'sonnet', effort: 'low' }, repair: { model: 'haiku', effort: 'high' } }) });
+    let reviews = 0;
+    const phased = phasedWorker();
+    f.setWorker((context) => {
+      if (context.step === 'verify' && context.prompt.includes('Verify phase: review.') && reviews++ === 0) return { handoff: false };
+      return phased(context);
+    });
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    const verifies = f.state.starts.filter((start) => start.step === 'verify');
+    const phases = f.state.prompts.filter(({ name }) => name.split('-')[1] === 'verify')
+      .map(({ prompt }) => (prompt.includes('Verify phase: review.') ? 'review' : 'gate'));
+    expect(phases).toEqual(['review', 'review', 'gate']);
+    expect(f.state.prompts[1].prompt).toContain('missing_handoff');
+    expect(verifies.map(({ entry, model, effort }) => ({ entry, model, effort }))).toEqual([
+      { entry: 'verify', model: 'opus', effort: 'xhigh' },
+      { entry: 'verify', model: 'opus', effort: 'xhigh' },
+      { entry: 'verify', model: 'sonnet', effort: 'low' },
+    ]);
   });
 
   it('prints the missing-file warning exactly once and dispatches plugin defaults', () => {
@@ -42,7 +66,8 @@ describe('per-project stage models (steering/sdlc-models.json)', () => {
     expect(response.status).toBe(0);
     expect(response.stdout.startsWith(`${ABSENT_STAGE_MODELS_WARNING}\n`)).toBe(true);
     expect(response.stdout.split(ABSENT_STAGE_MODELS_WARNING).length - 1).toBe(1);
-    expect(startOf(f.state, 'verify')).toMatchObject({ model: 'opus', effort: 'medium' });
+    // The review phase of a fresh verify runs on the review entry's default, opus at xhigh (#787 AC7).
+    expect(startOf(f.state, 'verify')).toMatchObject({ model: 'opus', effort: 'xhigh' });
   });
 
   it('stops with exit 2 before any spawn, Git, or GitHub call on an invalid project file', () => {
@@ -176,7 +201,7 @@ describe('stage subagent dispatch (#538)', () => {
   it('carries each entry model and effort on its spawn request, with a default effort as null', () => {
     const f = fixture({ dirty: true, stageModels: stageFile({
       implement: { model: 'opencode-go/kimi-k3.1-pro', effort: 'xhigh' },
-      verify: { model: 'opus[1m]', effort: 'max' },
+      review: { model: 'opus[1m]', effort: 'max' },
       deliver: { model: 'claude-opus-5-5', effort: 'default' },
     }) });
     expect(f.execute('#42')).toMatchObject({ status: 0 });
@@ -669,5 +694,131 @@ describe('worker supervision while its background work runs (#470)', () => {
     });
     expect(f.execute('#42')).toMatchObject({ status: 0 });
     expect(f.state.starts.map((entry) => entry.step)).toEqual(['start', 'implement', 'verify', 'deliver']);
+  });
+});
+
+describe('@SCN011 The review phase runs on the review model entry (#787 AC7)', () => {
+  it('runs the review on opus at xhigh by default, the gate on the verify entry, and refuses an invalid review entry', () => {
+    const config = { ...STAGE_MODEL_DEFAULTS, verify: { model: 'sonnet', effort: 'low' } };
+    expect(stageModel('verify', null, config, 'review')).toBe('opus');
+    expect(stageEffort('verify', null, config, 'review')).toBe('xhigh');
+    expect(stageModel('verify', null, config, 'gate')).toBe('sonnet');
+    expect(stageEffort('verify', null, config, 'gate')).toBe('low');
+    expect(stageModel('verify', null, { ...config, review: { model: 'haiku', effort: 'high' } }, 'review')).toBe('haiku');
+    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } })).toThrow(StageModelsError);
+    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } }))
+      .toThrow('steering/sdlc-models.json: review.effort = "huge": must be one of');
+  });
+});
+
+describe('@SCN010 The controller stops a review that has not converged (#787 AC10)', () => {
+  it('counts review hand-backs in its own run, stops the fourth with review_not_converging, and a new run counts from 1', () => {
+    const f = fixture();
+    const classes = ['a test result reused after a change it reads', 'a README read', 'a copied file', 'a directory listing'];
+    const stopAt = [0];
+    let reviews = 0;
+    let repairs = 0;
+    f.setWorker((args) => {
+      if (args.step === 'implement') {
+        fs.appendFileSync(path.join(f.root, 'helper.py'), `# repair ${repairs += 1}\n`);
+        args.publish(`fix: repair review findings ${repairs} for #42`);
+        return { status: 'passed', next: 'verify' };
+      }
+      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phasedWorker()(args);
+      reviews += 1;
+      if (reviews > stopAt[0]) return phasedWorker()(args);
+      args.passReview('findings');
+      // The record's round is informational: the controller never reads it to decide the stop.
+      return { status: 'failed', next: 'implement', phase: 'review', reasonCode: 'review_findings', round: 1,
+        summary: `review ${reviews} still finds a defect`, findings: [{ id: 'F1', severity: 'blocking', lens: 'correctness',
+          files: ['src/app.js'], summary: 'a defect', class: classes[(reviews - 1) % 4] },
+        // An info note names no defect class, so the diagnosis leaves its class out.
+        { id: 'F2', severity: 'info', lens: 'correctness', files: ['src/app.js'], summary: 'a note', class: 'an info note' }] };
+    });
+
+    stopAt[0] = 99;
+    const stopped = f.execute('#42');
+
+    expect(stopped.status).toBe(1);
+    expect(stopped.stderr).toMatch(/review_not_converging: round 4: round 1 \([0-9a-f]{12}\): a test result reused after a change it reads; round 2 \([0-9a-f]{12}\): a README read; round 3 \([0-9a-f]{12}\): a copied file; round 4 \([0-9a-f]{12}\): a directory listing/);
+    expect(stopped.stderr).not.toContain('an info note');
+    expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['verify', 'implement', 'verify', 'implement', 'verify', 'implement', 'verify']);
+
+    // A new run starts its count at 0: three more hand-backs with findings, then a passed review, deliver the issue.
+    f.state.prompts.length = 0;
+    f.state.starts.length = 0;
+    stopAt[0] = reviews + 3;
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.starts.filter((entry) => entry.step === 'implement')).toHaveLength(3);
+  });
+
+  // A review hand-back with one blocking finding of the given class.
+  const handBack = (args, count, defect) => {
+    args.passReview('findings');
+    return { status: 'failed', next: 'implement', phase: 'review', reasonCode: 'review_findings',
+      summary: `review ${count} still finds a defect`, findings: [{ id: 'F1', severity: 'blocking', lens: 'correctness',
+        files: ['src/app.js'], summary: 'a defect', class: defect }] };
+  };
+
+  it('resets the count when a review passes in the run, so three more hand-backs after a failed gate do not stop it', () => {
+    const f = fixture();
+    let reviews = 0;
+    let gates = 0;
+    let repairs = 0;
+    f.setWorker((args) => {
+      if (args.step === 'implement') {
+        fs.appendFileSync(path.join(f.root, 'helper.py'), `# repair ${repairs += 1}\n`);
+        args.publish(`fix: repair ${repairs} for #42`);
+        return { status: 'passed', next: 'verify' };
+      }
+      if (args.step === 'verify' && args.prompt.includes('Verify phase: gate.') && gates++ === 0) {
+        return { status: 'failed', next: 'implement', reasonCode: 'tests_failed', summary: 'the gate failed', artifacts: [] };
+      }
+      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phasedWorker()(args);
+      reviews += 1;
+      // Reviews 1-3 and 5-7 hand back findings; review 4 passes before the failed gate, review 8 passes before delivery.
+      if (reviews % 4 === 0) {
+        // The fixture stops a run after ten dispatches; this run makes more, all with progress.
+        f.state.prompts.length = 0;
+        return phasedWorker()(args);
+      }
+      return handBack(args, reviews, `class ${reviews}`);
+    });
+
+    const outcome = f.execute('#42');
+
+    expect(outcome.stderr).not.toContain('review_not_converging');
+    expect(outcome).toMatchObject({ status: 0 });
+    expect(reviews).toBe(8);
+  });
+
+  it('counts a review hand-back the supervisor answers with a redispatch, and stops the fourth', () => {
+    const f = fixture();
+    let reviews = 0;
+    f.setWorker((args) => {
+      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phasedWorker()(args);
+      reviews += 1;
+      // A guard: a controller that never counts the redispatched reviews would loop; the sixth review passes instead.
+      if (reviews > 5) return phasedWorker()(args);
+      return handBack(args, reviews, `class ${reviews}`);
+    });
+    const supervise = (report) => (report.kind === 'stage' && report.handoff?.reasonCode === 'review_findings'
+      ? { action: 'redispatch', text: 'review again' } : { action: report.kind === 'stage' ? 'accept' : 'continue' });
+
+    const stopped = f.execute('#42', { supervise });
+
+    expect(stopped.status).toBe(1);
+    expect(stopped.stderr).toMatch(/review_not_converging: round 4: round 1 \([0-9a-f]{12}\): class 1; .*round 4 \([0-9a-f]{12}\): class 4/);
+    expect(reviews).toBe(4);
+  });
+
+  it('refuses a review hand-back whose findings are not a list as handoff_invalid, and reads them as no class', () => {
+    const handoff = { schemaVersion: 1, issue: 42, step: 'verify', phase: 'review', status: 'failed', intervention: false,
+      summary: 'review found defects', artifacts: [], next: 'implement', reasonCode: 'review_findings' };
+    expect(validateHandoff({ ...handoff, findings: [] })).toMatchObject({ findings: [] });
+    for (const findings of [{ F1: 'a defect' }, 'F1 a defect', null]) {
+      expect(() => validateHandoff({ ...handoff, findings })).toThrow('handoff_invalid');
+      expect(defectClasses(findings)).toEqual([]);
+    }
   });
 });

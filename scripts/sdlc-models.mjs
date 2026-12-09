@@ -20,6 +20,7 @@ import { defaultsCopy, parseStageModelsFile as parseFile } from '../src/stage-mo
 export { loadStageModels } from '../src/stage-models-file.mjs';
 
 export {
+  REVIEW_MODEL_DEFAULT,
   SELECTION_MODEL_DEFAULT,
   STAGE_MODEL_DEFAULTS,
   STAGE_MODELS_PATH,
@@ -27,6 +28,7 @@ export {
   StageModelsError,
   SUPERSEDED_STAGE_MODEL_DEFAULTS,
   isValidStageModel,
+  reviewModel,
   selectionModel,
   stageModelsWarning,
   validateStageModels,

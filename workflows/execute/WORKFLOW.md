@@ -22,7 +22,7 @@ The hooks module runs each stage as a background subagent named `nmg-sdlc:execut
 
 Only the stage workers push to an issue branch. Nothing pushes to a delivery branch except the stage workers the controller starts: a session's own pull-request auto-fix, a reviewer bot's suggested commit, or a fix by hand would move the head under the controller and void the evidence the gate checked. Never push to it from this session, and never let a session's pull-request auto-fix act on it.
 
-A `redispatch` decision uses the `repair` entry (`nmg-sdlc:execute-repair`) with the same agent file as the stage it re-runs. The controller sends each worker the full inlined workflow as its spawn prompt, so the agent file only sets the worker's role and handoff contract. The stage's model and effort come from `steering/sdlc-models.json`, and its permission mode from `NMG_SDLC_WORKER_PERMISSION_MODE` (default `auto`).
+A `redispatch` decision uses the `repair` entry (`nmg-sdlc:execute-repair`) with the same agent file as the stage it re-runs, except in the verify review phase: a redispatched review keeps the `review` entry and runs as `nmg-sdlc:execute-verify`, so a re-review is never held to a lower effort than the first. The controller sends each worker the full inlined workflow as its spawn prompt, so the agent file only sets the worker's role and handoff contract. The stage's model and effort come from `steering/sdlc-models.json`, and its permission mode from `NMG_SDLC_WORKER_PERMISSION_MODE` (default `auto`).
 
 ## Start
 
@@ -210,6 +210,15 @@ A failed review can show that a statement in the approved spec is false, or pres
 3. Tell the person in one line which spec statement was wrong and that the repair is fixing it.
 
 `halt --text` with the finding and what each option would cost only when the remedy builds for or publishes to a shared or production system, spends money, deletes data that cannot be regenerated, or needs a credential the person must enter. Use `accept` with no prompt when every finding is a repair inside the spec's declared scope.
+
+### A review that keeps finding new defects
+
+A review in round 2 or later whose handoff reports `convergence.notConverging: true` found a defect no earlier round named (`origin: "missed"`): the repair has not converged. The controller bounds the loop itself: it counts the review hand-backs with findings in its own run state, and the fourth in a row stops the run with `review_not_converging`, naming each round's classes, and dispatches no further repair. A passed review resets the count, and a new `/sdlc-execute` run starts at 0. Handle an earlier not-converging hand-back like this:
+
+1. `accept` the failed review, so the branch goes to the implement repair.
+2. At the repair worker's first check-in, `prompt` it with the missed classes from the handoff's `convergence.classes` and the design it must build: replace the approach for each missed class with one that holds by construction (a single choke point, an allowlist, or failing closed), fix every instance, and add an always-check rule for each class to the project's `REVIEW.md`.
+3. Do not `prompt` or `redispatch` a fresh review yourself to escape the cap. When the controller reports `review_not_converging`, report it as a halt: name each round and its classes in one line, and say that no repair was dispatched after round 4. The person decides what happens next.
+4. Tell the person that once they have changed the approach, rerunning `/sdlc-execute` counts from round 1: nothing outside the run's own state counts rounds, so nothing needs resetting.
 
 ### A red gate
 
