@@ -19,7 +19,7 @@ export const COVERAGE_DEPENDENCIES_ENV = 'NMG_SDLC_COVERAGE_DEPENDENCIES';
 const TOP_LEVEL_KEYS = Object.freeze(['version', 'suite', 'coverage']);
 const COMMAND_KEYS = Object.freeze(['program', 'args']);
 const REPORT_KEYS = Object.freeze(['version', 'tests', 'executableLines']);
-const REPORT_TEST_KEYS = Object.freeze(['id', 'file', 'lines', 'branches', 'outcomes', 'dependenciesKnown']);
+const REPORT_TEST_KEYS = Object.freeze(['id', 'file', 'lines', 'branches', 'outcomes', 'dependenciesKnown', 'reads']);
 const HEADER_KEYS = Object.freeze(['version', 'executableLines']);
 const LINE_RE = /^[^:\s][^:]*:[1-9]\d*$/;
 const BRANCH_RE = /^[^:\s][^:]*:[1-9]\d*:\d+$/;
@@ -173,10 +173,16 @@ function setOfEntries(kind, entries) {
 }
 
 /** The compact form of one validated v1 test: the same id, file and entries held as ranges, with `dependenciesKnown:
- * false` kept when the report gives it. Callers add their own keys. */
-export function compactTest({ id, file, lines, branches, outcomes, dependenciesKnown }) {
+ * false` and a non-empty `reads` kept when the report gives them. Callers add their own keys. */
+export function compactTest({ id, file, lines, branches, outcomes, dependenciesKnown, reads }) {
   return { id, file, lines: setOfEntries('lines', lines), branches: setOfEntries('branches', branches), outcomes: [...new Set(outcomes)].sort(),
-    ...(dependenciesKnown === false ? { dependenciesKnown: false } : {}) };
+    ...(dependenciesKnown === false ? { dependenciesKnown: false } : {}), ...(reads?.length ? { reads: [...new Set(reads)].sort() } : {}) };
+}
+
+/** An optional `reads` must be an array of repository-relative paths: the files the test read as text, which its
+ * `lines` cannot show, so a later gate reruns the test when one of them changed (#778). */
+function checkReads(test, fail) {
+  if (Object.hasOwn(test, 'reads') && (!Array.isArray(test.reads) || !test.reads.every(isRepoRelativePath))) fail(test.reads);
 }
 
 /** An optional `dependenciesKnown` must be a boolean: `false` says the test's `lines` may miss code it runs, for example
@@ -185,7 +191,7 @@ function checkDependenciesKnown(test, fail) {
   if (Object.hasOwn(test, 'dependenciesKnown') && typeof test.dependenciesKnown !== 'boolean') fail(test.dependenciesKnown);
 }
 
-/** Validates the coverage command's JSON output: `{ version: 1, tests: [{ id, file, lines, branches, outcomes, dependenciesKnown? }] }`,
+/** Validates the coverage command's JSON output: `{ version: 1, tests: [{ id, file, lines, branches, outcomes, dependenciesKnown?, reads? }] }`,
  * plus an optional top-level `executableLines: ["path:N"]` naming the lines that hold code. Returns the same tests in
  * the compact range form, with `executableLines` as a lines set when present. */
 export function validateCoverageReport(value) {
@@ -205,6 +211,7 @@ export function validateCoverageReport(value) {
     ids.add(test.id);
     if (!isRepoRelativePath(test.file)) fail(`tests[${index}].file`, test.file, 'must be a repository-relative path');
     checkDependenciesKnown(test, (value) => fail(`tests[${index}].dependenciesKnown`, value, 'must be a boolean'));
+    checkReads(test, (value) => fail(`tests[${index}].reads`, value, 'must be an array of repository-relative paths'));
     return compactTest({
       id: test.id,
       file: test.file,
@@ -212,6 +219,7 @@ export function validateCoverageReport(value) {
       branches: validateEntries(test, 'branches', index, BRANCH_RE, 'path:N:K'),
       outcomes: validateEntries(test, 'outcomes', index, null),
       dependenciesKnown: test.dependenciesKnown,
+      reads: test.reads,
     });
   });
   if (!Object.hasOwn(value, 'executableLines')) return { version: 1, tests };
@@ -280,6 +288,7 @@ function readV2Test(value, lineNumber, ids) {
     fail('outcomes must be an array of strings');
   }
   checkDependenciesKnown(value, () => fail('dependenciesKnown must be a boolean'));
+  checkReads(value, () => fail('reads must be an array of repository-relative paths'));
   return {
     id: value.id,
     file: value.file,
@@ -287,6 +296,7 @@ function readV2Test(value, lineNumber, ids) {
     branches: canonicalSet('branches', branches),
     outcomes: [...new Set(value.outcomes)].sort(),
     ...(value.dependenciesKnown === false ? { dependenciesKnown: false } : {}),
+    ...(value.reads?.length ? { reads: [...new Set(value.reads)].sort() } : {}),
   };
 }
 

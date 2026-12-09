@@ -24,6 +24,11 @@
  *   probe.cjs, loaded as a Jest setup file, records the first launch). V8 coverage sees only the Jest process, so such a
  *   test's `lines` may miss code it runs, and no later gate reuses it (#778). A test that starts none has no such key,
  *   and no test has it unless NMG_SDLC_COVERAGE_DEPENDENCIES=1, which only a gate that reads the key sets.
+ * - `reads`: the sorted repository-relative files the test read as text through fs (readFileSync, readFile,
+ *   fs.promises.readFile, createReadStream), recorded by the same setup file. A source a test reads without importing
+ *   it leaves no coverage line, so a later gate reruns the test when one of these files changed (#778). Files outside
+ *   the repository, under node_modules or .git, or whose path holds a colon are left out; a test that read none has no
+ *   such key. Reported, like `dependenciesKnown`, only when NMG_SDLC_COVERAGE_DEPENDENCIES=1.
  * - `outcomes`: `<it title>:<status>` from Jest's --json results, where the title is the `it` block's own title without the
  *   file path or enclosing describe titles, so a moved `it` block keeps its outcome in another file; a suite that fails
  *   to run reports `(suite):failed`.
@@ -48,6 +53,8 @@ const jestBin = path.join(scriptsDir, 'node_modules', 'jest', 'bin', 'jest.js');
 const childProcessProbe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
 /** The file the probe creates when the test starts a child process; see scripts/jest-child-process-probe.cjs. */
 export const CHILD_PROCESS_MARKER_ENV = 'NMG_SDLC_CHILD_PROCESS_MARKER';
+/** The file the probe appends each path the test reads to; see scripts/jest-child-process-probe.cjs. */
+export const FILE_READS_LOG_ENV = 'NMG_SDLC_FILE_READS_LOG';
 const RUN_TIMEOUT_MS = 10 * 60 * 1000;
 const EXCLUDED_SEGMENTS = new Set(['node_modules', '__tests__', '__fixtures__']);
 
@@ -108,6 +115,26 @@ function blankLines(absolute) {
   return sourceLinesCache.get(absolute);
 }
 
+/** The sorted repository-relative files of a reads log, without node_modules, .git or colon paths; [] when none. */
+export function readPaths(log, root = repoRoot) {
+  let text = '';
+  try {
+    text = fs.readFileSync(log, 'utf8');
+  } catch {
+    return [];
+  }
+  const files = new Set();
+  for (const absolute of text.split('\n')) {
+    if (!absolute) continue;
+    const relative = path.relative(root, absolute);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    const posix = relative.split(path.sep).join('/');
+    if (posix.includes(':') || posix.split('/').some((segment) => segment === 'node_modules' || segment === '.git')) continue;
+    files.add(posix);
+  }
+  return [...files].sort();
+}
+
 /** The test path relative to scripts/; one that would start with `-` keeps a leading `./`, so Jest never reads it as an option. */
 function testPathArg(file) {
   const relative = path.relative(scriptsDir, path.join(repoRoot, file)).split(path.sep).join('/');
@@ -131,10 +158,14 @@ export function runJest(file, tmp, spawn = spawnSync) {
   delete env.JEST_WORKER_ID;
   const resultsFile = path.join(tmp, 'results.json');
   const coverageDir = path.join(tmp, 'cov');
-  // The probe records child processes only for a gate that reads `dependenciesKnown`.
-  const marker = process.env[COVERAGE_DEPENDENCIES_ENV] === '1' ? path.join(tmp, 'child-process') : null;
+  // The probe records child processes and file reads only for a gate that reads `dependenciesKnown` and `reads`.
+  const asked = process.env[COVERAGE_DEPENDENCIES_ENV] === '1';
+  const marker = asked ? path.join(tmp, 'child-process') : null;
+  const readsLog = asked ? path.join(tmp, 'reads.log') : null;
   if (marker) env[CHILD_PROCESS_MARKER_ENV] = marker;
   else delete env[CHILD_PROCESS_MARKER_ENV];
+  if (readsLog) env[FILE_READS_LOG_ENV] = readsLog;
+  else delete env[FILE_READS_LOG_ENV];
   const args = jestArguments(file, resultsFile, coverageDir);
   const run = spawn(process.execPath, args, {
     cwd: scriptsDir, env, shell: false, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024,
@@ -147,7 +178,8 @@ export function runJest(file, tmp, spawn = spawnSync) {
       return null;
     }
   };
-  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')), spawned: marker !== null && fs.existsSync(marker) };
+  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')), spawned: marker !== null && fs.existsSync(marker),
+    reads: readsLog === null ? [] : readPaths(readsLog) };
 }
 
 /**
@@ -239,7 +271,7 @@ export function main(ids, { run: runFile = runJest } = {}) {
   for (const file of unique) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-sdlc-jest-coverage-'));
     try {
-      const { run, results, coverage, spawned } = runFile(file, tmp);
+      const { run, results, coverage, spawned, reads = [] } = runFile(file, tmp);
       if (!results || !coverage || (results.testResults ?? []).length === 0) {
         process.stderr.write(`jest-per-test-coverage: Jest produced no results or coverage for ${file}`
           + ` (exit ${run.status ?? run.signal ?? run.error?.message})\n${(run.stderr ?? '').slice(-4000)}\n`);
@@ -251,7 +283,7 @@ export function main(ids, { run: runFile = runJest } = {}) {
         process.stderr.write(`jest-per-test-coverage: tests failed in ${file}\n${(run.stderr ?? '').slice(-4000)}\n`);
         status = 1;
       }
-      tests.push(spawned ? { ...test, dependenciesKnown: false } : test);
+      tests.push({ ...test, ...(spawned ? { dependenciesKnown: false } : {}), ...(reads.length ? { reads } : {}) });
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

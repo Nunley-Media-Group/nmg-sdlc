@@ -702,7 +702,8 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
   return { status: "checked", reported, testFiles, uncovered,
     coverage: { changedLines: capped(changedList), hitLines: capped(hitLines), uncovered: capped(uncovered),
       counts: { changedLines: changedList.length, hitLines: hitLines.length, uncovered: uncovered.length } },
-    reportTests: merged.map(({ id, file, lines, dependenciesKnown }) => ({ id, file, lines, ...(dependenciesKnown === false ? { dependenciesKnown } : {}) })),
+    reportTests: merged.map(({ id, file, lines, dependenciesKnown, reads }) => ({ id, file, lines, ...(dependenciesKnown === false ? { dependenciesKnown } : {}),
+      ...(reads?.length ? { reads } : {}) })),
     executableLines: executable };
 }
 /** Loads the selection model configuration, failing as `stage_models_invalid`. */

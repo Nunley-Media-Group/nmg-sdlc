@@ -14,7 +14,7 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ### Changed
 
-- After a passed pre-merge gate, a later gate reruns only the checks a small fix can affect: a passed result is carried per validation from what that validation declares (its `changed_paths` condition and its surfaces' `sources`), a changed `fallbackPaths` file stops only the carries that depend on it, and each selected test is reused at the head it passed at unless the change touches its file or a file it covered, with the report naming every rerun's reason, and any doubt reruns every selected test (a test that starts a child process or worker thread, whose coverage cannot show what it runs, is never reused); the README and `references/steering-schema.md` state these rules and what a project declares to benefit (#778)
+- After a passed pre-merge gate, a later gate reruns only the checks a small fix can affect: a passed result is carried per validation from what that validation declares (its `changed_paths` condition and its surfaces' `sources`), a changed `fallbackPaths` file stops only the carries that depend on it, and each selected test is reused at the head it passed at unless the change touches its file or a file it covered, with the report naming every rerun's reason, and any doubt reruns every selected test (a test that starts a child process or worker thread, whose coverage cannot show what it runs, is never reused, and a test reruns when a file it read as text changed); the README and `references/steering-schema.md` state these rules and what a project declares to benefit (#778)
 
 ## [4.59.0] - 2026-12-09
 
