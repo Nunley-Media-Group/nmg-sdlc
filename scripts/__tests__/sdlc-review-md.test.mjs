@@ -183,6 +183,22 @@ describe('@SCN016 An additive patch never drops a project line', () => {
     }
   });
 
+  it('leaves REVIEW.md and no temporary file behind when the replacement cannot be renamed into place', () => {
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), OWN);
+    const proposed = writeIn(root, 'proposed.md', OWN_PROPOSED);
+    const rename = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    });
+    try {
+      expect(() => patchReviewMd(root, { from: proposed })).toThrow('EACCES');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(OWN);
+    expect(fs.readdirSync(root).sort()).toEqual(['REVIEW.md', 'proposed.md']);
+  });
+
   it('replaces a REVIEW.md link swapped in after detection instead of writing through it', () => {
     const root = tempDir();
     const outside = writeIn(tempDir(), 'outside.md', 'outside\n');
