@@ -42,7 +42,7 @@ describe('rendered /sdlc-execute safe remediation contract (SCN001–SCN005)', (
     const examples = safeActions.split('\n').filter((line) => line.startsWith('- '));
     expect(examples).toHaveLength(9);
     for (const example of [
-      'Rancher Desktop via `rdctl`',
+      "the local container or Kubernetes runtime that the project's steering names",
       'boot an iOS simulator or Android emulator',
       'restart a stopped host service or port forward',
       'stop a hung test or build process the run itself started',
