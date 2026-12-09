@@ -8,7 +8,7 @@ language, framework or test runner: every fact comes from the project.
 
 Each marker is an HTML comment of the form `<!-- nmg-sdlc:hydrate <key> -->`. Replace the whole comment with the text
 its key asks for, read from the sources listed. Keep every `<!-- nmg-sdlc:rule ... -->` marker: those are stable rule
-ids that `detect` and `patch` read, not placeholders.
+ids that `detect`, `check` and `patch` read, not placeholders.
 
 | Key | Write | Read from |
 |-----|-------|-----------|
@@ -33,5 +33,7 @@ ids that `detect` and `patch` read, not placeholders.
   linking to it.
 - Use external links or any wording that summarizes repeated defects as a count. Every instance is reported with its
   `file:line`.
-- Drop, soften or reorder the every-instance and evidence rules.
+- Drop, soften or reorder the every-instance and evidence rules. `check` refuses a file that lacks either rule marker
+  with `review_md_rules_missing`, naming each one, because the next upgrade would otherwise report the file customized
+  and propose the rules again.
 - Repeat project context that belongs in `CLAUDE.md`. `REVIEW.md` holds only the review-only rules.

@@ -64,6 +64,49 @@ function convergenceOf(round, findings) {
 
 export function reviewRecordPath(issue) { return `.nmg-sdlc/verification/${issue}-review.json`; }
 export function reviewSummaryPath(issue) { return `.nmg-sdlc/verification/${issue}-review.md`; }
+/** The append-only ledger of finalized reviews (#787 AC8, AC10): one entry per finalized head, never rewritten by `init`. */
+export function reviewRoundsPath(issue) { return `.nmg-sdlc/verification/${issue}-review-rounds.json`; }
+
+/** The ledger's entries, or null when it is absent, unsafe or malformed. */
+export function readReviewRounds(cwd, issue) {
+  const path = join(cwd, reviewRoundsPath(issue));
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4 * 1024 * 1024) return null;
+    const ledger = JSON.parse(readFileSync(path, 'utf8'));
+    return ledger?.schemaVersion === 1 && ledger.issue === issue && Array.isArray(ledger.entries)
+      && ledger.entries.every((entry) => entry && ['passed', 'findings'].includes(entry.status) && Array.isArray(entry.classes)) ? ledger.entries : null;
+  } catch { return null; }
+}
+
+/**
+ * The ledger a review record from before the ledger stands for (#787 AC15): the earlier rounds it names, which carry no
+ * head, then the record itself. Only a finalized record seeds it; a review record never changes the ledger after that.
+ */
+function seededRounds(previous) {
+  if (!previous || !['passed', 'findings'].includes(previous.status) || !SHA.test(previous.headSha ?? '')) return [];
+  const earlier = (Array.isArray(previous.priorClasses) ? previous.priorClasses : [])
+    .map((entry) => ({ headSha: null, status: 'findings', classes: Array.isArray(entry?.classes) ? entry.classes : [], findings: [] }));
+  return [...earlier, { headSha: previous.headSha, status: previous.status, classes: defectClasses(previous.findings), findings: previous.findings }];
+}
+
+/**
+ * The hand-backs the review at `headSha` continues: the trailing run of `findings` entries of the ledger whose heads are
+ * ancestors of HEAD, back to the last `passed` one. An entry at HEAD itself is the review being redone, and an entry at a
+ * head this branch no longer contains belongs to no line of this review; neither counts. A headless entry is an earlier
+ * round a pre-ledger record named, so it belongs to the run it precedes.
+ */
+function handBacks(entries, headSha, cwd, run) {
+  const trail = [];
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.headSha === headSha) continue;
+    if (entry.headSha !== null && !(SHA.test(entry.headSha ?? '') && ok(run('git', ['merge-base', '--is-ancestor', entry.headSha, 'HEAD'], { cwd })))) continue;
+    if (entry.status === 'passed') break;
+    trail.unshift(entry);
+  }
+  return trail;
+}
 
 /** The stored review record for an issue, or null when it is absent, unsafe or malformed. */
 export function readReview(cwd, issue) {
@@ -219,6 +262,16 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     lenses: REVIEW_LENSES.map((id) => ({ id, status: 'pending', summary: '', checked: [] })),
     rows, findings: [], dropped: [], status: 'pending', createdAt: now().toISOString(),
   };
+  // The round and the earlier rounds' classes come from the ledger alone, so a pending, restarted or abandoned record
+  // cannot reset them (#787 AC8, AC10). A ledger that is absent is seeded once from a finalized pre-ledger record (AC15).
+  let entries = readReviewRounds(cwd, issue);
+  if (!entries) {
+    entries = previous?.specPath === specPath ? seededRounds(previous) : [];
+    if (entries.length) writeJson(cwd, reviewRoundsPath(issue), { schemaVersion: 1, issue, entries });
+  }
+  const continued = handBacks(entries, headSha, cwd, run);
+  record.round = continued.length + 1;
+  record.priorClasses = continued.map((entry, index) => ({ round: index + 1, classes: entry.classes }));
   const finalized = previous && ['passed', 'findings'].includes(previous.status) && previous.specPath === specPath
     && SHA.test(previous.headSha ?? '') && previous.headSha !== headSha
     && ok(run('git', ['merge-base', '--is-ancestor', previous.headSha, 'HEAD'], { cwd }));
@@ -228,11 +281,6 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     record.previous = { headSha: previous.headSha, status: previous.status };
     record.repairPaths = repairPaths ?? [];
     record.previousFindings = previous.findings;
-    // A review opened after findings is the next round; a review after a passed one starts round 1. An earlier record
-    // without `round` counts as round 1 (#787 AC8, AC15).
-    const handedBack = previous.status === 'findings';
-    record.round = handedBack ? (previous.round ?? 1) + 1 : 1;
-    record.priorClasses = handedBack ? [...(previous.priorClasses ?? []), { round: previous.round ?? 1, classes: defectClasses(previous.findings) }] : [];
     if (scope.scoped) {
       // Rows a prior finding named, and rows that did not pass, are checked again; the rest keep their verdicts.
       const recheck = new Set(previous.findings.flatMap((finding) => finding.rows ?? []));
@@ -248,14 +296,15 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     } else {
       record.scopeEscape = scope.outside;
     }
-  } else if (restart && previous && previous.headSha === headSha && previous.specPath === specPath) {
-    // A restart at the same head replaces the open review, not its history: it keeps the round, the earlier rounds'
-    // classes and the previous review it continues, so the round cap and the per-round diagnosis still hold.
-    record.round = previous.round ?? 1;
-    record.priorClasses = Array.isArray(previous.priorClasses) ? previous.priorClasses : [];
-    record.previous = previous.previous ?? null;
-    record.repairPaths = Array.isArray(previous.repairPaths) ? previous.repairPaths : [];
-    record.previousFindings = Array.isArray(previous.previousFindings) ? previous.previousFindings : [];
+  } else if (continued.length) {
+    // The record before this one is pending, restarted or abandoned: the hand-back it continues is the ledger's latest,
+    // whose findings this full review confirms fixed.
+    const latest = continued[continued.length - 1];
+    if (latest.headSha) {
+      record.previous = { headSha: latest.headSha, status: latest.status };
+      record.repairPaths = repairPathsSince(cwd, run, latest.headSha) ?? [];
+    }
+    record.previousFindings = Array.isArray(latest.findings) ? latest.findings : [];
   }
   writeJson(cwd, reviewRecordPath(issue), record);
   return { record, resumed: false };
@@ -392,6 +441,11 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   record.mockedEntryPoints = mocked;
   record.finalizedAt = now().toISOString();
   writeJson(cwd, reviewRecordPath(issue), record);
+  // The ledger gains one entry per finalized head; finalizing the same head again replaces that head's entry.
+  const entries = (readReviewRounds(cwd, issue) ?? []).filter((entry, index, all) => !(index === all.length - 1 && entry.headSha === record.headSha));
+  entries.push({ headSha: record.headSha, status: record.status, round, classes: defectClasses(findings), findings: findings.map(handoffFinding),
+    finalizedAt: record.finalizedAt });
+  writeJson(cwd, reviewRoundsPath(issue), { schemaVersion: 1, issue, entries });
   writeJson(cwd, reviewSummaryPath(issue), summaryMarkdown(record, findings));
   const listed = findings.map((finding) => `${finding.id} [${finding.severity}] ${finding.summary}`).join('; ').slice(0, 6000);
   const handoff = returned.length

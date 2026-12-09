@@ -26,7 +26,7 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { MAX_REVIEW_ROUNDS, defectClasses, readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
+import { MAX_REVIEW_ROUNDS, defectClasses, defectFindings, readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { conflictedPaths, resolveVersionConflicts } from './version-conflicts.mjs';
 import { conflictContext } from './sdlc-conflict-context.mjs';
@@ -468,13 +468,14 @@ function cleanupInsideWorktree(cwd, run, issue, current) {
   return [...(remoteWarning ? [`#${issue}: remote branch cleanup skipped: ${remoteWarning}`] : []),
     `#${issue}: worktree cleanup skipped: run_inside_worktree (${cwd})`];
 }
-/** Whether a review that handed back only `minor` findings needs no second review: every finding names its files, no
+/** Whether a review that handed back only `minor` findings needs no second review: every defect finding names its files, no
  * row failed, and the repair that landed since stays inside those files. The pre-merge validations still run on it. */
 export function minorFindingsRepaired(cwd, run, record, head) {
   if (!SHA.test(record.headSha ?? '') || record.headSha === head) return false;
   let findings;
   try { findings = reviewFindings(record); } catch { return false; }
-  if (!findings.length || findings.some((finding) => !['minor', 'info'].includes(finding.severity) || !finding.files?.length)) return false;
+  // Only the defect findings (`defectFindings`) need files to scope the repair; an info note names no defect (#787).
+  if (!findings.length || defectFindings(findings).some((finding) => finding.severity !== 'minor' || !finding.files?.length)) return false;
   if (!succeeded(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return false;
   const repair = repairPathsSince(cwd, run, record.headSha);
   return Array.isArray(repair) && repairScope(record, repair).scoped;

@@ -4,12 +4,14 @@
  * that the verify stage's review lenses follow. `references/review-md-template.md` is stack-agnostic and still holds
  * hydrate markers; a project's file is hydrated from its own evidence (`references/review-md-hydration.md`) and must
  * pass `check` before anything is written. A project's own file is never overwritten: `ensure` writes only an absent
- * file or an unedited earlier template (with --replace-stock), and `patch` adds the missing managed rules only.
+ * file or an unedited earlier template (with --replace-stock), and `patch` builds the only edit it makes to a project's
+ * own file itself: it removes each exact superseded text and inserts each missing managed rule from the template.
  *
  * Usage: node scripts/sdlc-review-md.mjs detect [--root <dir>]
  *        node scripts/sdlc-review-md.mjs check --file <path>
  *        node scripts/sdlc-review-md.mjs ensure --from <path> [--root <dir>] [--replace-stock]
- *        node scripts/sdlc-review-md.mjs patch --from <path> [--root <dir>]
+ *        node scripts/sdlc-review-md.mjs patch --dry-run [--out <path>] [--root <dir>]
+ *        node scripts/sdlc-review-md.mjs patch [--from <path>] [--root <dir>]
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -44,11 +46,11 @@ const sectionHeading = (name) => new RegExp(`^##\\s+${name}`, 'm');
 /** Hashes text with its line endings normalized, so a file checked out with CRLF matches the LF template it equals. */
 const textDigest = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex');
 /** The options each subcommand accepts; any other option is a usage error. */
-const COMMAND_OPTIONS = Object.freeze({ detect: ['root'], check: ['file'], ensure: ['from', 'root', 'replace-stock'], patch: ['from', 'root'] });
+const COMMAND_OPTIONS = Object.freeze({ detect: ['root'], check: ['file'], ensure: ['from', 'root', 'replace-stock'], patch: ['from', 'root', 'dry-run', 'out'] });
 
 /**
- * Text with every run of whitespace, line breaks included, collapsed to one space: the form in which a project file and a
- * proposal are compared, so wrapping, indentation and CRLF line endings never decide what a file holds.
+ * Text with every run of whitespace, line breaks included, collapsed to one space: the form in which a superseded text
+ * is compared, so wrapping, indentation and CRLF line endings never decide whether a file holds it.
  */
 export function normalizeText(text) {
   return String(text).replace(/\s+/g, ' ').trim();
@@ -59,33 +61,139 @@ function supersededTextsIn(normalized) {
   return SUPERSEDED_TEXTS.filter((superseded) => normalized.includes(superseded));
 }
 
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Matches a superseded text in the original, its words separated by any run of whitespace, line breaks included. */
+const supersededPattern = (superseded) => new RegExp(superseded.split(' ').map(escapeRegExp).join('\\s+'), 'g');
+
 /**
- * The project text a proposal does not keep (#787 FR7). Both sides are normalized; every exact match of a superseded
- * text is removed from the original; the words left must then appear in the proposal unchanged, in order and as often
- * as they do in the original. Nothing is parsed into sentences or lines, so a wrapped sentence, a period inside a name
- * such as REVIEW.md or e.g., or a sentence that starts on an earlier line cannot move the boundary. Returns the
- * original words from the first one the proposal does not keep (at most twelve), or [] when every word is
- * kept.
+ * The span of `text` a superseded match removes: the match itself and the spaces that separated it from what it leaves,
+ * so no space is left at a line end and no blank line is left where the match filled whole lines. Nothing else.
  */
-export function droppedText(current, proposed) {
-  let kept = normalizeText(current);
-  for (const superseded of SUPERSEDED_TEXTS) kept = kept.split(superseded).join(' ');
-  const words = kept.split(' ').filter(Boolean);
-  const offered = normalizeText(proposed).split(' ').filter(Boolean);
-  let cursor = 0;
-  for (let index = 0; index < words.length; index += 1) {
-    while (cursor < offered.length && offered[cursor] !== words[index]) cursor += 1;
-    if (cursor === offered.length) return [words.slice(index, index + 12).join(' ')];
-    cursor += 1;
+function removalSpan(text, start, end) {
+  const blank = (char) => char === ' ' || char === '\t';
+  let before = start;
+  while (before > 0 && blank(text[before - 1])) before -= 1;
+  let after = end;
+  while (after < text.length && blank(text[after])) after += 1;
+  const lineStart = before === 0 || text[before - 1] === '\n';
+  const lineEnd = after === text.length || text[after] === '\n' || text[after] === '\r';
+  if (lineStart && lineEnd) {
+    const eol = text.startsWith('\r\n', after) ? 2 : text[after] === '\n' ? 1 : 0;
+    return [before, after + eol];
   }
-  return [];
+  return lineEnd ? [before, end] : [start, after];
 }
 
-/** Replaces `target` through a new temporary file and a rename, so a link swapped in at `target` is replaced, not followed. */
+/** Each managed rule block of the template, verbatim: its marker line through the line before the next blank line. */
+export function templateRules(template = fs.readFileSync(TEMPLATE_PATH, 'utf8')) {
+  const text = template.replace(/\r\n/g, '\n');
+  return Object.fromEntries(MANAGED_RULES.map((id) => {
+    const match = new RegExp(`^<!--\\s*nmg-sdlc:rule ${id}\\s*-->\\n(?:.+\\n?)*`, 'm').exec(text);
+    if (!match) throw new ReviewMdRefusal('review_md_template_rule_missing', { rule: id });
+    return [id, match[0].replace(/\n$/, '')];
+  }));
+}
+
+/**
+ * The only edit `patch` makes to a project's own file (#787 AC14), built from that file alone, never from a proposal:
+ * every exact match of a superseded text is removed with the spaces that separated it (`removalSpan`), and every
+ * managed rule the file lacks is inserted, verbatim from the template, right after the first `## Always check` heading,
+ * or after a new `## Always check` heading appended at the end when the file has none. The file's own line ending is
+ * used for what is inserted. Every other byte is kept, in order. Returns `{ text, added, removed }`.
+ */
+export function buildReviewMdPatch(current, rules = templateRules()) {
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  const removed = [];
+  let text = current;
+  for (const superseded of SUPERSEDED_TEXTS) {
+    const pattern = supersededPattern(superseded);
+    const spans = [...text.matchAll(pattern)].map((match) => removalSpan(text, match.index, match.index + match[0].length));
+    if (spans.length) removed.push(superseded);
+    for (const [from, to] of spans.reverse()) text = text.slice(0, from) + text.slice(to);
+  }
+  const added = MANAGED_RULES.filter((id) => !ruleMarker(id).test(text));
+  if (added.length) {
+    const blocks = added.map((id) => rules[id].split('\n').join(eol));
+    const heading = /^##[ \t]+Always check\b[^\r\n]*/m.exec(text);
+    if (heading) {
+      const at = heading.index + heading[0].length;
+      const lineEnd = text.startsWith('\r\n', at) ? 2 : text[at] === '\n' ? 1 : 0;
+      const insert = `${lineEnd ? '' : eol}${blocks.map((block) => `${eol}${block}${eol}`).join('')}`;
+      text = text.slice(0, at + lineEnd) + insert + text.slice(at + lineEnd);
+    } else {
+      const ending = text.length && !text.endsWith('\n') ? eol : '';
+      text = `${text}${ending}${text.length ? eol : ''}## Always check${eol}${blocks.map((block) => `${eol}${block}${eol}`).join('')}`;
+    }
+  }
+  return { text, added, removed };
+}
+
+/** A unified diff of two texts by line (Myers), with three lines of context, for the upgrade plan. */
+export function unifiedDiff(before, after, name = REVIEW_MD) {
+  const linesOf = (text) => (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
+  const a = linesOf(before);
+  const b = linesOf(after);
+  const max = a.length + b.length;
+  const trace = [];
+  const v = new Map([[1, 0]]);
+  outer: for (let d = 0; d <= max; d += 1) {
+    trace.push(new Map(v));
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v.get(k - 1) < v.get(k + 1)) ? v.get(k + 1) : v.get(k - 1) + 1;
+      let y = x - k;
+      while (x < a.length && y < b.length && a[x] === b[y]) { x += 1; y += 1; }
+      v.set(k, x);
+      if (x >= a.length && y >= b.length) break outer;
+    }
+  }
+  const ops = [];
+  let x = a.length;
+  let y = b.length;
+  for (let d = trace.length - 1; d >= 0 && (x > 0 || y > 0); d -= 1) {
+    const vd = trace[d];
+    const k = x - y;
+    const prevK = k === -d || (k !== d && vd.get(k - 1) < vd.get(k + 1)) ? k + 1 : k - 1;
+    const prevX = vd.get(prevK) ?? 0;
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) { ops.unshift([' ', a[x - 1]]); x -= 1; y -= 1; }
+    if (d > 0) { if (x === prevX) { ops.unshift(['+', b[y - 1]]); y -= 1; } else { ops.unshift(['-', a[x - 1]]); x -= 1; } }
+  }
+  if (!ops.some(([kind]) => kind !== ' ')) return '';
+  const out = [`--- a/${name}`, `+++ b/${name}`];
+  let index = 0;
+  while (index < ops.length) {
+    const change = ops.findIndex(([kind], at) => at >= index && kind !== ' ');
+    if (change < 0) break;
+    const hunkStart = Math.max(index, change - 3);
+    let hunkEnd = change;
+    while (hunkEnd < ops.length) {
+      const next = ops.findIndex(([kind], at) => at > hunkEnd && kind !== ' ');
+      if (next < 0 || next - hunkEnd > 6) break;
+      hunkEnd = next;
+    }
+    hunkEnd = Math.min(ops.length, hunkEnd + 4);
+    const before_ = ops.slice(0, hunkStart);
+    const oldStart = before_.filter(([kind]) => kind !== '+').length + 1;
+    const newStart = before_.filter(([kind]) => kind !== '-').length + 1;
+    const hunk = ops.slice(hunkStart, hunkEnd);
+    out.push(`@@ -${oldStart},${hunk.filter(([kind]) => kind !== '+').length} +${newStart},${hunk.filter(([kind]) => kind !== '-').length} @@`);
+    for (const [kind, line] of hunk) out.push(`${kind}${line.replace(/\r$/, '')}`);
+    index = hunkEnd;
+  }
+  return `${out.join('\n')}\n`;
+}
+
+/**
+ * Replaces `target` through a new temporary file and a rename, so a link swapped in at `target` is replaced, not
+ * followed. The temporary file takes the mode of the file it replaces, so a project's file keeps its permissions.
+ */
 function replaceFile(target, text) {
   const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+  let mode;
+  try { mode = fs.lstatSync(target).mode & 0o7777; } catch { mode = undefined; }
   try {
-    fs.writeFileSync(temporary, text, { flag: 'wx' });
+    fs.writeFileSync(temporary, text, { flag: 'wx', ...(mode === undefined ? {} : { mode }) });
+    if (mode !== undefined) fs.chmodSync(temporary, mode);
     fs.renameSync(temporary, target);
   } catch (error) {
     fs.rmSync(temporary, { force: true });
@@ -95,7 +203,7 @@ function replaceFile(target, text) {
 
 /**
  * The limit a project's own file is already over, as a refusal reason, or null. Such a file cannot receive the managed
- * rules, since an additive edit keeps all of it, so upgrade reports this reason instead of proposing a patch.
+ * rules, since the patch keeps all of it, so upgrade reports this reason instead of proposing a patch.
  */
 function originalOverLimit(text) {
   const bytes = Buffer.byteLength(text, 'utf8');
@@ -117,12 +225,15 @@ export class ReviewMdRefusal extends Error {
 
 /**
  * The first reason a file must not be written, or null when it may be (#787 FR6). A hydrated file must also keep the
- * required sections; an additive patch of the project's own file is not required to, since it only adds rules.
+ * required sections and every managed rule (MANAGED_RULES); a patched project file is not required to keep the
+ * sections, since the patch only adds the rules to it.
  */
 export function reviewMdDefect(text, { sections = true } = {}) {
   if (HYDRATE_MARKER.test(text)) return { reasonCode: 'review_md_placeholder', detail: { message: 'a hydrate marker is left: fill it from the project\'s own files' } };
   const missing = sections ? REQUIRED_SECTIONS.filter((name) => !sectionHeading(name).test(text)) : [];
   if (missing.length) return { reasonCode: 'review_md_sections_missing', detail: { missing } };
+  const rules = MANAGED_RULES.filter((id) => !ruleMarker(id).test(text));
+  if (rules.length) return { reasonCode: 'review_md_rules_missing', detail: { rules } };
   const bytes = Buffer.byteLength(text, 'utf8');
   if (bytes > MAX_REVIEW_MD_BYTES) return { reasonCode: 'review_md_too_large', detail: { bytes, limit: MAX_REVIEW_MD_BYTES } };
   const links = (text.match(LINK) ?? []).length;
@@ -200,31 +311,41 @@ export function ensureReviewMd(root, { from, replaceStock = false } = {}) {
 }
 
 /**
- * Writes an approved additive edit of a customized `REVIEW.md`. The proposal must add every managed rule the file
- * lacks, must hold no superseded text, and must keep all the original text that is not superseded, in order
- * (`droppedText`); otherwise nothing is written and the refusal names the first problem. An original already over a
- * size or link limit is refused as `review_md_original_over_limit`, naming the limit, before the proposal is read.
+ * The additive edit of a customized `REVIEW.md` (#787 AC14). `patch` never reads a proposed text to write: it builds the
+ * edit itself (`buildReviewMdPatch`). With `dryRun` it writes nothing to the project, returns the built text and its
+ * unified diff for the plan, and writes the built text to `out` when given. Otherwise it writes the built text; with
+ * `from` (the dry run's `out`, as the plan approved it) it writes only when the built text is still byte-equal to it,
+ * and refuses with `review_md_patch_stale` when the file changed since the plan. An original already over a size or
+ * link limit is refused as `review_md_original_over_limit`, naming the limit. Returns `{ path, status, added,
+ * removed }`, with status `proposed` (dry run), `patched` or `unchanged` (nothing to add or remove).
  */
-export function patchReviewMd(root, { from } = {}) {
+export function patchReviewMd(root, { from, dryRun = false, out } = {}) {
   const target = path.join(root, REVIEW_MD);
   const state = detectReviewMd(root);
   if (state.unsafe) throw new ReviewMdRefusal('review_md_unreadable', { file: target, message: 'not a regular file' });
   if (state.status !== 'customized') throw new ReviewMdRefusal('review_md_not_customized', { status: state.status });
   if (state.overLimit) throw new ReviewMdRefusal(state.overLimit.reasonCode, state.overLimit.detail);
-  const proposed = readChecked(from, { sections: false });
   const current = fs.readFileSync(target, 'utf8');
-  const dropped = droppedText(current, proposed);
-  if (dropped.length) throw new ReviewMdRefusal('review_md_patch_drops_line', { lines: dropped });
-  const kept = supersededTextsIn(normalizeText(proposed));
-  if (kept.length) throw new ReviewMdRefusal('review_md_superseded_line_kept', { texts: kept });
-  const notAdded = state.missingRules.filter((id) => !ruleMarker(id).test(proposed));
-  if (notAdded.length) throw new ReviewMdRefusal('review_md_rules_missing', { rules: notAdded });
-  replaceFile(target, proposed);
-  return { path: REVIEW_MD, status: 'patched', added: state.missingRules };
+  const { text, added, removed } = buildReviewMdPatch(current);
+  const defect = reviewMdDefect(text, { sections: false });
+  if (defect) throw new ReviewMdRefusal(defect.reasonCode, defect.detail);
+  if (dryRun) {
+    if (out) fs.writeFileSync(out, text);
+    return { path: REVIEW_MD, status: 'proposed', added, removed, diff: unifiedDiff(current, text), ...(out ? { out } : { text }) };
+  }
+  if (from !== undefined) {
+    let stat;
+    try { stat = fs.lstatSync(from); } catch (error) { throw new ReviewMdRefusal('review_md_unreadable', { file: from, message: error.code ?? error.message }); }
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new ReviewMdRefusal('review_md_unreadable', { file: from, message: 'not a regular file' });
+    if (fs.readFileSync(from, 'utf8') !== text) throw new ReviewMdRefusal('review_md_patch_stale', { message: 'REVIEW.md changed since the approved plan, or the file is not the patch built from it: run patch --dry-run again' });
+  }
+  if (text === current) return { path: REVIEW_MD, status: 'unchanged', added, removed };
+  replaceFile(target, text);
+  return { path: REVIEW_MD, status: 'patched', added, removed };
 }
 
 function usage(stderr) {
-  stderr.write('Usage: node scripts/sdlc-review-md.mjs detect [--root <dir>] | check --file <path> | ensure --from <path> [--root <dir>] [--replace-stock] | patch --from <path> [--root <dir>]\n');
+  stderr.write('Usage: node scripts/sdlc-review-md.mjs detect [--root <dir>] | check --file <path> | ensure --from <path> [--root <dir>] [--replace-stock] | patch [--dry-run [--out <path>]] [--from <path>] [--root <dir>]\n');
   return 2;
 }
 
@@ -239,6 +360,8 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
         file: { type: 'string' },
         from: { type: 'string' },
         'replace-stock': { type: 'boolean' },
+        'dry-run': { type: 'boolean' },
+        out: { type: 'string' },
       },
       allowPositionals: true,
       strict: true,
@@ -258,11 +381,13 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
       stdout.write(`${JSON.stringify({ ok: true, file: values.file })}\n`);
       return 0;
     }
-    if (command !== 'detect' && !values.from) return usage(stderr);
+    if (command === 'ensure' && !values.from) return usage(stderr);
+    // A dry run writes no project file, so it takes no approved file; --out belongs to the dry run alone.
+    if (command === 'patch' && (values['dry-run'] ? values.from !== undefined : values.out !== undefined)) return usage(stderr);
     const from = values.from ? path.resolve(values.from) : undefined;
     const result = command === 'detect' ? detectReviewMd(root)
       : command === 'ensure' ? ensureReviewMd(root, { from, replaceStock: values['replace-stock'] === true })
-        : patchReviewMd(root, { from });
+        : patchReviewMd(root, { from, dryRun: values['dry-run'] === true, out: values.out ? path.resolve(values.out) : undefined });
     stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
     return 0;
   } catch (error) {

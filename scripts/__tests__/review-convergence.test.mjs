@@ -192,6 +192,37 @@ describe('@SCN006 Rounds count consecutive hand-backs', () => {
     commit(passed, { 'src/app.js': 'export const app = 5;\n' }, 'fix: after a pass');
     expect(init(passed).record.round).toBe(1);
   });
+
+  it('keeps the round from the ledger when a review left pending at an older head is followed by a repair', () => {
+    const cwd = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    expect(finalize(cwd).status).toBe(1);
+    const first = git(cwd, 'rev-parse', 'HEAD');
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: first repair');
+    // Round 2 is opened and its worker stops before finalize; a further repair moves HEAD.
+    expect(init(cwd).record.round).toBe(2);
+    commit(cwd, { 'src/app.js': 'export const app = 4;\n' }, 'fix: second repair');
+
+    const { record } = init(cwd);
+
+    expect(record).toMatchObject({ round: 2, priorClasses: [{ round: 1, classes: ['F1 class'] }], previous: { headSha: first, status: 'findings' } });
+    expect(record.previousFindings.map((entry) => entry.id)).toEqual(['F1']);
+    expect(readJson(cwd, '.nmg-sdlc/verification/42-review-rounds.json').entries).toHaveLength(1);
+  });
+
+  it('does not count a review finalized again at the same head, or restarted there, as a new round', () => {
+    const cwd = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    expect(finalize(cwd).status).toBe(1);
+    expect(initReview({ issue: 42, spec: SPEC, cwd, restart: true }).record.round).toBe(1);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    expect(finalize(cwd).status).toBe(1);
+    expect(readJson(cwd, '.nmg-sdlc/verification/42-review-rounds.json').entries).toHaveLength(1);
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair');
+    expect(init(cwd).record).toMatchObject({ round: 2, priorClasses: [{ round: 1, classes: ['F1 class'] }] });
+  });
 });
 
 describe('@SCN007 A re-review finding needs an origin', () => {
