@@ -26,6 +26,9 @@ const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  */
 const READINESS_POLL_MS = /^[1-9]\d*$/.test(process.env.NMG_SDLC_PUBLICATION_POLL_MS ?? '')
   ? Number(process.env.NMG_SDLC_PUBLICATION_POLL_MS) : 5_000;
+// How many times a merge refused because the base branch was modified is retried: 4 merge attempts in all (#784).
+const MERGE_RETRY_LIMIT = 3;
+const BASE_BRANCH_MOVED_RE = /base branch was modified/i;
 
 function fail(reasonCode, extra = {}) {
   process.stdout.write(`${JSON.stringify({ ok: false, reasonCode, ...extra })}\n`);
@@ -576,11 +579,19 @@ async function mergeSpec(argv) {
     if (scope.status !== 0) fail('pr_readiness_failed', { pr, stderr: scope.stderr || '' });
     const outside = String(scope.stdout ?? '').split(/\r?\n/).filter(Boolean).filter((file) => !file.startsWith(`${dir}/`));
     if (outside.length) fail('pr_scope_invalid', { pr, outside });
-    const readyHead = await awaitPublicationReady(pr, branch, base, head);
-    // No --delete-branch: gh would try to delete a local branch that the spec worktree still holds.
-    const merged = run('gh', ['pr', 'merge', String(pr), '--squash', '--match-head-commit', readyHead]);
-    if (merged.status !== 0 && !mergedPrAtHead(pr, branch, base, readyHead)) {
-      fail('pr_merge_failed', { pr, stderr: merged.stderr || '', stdout: merged.stdout || '' });
+    let readyHead = await awaitPublicationReady(pr, branch, base, head);
+    // A refusal because another merge moved the base branch is retried after readiness and the exact head are checked
+    // again; every other refusal fails at once (#784, FR3-FR5).
+    for (let attempts = 1; ; attempts += 1) {
+      // No --delete-branch: gh would try to delete a local branch that the spec worktree still holds.
+      const merged = run('gh', ['pr', 'merge', String(pr), '--squash', '--match-head-commit', readyHead]);
+      if (merged.status === 0 || mergedPrAtHead(pr, branch, base, readyHead)) break;
+      const movedBase = BASE_BRANCH_MOVED_RE.test(`${merged.stdout ?? ''}\n${merged.stderr ?? ''}`);
+      if (!movedBase || attempts > MERGE_RETRY_LIMIT) {
+        fail('pr_merge_failed', { pr, attempts, stderr: merged.stderr || '', stdout: merged.stdout || '' });
+      }
+      await new Promise((resolve) => setTimeout(resolve, READINESS_POLL_MS));
+      readyHead = await awaitPublicationReady(pr, branch, base, head);
     }
   }
 
