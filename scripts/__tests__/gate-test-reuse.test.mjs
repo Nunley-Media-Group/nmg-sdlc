@@ -88,7 +88,8 @@ const change = (root, file, content = 'one\ntwo\n') => {
   git(root, 'add', '.');
   git(root, 'commit', '-m', `change ${file}`);
 };
-const testEntry = (id, lines) => ({ id, file: id, lines, branches: [], outcomes: [] });
+// A coverage command that answers NMG_SDLC_COVERAGE_DEPENDENCIES reports `dependenciesKnown` on every test (#778).
+const testEntry = (id, lines) => ({ id, file: id, lines, branches: [], outcomes: [], dependenciesKnown: true });
 const writeReport = (root, entries, executableLines = []) => fs.writeFileSync(path.join(root, 'coverage-report.json'), JSON.stringify({ version: 1, executableLines, tests: entries }));
 const verify = (root, extra = {}) => runSteeringValidations({ projectRoot: root, issue: 42, specDir: path.join(root, 'specs/42-test'), baseRef: 'main',
   verificationRunId: 'run-1', runSelection, models: {}, acquireSlot, ...extra });
@@ -320,6 +321,43 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     ]);
   }, TIMEOUT);
 
+  it('@SCN004 reuses no test of a coverage command written before #778, which never acknowledges the dependency contract', async () => {
+    const root = await gatedProject();
+    // An older command never sees NMG_SDLC_COVERAGE_DEPENDENCIES: it reports neither dependenciesKnown nor reads, so a
+    // test that drives src/a.mjs in a child process would look as if it depended on src/b.mjs only.
+    const older = (id, lines) => ({ id, file: id, lines, branches: [], outcomes: [] });
+    writeReport(root, [older('tests/app.test.js', ['src/a.mjs:1']), older('tests/other.test.js', ['src/b.mjs:1'])], ['src/a.mjs:1', 'src/b.mjs:1']);
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(ranWith(root)).toEqual(TWO);
+    expect(coverageArgs(root)).toEqual(TWO);
+    expect(second.selection.reuse).toMatchObject({ doubt: null, reused: [] });
+    expect(second.selection.reuse.rerun).toEqual([
+      { test: 'tests/app.test.js', reason: 'dependencies_unknown' },
+      { test: 'tests/other.test.js', reason: 'dependencies_unknown' },
+    ]);
+  }, TIMEOUT);
+
+  it('@SCN004 reruns a test that listed a directory when a path under it changed', async () => {
+    const root = await gatedProject();
+    // tests/other.test.js lists src/ (as a test that checks every source file would), which names no single file.
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1']), { ...testEntry('tests/other.test.js', ['src/b.mjs:1']), reads: ['src'] }],
+      ['src/a.mjs:1', 'src/b.mjs:1']);
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(ranWith(root)).toEqual(TWO);
+    expect(second.selection.reuse.rerun).toEqual([
+      { test: 'tests/app.test.js', reason: 'depends_on_changed: src/a.mjs' },
+      { test: 'tests/other.test.js', reason: 'depends_on_changed: src/a.mjs' },
+    ]);
+  }, TIMEOUT);
+
   it('@SCN004 reruns a test that reads a changed source as text while another selected test imports it', async () => {
     const root = await gatedProject();
     // tests/app.test.js imports src/a.mjs, so it is covered; tests/other.test.js only reads src/a.mjs as text, which
@@ -348,7 +386,12 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     ['reads a file through fs.promises.open', `require("node:fs/promises").open(${JSON.stringify('PROBE')}).then((h)=>h.readFile().then(()=>h.close())).then(()=>process.stdout.write("h"))`, 'h'],
     ['copies a file elsewhere through copyFileSync', `const fs=require("node:fs");fs.copyFileSync(${JSON.stringify('PROBE')},${JSON.stringify('PROBE')}+".copy");process.stdout.write("c")`, 'c'],
     ['copies a file elsewhere through fs.promises.cp', `require("node:fs/promises").cp(${JSON.stringify('PROBE')},${JSON.stringify('PROBE')}+".cp").then(()=>process.stdout.write("k"))`, 'k'],
-  ])('@SCN004 has the repository coverage command record a file a test %s, so its report names the file it read', (_name, code, output) => {
+    ['checks a file through existsSync', `process.stdout.write(String(require("node:fs").existsSync(${JSON.stringify('PROBE')})))`, 'true'],
+    ['checks a file through statSync', `process.stdout.write(String(require("node:fs").statSync(${JSON.stringify('PROBE')}).isFile()))`, 'true'],
+    ['checks a file through fs.promises.access', `require("node:fs/promises").access(${JSON.stringify('PROBE')}).then(()=>process.stdout.write("a"))`, 'a'],
+    ['lists its directory through readdirSync', `const path=require("node:path");process.stdout.write(String(require("node:fs").readdirSync(path.dirname(${JSON.stringify('PROBE')})).length>0))`, 'true', true],
+    ['lists its directory through fs.promises.opendir', `const path=require("node:path");require("node:fs/promises").opendir(path.dirname(${JSON.stringify('PROBE')})).then((d)=>d.close()).then(()=>process.stdout.write("l"))`, 'l', true],
+  ])('@SCN004 has the repository coverage command record a file a test %s, so its report names the file it read', (_name, code, output, directory = false) => {
     const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-reads-'));
     roots.push(dir);
@@ -359,7 +402,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
       { encoding: 'utf8', env: { ...process.env, NMG_SDLC_FILE_READS_LOG: log } });
     expect(run.status).toBe(0);
     expect(run.stdout).toBe(output);
-    expect(fs.readFileSync(log, 'utf8').split('\n')).toContain(read);
+    expect(fs.readFileSync(log, 'utf8').split('\n')).toContain(directory ? dir : read);
   }, TIMEOUT);
 
   it.each([
@@ -385,6 +428,9 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     ['runs code through spawnSync', 'const cp=require("node:child_process");process.stdout.write(cp.spawnSync(process.execPath,["-e","process.stdout.write(\'x\')"],{encoding:"utf8"}).stdout)', true, 'x'],
     ['runs code through a promisified execFile', 'const cp=require("node:child_process");require("node:util").promisify(cp.execFile)(process.execPath,["-e","process.stdout.write(\'y\')"]).then((r)=>process.stdout.write(r.stdout))', true, 'y'],
     ['starts a worker thread', 'const {Worker}=require("node:worker_threads");new Worker("process.exitCode=0",{eval:true}).on("exit",()=>process.stdout.write("w"))', true, 'w'],
+    ['forks a cluster worker', 'const fs=require("node:fs"),cluster=require("node:cluster"),w=require("node:path").join(require("node:os").tmpdir(),`nmg-778-worker-${process.pid}.cjs`);fs.writeFileSync(w,"");cluster.setupPrimary({exec:w});cluster.fork().on("exit",()=>{fs.rmSync(w);process.stdout.write("k")})', true, 'k'],
+    // fs.globSync exists from Node 22; on an older Node the test starts nothing the marker could miss.
+    ['matches files through fs.globSync, which names a pattern and no path', 'const fs=require("node:fs");if(fs.globSync)fs.globSync("*.none");process.stdout.write("g")', typeof fs.globSync === 'function', 'g'],
   ])('@SCN004 has the repository coverage command mark a test that %s, so its report can say its coverage is incomplete', (_name, code, marked, output) => {
     const probe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
     expect(jestArguments('scripts/__tests__/x.test.mjs', '/r.json', '/cov')).toContain(`--setupFiles=${probe}`);
@@ -398,7 +444,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
   }, TIMEOUT);
 
   it.each([
-    ['asks for the key: the test is reported with dependenciesKnown false', '1', true],
+    ['asks for the key: every test is reported with dependenciesKnown', '1', true],
     ['does not ask for the key: no test has it', undefined, false],
   ])('@SCN004 has the repository coverage command report a test that started a child process, and the repository files a test read, when the gate %s', (_name, asked, reported) => {
     const saved = process.env.NMG_SDLC_COVERAGE_DEPENDENCIES;
@@ -412,6 +458,8 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
         const option = (name) => args.find((arg) => arg.startsWith(`--${name}=`)).slice(name.length + 3);
         const marker = options.env[CHILD_PROCESS_MARKER_ENV];
         if (args.at(-1).includes('spawns') && marker) fs.writeFileSync(marker, 'child process\n');
+        // `lists` lists the repository root itself, which stands for every file: its reads cannot be named.
+        if (args.at(-1).includes('lists') && options.env[FILE_READS_LOG_ENV]) fs.writeFileSync(options.env[FILE_READS_LOG_ENV], `${repoDir}\n`);
         // `quiet` reads a repository source as text, a file outside the repository and an installed module: only the source is reported.
         const readsLog = options.env[FILE_READS_LOG_ENV];
         if (args.at(-1).includes('quiet') && readsLog) {
@@ -423,7 +471,7 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
         fs.writeFileSync(path.join(option('coverageDirectory'), 'coverage-final.json'), '{}');
         return { status: 0, stdout: '', stderr: '' };
       };
-      coverageMain(['scripts/__tests__/spawns.test.mjs', 'scripts/__tests__/quiet.test.mjs'], { run: (file, tmp) => runJest(file, tmp, fakeJest) });
+      coverageMain(['scripts/__tests__/spawns.test.mjs', 'scripts/__tests__/quiet.test.mjs', 'scripts/__tests__/lists.test.mjs'], { run: (file, tmp) => runJest(file, tmp, fakeJest) });
     } finally {
       write.mockRestore();
       if (saved === undefined) delete process.env.NMG_SDLC_COVERAGE_DEPENDENCIES; else process.env.NMG_SDLC_COVERAGE_DEPENDENCIES = saved;
@@ -433,7 +481,8 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     const report = JSON.parse(written.join(''));
     expect(report.tests.map((test) => [test.id, test.dependenciesKnown, test.reads])).toEqual([
       ['scripts/__tests__/spawns.test.mjs', reported ? false : undefined, undefined],
-      ['scripts/__tests__/quiet.test.mjs', undefined, reported ? ['src/data.mjs'] : undefined],
+      ['scripts/__tests__/quiet.test.mjs', reported ? true : undefined, reported ? ['src/data.mjs'] : undefined],
+      ['scripts/__tests__/lists.test.mjs', reported ? false : undefined, undefined],
     ]);
   }, TIMEOUT);
 
@@ -509,8 +558,8 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     const report = JSON.parse(run.stdout);
     expect(report.tests.map((test) => [test.id, test.dependenciesKnown])).toEqual([
       ['scripts/__tests__/spawns.test.mjs', false],
-      ['scripts/__tests__/quiet.test.mjs', undefined],
-      ['scripts/__tests__/reads.test.mjs', undefined],
+      ['scripts/__tests__/quiet.test.mjs', true],
+      ['scripts/__tests__/reads.test.mjs', true],
     ]);
     // The source read as text is among the reads of the test that read it, and of no other test.
     const readsOf = Object.fromEntries(report.tests.map((test) => [test.id, test.reads ?? []]));

@@ -20,15 +20,18 @@
  * - Lines that are empty or whitespace-only in the source are never executable or covered.
  * - Paths are repository-relative; files outside the repository, under node_modules, __tests__ or __fixtures__, or
  *   whose path holds a colon, are left out.
- * - `dependenciesKnown: false`: set when the test started a child process or a worker thread, copied a directory, or
- *   read a file the reads log could not record (scripts/jest-child-process-probe.cjs, loaded as a Jest setup file,
- *   records it). V8 coverage sees only the Jest process, so such a
- *   test's `lines` may miss code it runs, and no later gate reuses it (#778). A test that starts none has no such key,
- *   and no test has it unless NMG_SDLC_COVERAGE_DEPENDENCIES=1, which only a gate that reads the key sets.
- * - `reads`: the sorted repository-relative files the test read as text through fs (readFileSync, readFile,
- *   fs.promises.readFile, createReadStream, openSync, open, fs.promises.open) or copied (the source of copyFileSync,
- *   copyFile, cpSync, cp and their fs.promises forms), recorded by the same setup file. A source a test reads without importing
- *   it leaves no coverage line, so a later gate reruns the test when one of these files changed (#778). Files outside
+ * - `dependenciesKnown`: reported on every test only when NMG_SDLC_COVERAGE_DEPENDENCIES=1, which only a gate that
+ *   reads the key sets. `false` when the test started a child process, a worker thread or a cluster worker, copied a
+ *   directory, listed or checked the repository root, used fs.glob, or read a file the reads log could not record
+ *   (scripts/jest-child-process-probe.cjs, loaded as a Jest setup file, records it): V8 coverage sees only the Jest
+ *   process, so such a test's `lines` may miss code it runs, and no later gate reuses it (#778). `true` otherwise: it
+ *   acknowledges the dependency contract, and a gate reuses only a test that reports it.
+ * - `reads`: the sorted repository-relative paths the test read as text through fs (readFileSync, readFile,
+ *   createReadStream, openSync, open), copied (the source of copyFileSync, copyFile, cpSync, cp), checked (existsSync,
+ *   statSync, lstatSync, accessSync, stat, lstat, access) or listed (readdirSync, readdir, opendirSync, opendir), with
+ *   their fs.promises forms, recorded by the same setup file. A source a test reads without importing it leaves no
+ *   coverage line, so a later gate reruns the test when one of these paths changed, or a path under a directory it
+ *   listed (#778). Files outside
  *   the repository, under node_modules or .git, or whose path holds a colon are left out; a test that read none has no
  *   such key. Reported, like `dependenciesKnown`, only when NMG_SDLC_COVERAGE_DEPENDENCIES=1.
  * - `outcomes`: `<it title>:<status>` from Jest's --json results, where the title is the `it` block's own title without the
@@ -93,10 +96,13 @@ export function isRepoRelative(file) {
     && !file.split('/').some((segment) => segment === '' || segment === '.' || segment === '..');
 }
 
+/** Whether a path relative to the repository leaves it: `..` or a path under it, never a name that only starts with `..`. */
+const isOutside = (relative) => relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+
 /** Repository-relative POSIX path for an absolute file, or null when it must be left out. */
 function reportPath(absolute, root = repoRoot) {
   const relative = path.relative(root, absolute);
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  if (!relative || isOutside(relative)) return null;
   const posix = relative.split(path.sep).join('/');
   if (posix.includes(':') || posix.split('/').some((segment) => EXCLUDED_SEGMENTS.has(segment))) return null;
   return posix;
@@ -117,7 +123,9 @@ function blankLines(absolute) {
   return sourceLinesCache.get(absolute);
 }
 
-/** The sorted repository-relative files of a reads log, without node_modules, .git or colon paths; [] when none. */
+/** The sorted repository-relative paths of a reads log, without node_modules, .git or colon paths; [] when none. A path
+ * the log names that is the repository root itself (a test that listed or checked the whole repository) depends on every
+ * file, which no path list can say: the answer is then null, and the test is reported with `dependenciesKnown: false`. */
 export function readPaths(log, root = repoRoot) {
   let text = '';
   try {
@@ -129,7 +137,8 @@ export function readPaths(log, root = repoRoot) {
   for (const absolute of text.split('\n')) {
     if (!absolute) continue;
     const relative = path.relative(root, absolute);
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    if (!relative) return null;
+    if (isOutside(relative)) continue;
     const posix = relative.split(path.sep).join('/');
     if (posix.includes(':') || posix.split('/').some((segment) => segment === 'node_modules' || segment === '.git')) continue;
     files.add(posix);
@@ -182,8 +191,9 @@ export function runJest(file, tmp, spawn = spawnSync) {
       return null;
     }
   };
-  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')), spawned: marker !== null && fs.existsSync(marker),
-    reads: readsLog === null ? [] : readPaths(readsLog) };
+  const reads = readsLog === null ? [] : readPaths(readsLog);
+  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')),
+    spawned: (marker !== null && fs.existsSync(marker)) || reads === null, reads: reads ?? [], asked };
 }
 
 /**
@@ -275,7 +285,7 @@ export function main(ids, { run: runFile = runJest } = {}) {
   for (const file of unique) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-sdlc-jest-coverage-'));
     try {
-      const { run, results, coverage, spawned, reads = [] } = runFile(file, tmp);
+      const { run, results, coverage, spawned, reads = [], asked = false } = runFile(file, tmp);
       if (!results || !coverage || (results.testResults ?? []).length === 0) {
         process.stderr.write(`jest-per-test-coverage: Jest produced no results or coverage for ${file}`
           + ` (exit ${run.status ?? run.signal ?? run.error?.message})\n${(run.stderr ?? '').slice(-4000)}\n`);
@@ -287,7 +297,8 @@ export function main(ids, { run: runFile = runJest } = {}) {
         process.stderr.write(`jest-per-test-coverage: tests failed in ${file}\n${(run.stderr ?? '').slice(-4000)}\n`);
         status = 1;
       }
-      tests.push({ ...test, ...(spawned ? { dependenciesKnown: false } : {}), ...(reads.length ? { reads } : {}) });
+      // A gate that asks for the key gets it on every test: `true` acknowledges the dependency contract (#778).
+      tests.push({ ...test, ...(asked || spawned ? { dependenciesKnown: !spawned } : {}), ...(reads.length ? { reads } : {}) });
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

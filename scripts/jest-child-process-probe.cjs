@@ -7,13 +7,15 @@
  * arguments, so a test behaves exactly as before. Without the variable nothing is wrapped.
  *
  * Coverage also misses a file a test reads as text (a source it asserts strings in, a fixture, a document) or copies
- * elsewhere and loads from there. While NMG_SDLC_FILE_READS_LOG names a file, this module wraps fs.readFileSync,
- * fs.readFile, fs.promises.readFile, fs.createReadStream, fs.openSync, fs.open and fs.promises.open (the path they open)
- * and fs.copyFileSync, fs.copyFile, fs.promises.copyFile, fs.cpSync, fs.cp and fs.promises.cp (the source they copy),
- * so each path is appended to that log once; the coverage command reports the repository files among them as the
- * test's `reads`, and a later gate reruns the test when one of them changed (#778). A copied source that is a directory
- * names no single file, and a path the log cannot record leaves the test's reads incomplete: either creates the marker
- * file above, so the test is reported with `dependenciesKnown: false` and never reused. */
+ * elsewhere and loads from there, and a path it only checks or lists. While NMG_SDLC_FILE_READS_LOG names a file, this
+ * module wraps the fs calls that read or open a path (readFileSync, readFile, createReadStream, openSync, open), check
+ * it (existsSync, exists, statSync, stat, lstatSync, lstat, accessSync, access) or list it (readdirSync, readdir,
+ * opendirSync, opendir), with their fs.promises forms, and the source of a copy (copyFileSync, copyFile, cpSync, cp
+ * and their fs.promises forms), so each path is appended to that log once; the coverage command reports the repository
+ * paths among them as the test's `reads`, and a later gate reruns the test when one of them, or a path under a
+ * directory it listed, changed (#778). A copied source that is a directory names no single file, fs.glob names a
+ * pattern, and a path the log cannot record leaves the test's reads incomplete: each creates the marker file above,
+ * so the test is reported with `dependenciesKnown: false` and never reused. cluster.fork creates it too. */
 'use strict';
 
 const fs = require('node:fs');
@@ -75,8 +77,12 @@ if (readsLog) {
     for (const symbol of Object.getOwnPropertySymbols(original)) call[symbol] = original[symbol];
     owner[name] = call;
   };
-  for (const name of ['readFileSync', 'readFile', 'createReadStream', 'openSync', 'open']) wrap(fs, name);
-  for (const name of ['readFile', 'open']) wrap(fs.promises, name);
+  // Reads, opens, existence and stat checks, and directory listings each record the path they name; a listed directory
+  // stands for every path under it, so a file added to it later reruns the test.
+  const NAMED = ['readFile', 'open', 'stat', 'lstat', 'access', 'readdir', 'opendir'];
+  for (const name of [...NAMED, 'readFileSync', 'createReadStream', 'openSync', 'existsSync', 'statSync', 'lstatSync', 'accessSync',
+    'readdirSync', 'opendirSync', 'exists']) wrap(fs, name);
+  for (const name of NAMED) wrap(fs.promises, name);
   for (const name of ['copyFileSync', 'copyFile', 'cpSync', 'cp']) wrap(fs, name, recordSource);
   for (const name of ['copyFile', 'cp']) wrap(fs.promises, name, recordSource);
 }
@@ -98,6 +104,26 @@ if (marker) {
         : value;
     }
     childProcess[name] = launch;
+  }
+  // A glob names a pattern, not a path, so the files it matched are unknown to the reads log.
+  for (const owner of [fs, fs.promises]) {
+    for (const name of ['glob', 'globSync']) {
+      const original = owner[name];
+      if (typeof original !== 'function') continue;
+      owner[name] = function glob(...args) {
+        mark();
+        return original.apply(this, args);
+      };
+    }
+  }
+  // cluster.fork launches through a child_process.fork reference Node captured before this module ran.
+  const cluster = require('node:cluster');
+  const fork = cluster.fork;
+  if (typeof fork === 'function') {
+    cluster.fork = function forkWorker(...args) {
+      mark();
+      return fork.apply(this, args);
+    };
   }
   const OriginalWorker = workerThreads.Worker;
   workerThreads.Worker = class Worker extends OriginalWorker {

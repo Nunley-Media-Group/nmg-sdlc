@@ -53,13 +53,17 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 /** A lines set: each path maps to an array of `[from, to]` whole-number ranges, as the coverage check merges them. */
 const isLineSet = (value) => isObject(value) && Object.values(value).every((ranges) => Array.isArray(ranges)
   && ranges.every((range) => Array.isArray(range) && range.length === 2 && range.every(Number.isSafeInteger)));
-/** One recorded report entry: `{ id, file, lines, dependenciesKnown?, reads? }`, where `reads` lists the files the test read as text. */
+/** One recorded report entry: `{ id, file, lines, dependenciesKnown?, reads? }`, where `reads` lists the files the test read
+ * as text, the paths it checked or listed (a listed directory stands for every path under it), and only an entry with
+ * `dependenciesKnown: true` may be reused. */
 const isReportItem = (item) => isObject(item) && typeof item.id === "string" && typeof item.file === "string" && isLineSet(item.lines)
   && (!Object.hasOwn(item, "dependenciesKnown") || typeof item.dependenciesKnown === "boolean")
   && (!Object.hasOwn(item, "reads") || (Array.isArray(item.reads) && item.reads.every((file) => typeof file === "string")));
 const isTestEntry = (entry) => isObject(entry) && typeof entry.passedAt === "string" && Array.isArray(entry.report) && entry.report.every(isReportItem);
 /** The files one report entry depends on: those its coverage hit and those it read as text. */
 const dependencyFiles = (item) => [...Object.keys(item?.lines ?? {}), ...(Array.isArray(item?.reads) ? item.reads : [])];
+/** Whether a changed path is one the entry depends on: a covered or read file, or a path under a directory it listed. */
+const dependsOn = (item, path) => dependencyFiles(item).some((file) => file === path || path.startsWith(`${file}/`));
 /** Every report entry that shares an id is the same entry, as the gate writes them, so a run may keep any one of them. */
 const consistentIds = (tests) => {
   const seen = new Map();
@@ -128,16 +132,18 @@ export function planTestReuse({ carry, record, current, earlierSelection, select
     const entry = recorded(test);
     const file = testIdPath(test);
     // The reason the test runs again, by the order the design gives them: not run before, dependencies unknown (also when
-    // the report says its coverage may miss code it runs, such as code in a child process), its own file
+    // the report says its coverage may miss code it runs, such as code in a child process, and whenever the report does
+    // not acknowledge the dependency contract with `dependenciesKnown: true`, as a command written before #778 never
+    // does, so such a command's tests are never reused), its own file
     // changed, or a path its recorded coverage hit, or a file it read as text, changed. A test with no reason is reused at
     // the head it passed at. A read leaves no coverage line, so a test that reads a source another test imports runs
     // again when that source changes (AC4). Both checks read every path changed since the record's head (`changedSince`),
     // documentation and version-only files included: the coverage check drops a reused test's hits in those files, so a
     // test that hit one runs again rather than lose them (AC4, AC5).
-    const hit = entry ? changedSince.find((path) => entry.report.some((item) => dependencyFiles(item).includes(path))) : undefined;
+    const hit = entry ? changedSince.find((path) => entry.report.some((item) => dependsOn(item, path))) : undefined;
     const reason = !entry ? "not_run_before"
       : file === null || !HEAD_SHA.test(entry.passedAt ?? "") || entry.report.length === 0
-        || entry.report.some((item) => item?.file !== file || item.dependenciesKnown === false)
+        || entry.report.some((item) => item?.file !== file || item.dependenciesKnown !== true)
         ? "dependencies_unknown"
         : changedSince.includes(file) ? "test_changed" : hit !== undefined ? `depends_on_changed: ${hit}` : null;
     if (reason) rerun.push({ test, reason });
@@ -160,7 +166,7 @@ export function carryTestReuse(root, key, record, carry, headSha) {
   const touches = (lines) => Object.keys(lines && typeof lines === "object" && !Array.isArray(lines) ? lines : {}).some((file) => changed.has(file));
   const movable = record && carry && record.headSha === carry.fromHeadSha && HEAD_SHA.test(headSha ?? "")
     && Object.values(record.tests).every((entry) => !Array.isArray(entry?.report)
-      || !entry.report.some((item) => dependencyFiles(item).some((file) => changed.has(file))))
+      || !entry.report.some((item) => [...changed].some((path) => dependsOn(item, path))))
     && !touches(record.executableLines) && !(carry.untraced ?? []).length;
   if (!movable) {
     removeTestReuse(root, key);

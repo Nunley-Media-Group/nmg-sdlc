@@ -702,7 +702,7 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
   return { status: "checked", reported, testFiles, uncovered,
     coverage: { changedLines: capped(changedList), hitLines: capped(hitLines), uncovered: capped(uncovered),
       counts: { changedLines: changedList.length, hitLines: hitLines.length, uncovered: uncovered.length } },
-    reportTests: merged.map(({ id, file, lines, dependenciesKnown, reads }) => ({ id, file, lines, ...(dependenciesKnown === false ? { dependenciesKnown } : {}),
+    reportTests: merged.map(({ id, file, lines, dependenciesKnown, reads }) => ({ id, file, lines, ...(typeof dependenciesKnown === "boolean" ? { dependenciesKnown } : {}),
       ...(reads?.length ? { reads } : {}) })),
     executableLines: executable };
 }
@@ -874,6 +874,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       // An implement run leaves a verify-prepared validation for verify before any carry is considered.
       if (implementStage && validation.preparedBy === PREPARED_BY_VERIFY) return [];
       if (rejection && (optedIn(validation) || surfaceBound(validation))) return [];
+      // An opted-in validation with no selected test passes as selection_empty before any carry is considered.
+      if (optedIn(validation) && selection.mode !== "failed" && (docsOnly || !selection.tests.length)) return [];
       const ahead = carriable(validation);
       if (!ahead || (optedIn(validation) && !selectionCarries(validation, ahead))) return [];
       if (surfaceBound(validation) && !boundSurfaces(validation).some((id) => selectedSurfaces?.includes(id))) return [];

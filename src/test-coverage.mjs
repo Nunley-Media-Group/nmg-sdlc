@@ -14,7 +14,9 @@ export const COVERAGE_OUTPUT_ENV = 'NMG_SDLC_COVERAGE_OUTPUT';
  * report every test. The pre-merge gate never sets it, so a run with no ids and no signal is never the whole suite. */
 export const COVERAGE_ALL_ENV = 'NMG_SDLC_COVERAGE_ALL';
 /** Set to `1` by a pre-merge gate that reads a test's optional `dependenciesKnown` (#778). A command adds the key only
- * when it is set, so a gate of an earlier release, whose report validation knows no such key, never receives it. */
+ * when it is set, so a gate of an earlier release, whose report validation knows no such key, never receives it. A
+ * command that answers it reports `dependenciesKnown` on every test: `true` acknowledges that the test's `lines` and
+ * `reads` name everything it depends on, and a test without the key (a command written before #778) is never reused. */
 export const COVERAGE_DEPENDENCIES_ENV = 'NMG_SDLC_COVERAGE_DEPENDENCIES';
 const TOP_LEVEL_KEYS = Object.freeze(['version', 'suite', 'coverage']);
 const COMMAND_KEYS = Object.freeze(['program', 'args']);
@@ -172,11 +174,11 @@ function setOfEntries(kind, entries) {
   return canonicalSet(kind, Object.fromEntries(raw));
 }
 
-/** The compact form of one validated v1 test: the same id, file and entries held as ranges, with `dependenciesKnown:
- * false` and a non-empty `reads` kept when the report gives them. Callers add their own keys. */
+/** The compact form of one validated v1 test: the same id, file and entries held as ranges, with `dependenciesKnown`
+ * and a non-empty `reads` kept when the report gives them. Callers add their own keys. */
 export function compactTest({ id, file, lines, branches, outcomes, dependenciesKnown, reads }) {
   return { id, file, lines: setOfEntries('lines', lines), branches: setOfEntries('branches', branches), outcomes: [...new Set(outcomes)].sort(),
-    ...(dependenciesKnown === false ? { dependenciesKnown: false } : {}), ...(reads?.length ? { reads: [...new Set(reads)].sort() } : {}) };
+    ...(typeof dependenciesKnown === 'boolean' ? { dependenciesKnown } : {}), ...(reads?.length ? { reads: [...new Set(reads)].sort() } : {}) };
 }
 
 /** An optional `reads` must be an array of repository-relative paths: the files the test read as text, which its
@@ -185,8 +187,9 @@ function checkReads(test, fail) {
   if (Object.hasOwn(test, 'reads') && (!Array.isArray(test.reads) || !test.reads.every(isRepoRelativePath))) fail(test.reads);
 }
 
-/** An optional `dependenciesKnown` must be a boolean: `false` says the test's `lines` may miss code it runs, for example
- * code run in a child process the coverage cannot see, so no later gate reuses the test (#778). */
+/** An optional `dependenciesKnown` must be a boolean: `true` acknowledges that the test's `lines` and `reads` name every
+ * file it depends on; `false` says they may miss one, for example code run in a child process the coverage cannot see.
+ * Only a test reported `true` is ever reused by a later gate (#778). */
 function checkDependenciesKnown(test, fail) {
   if (Object.hasOwn(test, 'dependenciesKnown') && typeof test.dependenciesKnown !== 'boolean') fail(test.dependenciesKnown);
 }
@@ -295,7 +298,7 @@ function readV2Test(value, lineNumber, ids) {
     lines: canonicalSet('lines', lines),
     branches: canonicalSet('branches', branches),
     outcomes: [...new Set(value.outcomes)].sort(),
-    ...(value.dependenciesKnown === false ? { dependenciesKnown: false } : {}),
+    ...(typeof value.dependenciesKnown === 'boolean' ? { dependenciesKnown: value.dependenciesKnown } : {}),
     ...(value.reads?.length ? { reads: [...new Set(value.reads)].sort() } : {}),
   };
 }
