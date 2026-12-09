@@ -290,7 +290,8 @@ describe('@SCN004 changed lines must be covered by the selected tests (#584 AC4)
     };
     const artifact = await verify(root, { runCoverage, signal: controller.signal });
     expect(runs).toEqual([{ args: ['-e', expect.any(String), 'tests/app.test.js'], timeout: 3_600_000, signal: controller.signal,
-      env: ['HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'CI', 'TEMP', 'TMP', 'NMG_SDLC_COVERAGE_OUTPUT'].filter((key) => key === 'NMG_SDLC_COVERAGE_OUTPUT' || process.env[key] !== undefined).sort() }]);
+      env: ['HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'CI', 'TEMP', 'TMP', 'NMG_SDLC_COVERAGE_OUTPUT', 'NMG_SDLC_COVERAGE_DEPENDENCIES']
+        .filter((key) => key.startsWith('NMG_SDLC_COVERAGE_') || process.env[key] !== undefined).sort() }]);
     expect(artifact.ceiling).toBeNull();
   }, TIMEOUT);
 
@@ -1250,8 +1251,9 @@ describe('a gate rerun reuses what already passed (#643)', () => {
     expect(byId(third).lint.reused).toEqual({ generatedAt: second.generatedAt });
   }, TIMEOUT);
 
+  // A head that moves only by a fallback path is not in this table: #778 AC1 carries the validations whose declared paths
+  // it does not touch (gate-test-reuse.test.mjs, @SCN001).
   it.each([
-    ['the head moved to a change of a fallback path', (root) => change(root, 'package.json', '{"a":1}\n'), {}],
     ['the working tree changed', (root) => fs.writeFileSync(path.join(root, 'site/index.html'), '<p>two</p>\n'), {}],
     ['the spec changed', (root) => fs.writeFileSync(path.join(root, 'specs/42-test/design.md'), 'changed\n'), {}],
     ['reuse is turned off', () => {}, { reuse: false }],
@@ -1578,8 +1580,9 @@ describe('a passed result is carried to a later head when nothing it depends on 
     expect(registered(root, second)).toBe(true);
   }, TIMEOUT);
 
+  // A fallback path changed is not in this table: #778 AC1 carries a validation whose declared paths it does not touch
+  // (gate-test-reuse.test.mjs, @SCN001), and runs one that declares nothing (@SCN002).
   it.each([
-    ['a fallback path changed', (root) => change(root, 'build.json', '{"a":1}\n'), {}],
     ['the tree is dirty', (root) => { change(root, 'docs/notes.md', 'note\n'); fs.writeFileSync(path.join(root, 'docs/notes.md'), 'edited\n'); }, {}],
     ['a fresh run is asked for', (root) => change(root, 'docs/notes.md', 'note\n'), { reuse: false }],
     ['the earlier head is not an ancestor', (root) => { git(root, 'commit', '--amend', '-m', 'rewritten'); }, {}],

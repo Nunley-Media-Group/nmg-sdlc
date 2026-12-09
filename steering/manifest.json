@@ -116,6 +116,17 @@
       "cwd": "scripts"
     }
   },
+  "capabilities": {
+    "smoke-repository": {
+      "program": "gh",
+      "args": [
+        "api",
+        "repos/Nunley-Media-Group/nmg-sdlc-smoke",
+        "--jq",
+        "if .permissions.push then \"ok\" else error(\"no push access\") end"
+      ]
+    }
+  },
   "validations": [
     {
       "id": "repository.tests",
@@ -151,7 +162,8 @@
           "src/execute-host.mjs",
           "src/stage-models.mjs",
           "src/execute-report-cards.mjs",
-          "src/*.d.mts"
+          "src/*.d.mts",
+          "tsconfig.json"
         ]
       },
       "config": {
@@ -187,7 +199,8 @@
         }
       },
       "requires": [
-        "tmux"
+        "tmux",
+        "smoke-repository"
       ]
     },
     {
@@ -252,7 +265,8 @@
       },
       "tier": "full",
       "requires": [
-        "tmux"
+        "tmux",
+        "smoke-repository"
       ]
     },
     {
@@ -440,7 +454,13 @@
           "scripts/skill-inventory-audit.mjs",
           "scripts/check-skill-inventory-fresh.mjs",
           "scripts/__fixtures__/audit-canary/**",
-          "scripts/__tests__/skill-inventory-audit.test.mjs"
+          "scripts/__tests__/skill-inventory-audit.test.mjs",
+          "scripts/plugin-controller-path.mjs",
+          "scripts/package.json",
+          "scripts/package-lock.json",
+          "scripts/jest.config.mjs",
+          "scripts/jest-global-setup.mjs",
+          "scripts/jest-global-teardown.mjs"
         ]
       },
       "config": {
@@ -471,7 +491,8 @@
           "scripts/skill-inventory-audit.mjs",
           "scripts/check-skill-inventory-fresh.mjs",
           "scripts/__fixtures__/audit-canary/**",
-          "scripts/__tests__/skill-inventory-audit.test.mjs"
+          "scripts/__tests__/skill-inventory-audit.test.mjs",
+          "scripts/plugin-controller-path.mjs"
         ]
       },
       "config": {
@@ -501,7 +522,8 @@
           "scripts/skill-inventory-audit.mjs",
           "scripts/check-skill-inventory-fresh.mjs",
           "scripts/__fixtures__/audit-canary/**",
-          "scripts/__tests__/skill-inventory-audit.test.mjs"
+          "scripts/__tests__/skill-inventory-audit.test.mjs",
+          "scripts/plugin-controller-path.mjs"
         ]
       },
       "config": {
@@ -599,7 +621,9 @@
       "scripts/package-lock.json",
       "steering/manifest.json",
       "steering/extensions/**",
-      "src/*.d.mts"
+      "src/*.d.mts",
+      "scripts/jest-child-process-probe.cjs",
+      "scripts/jest-resolve-probe.cjs"
     ],
     "coveragePaths": [
       "src/**/*.mjs",

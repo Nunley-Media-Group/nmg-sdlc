@@ -19,7 +19,7 @@ Feature: Make delivery fast: validate in implement, carry passed results forward
   @SCN003
   Scenario: A result is never carried when it may no longer hold
     Given a prior record
-    When a fallback path changed, the tree is dirty, a fresh run is asked for, the earlier head is not an ancestor, or the earlier gate did not pass
+    When a fallback path the validation depends on changed, the tree is dirty, a fresh run is asked for, the earlier head is not an ancestor, or the earlier gate did not pass
     Then nothing is carried
     And an opted-in validation is carried only when the earlier run ran every test now selected inside its paths
 

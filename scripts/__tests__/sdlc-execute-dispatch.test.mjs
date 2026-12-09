@@ -7,7 +7,7 @@ import path from 'node:path';
 import { runExecute, stageEffort, stageModel, VALID_STEPS, WORKER_PERMISSION_MODES, workerPermissionMode } from '../sdlc-execute.mjs';
 import { validateHostRequest } from '../../src/execute-host.mjs';
 import { packageRoot } from '../../src/sdlc-workflows.mjs';
-import { STAGE_MODEL_DEFAULTS } from '../sdlc-models.mjs';
+import { STAGE_MODEL_DEFAULTS, StageModelsError, validateStageModels } from '../sdlc-models.mjs';
 import { ensureWorktree } from '../sdlc-worktree.mjs';
 import { roots, env, git, result, fixture, phasedWorker, ABSENT_STAGE_MODELS_WARNING, issueDeliveryRun, closingRef, closedIssue, mergedPr, advanceOrigin } from '../__fixtures__/sdlc-execute-fixture.mjs';
 
@@ -693,5 +693,61 @@ describe('worker supervision while its background work runs (#470)', () => {
     });
     expect(f.execute('#42')).toMatchObject({ status: 0 });
     expect(f.state.starts.map((entry) => entry.step)).toEqual(['start', 'implement', 'verify', 'deliver']);
+  });
+});
+
+describe('@SCN011 The review phase runs on the review model entry (#787 AC7)', () => {
+  it('runs the review on opus at xhigh by default, the gate on the verify entry, and refuses an invalid review entry', () => {
+    const config = { ...STAGE_MODEL_DEFAULTS, verify: { model: 'sonnet', effort: 'low' } };
+    expect(stageModel('verify', null, config, 'review')).toBe('opus');
+    expect(stageEffort('verify', null, config, 'review')).toBe('xhigh');
+    expect(stageModel('verify', null, config, 'gate')).toBe('sonnet');
+    expect(stageEffort('verify', null, config, 'gate')).toBe('low');
+    expect(stageModel('verify', null, { ...config, review: { model: 'haiku', effort: 'high' } }, 'review')).toBe('haiku');
+    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } })).toThrow(StageModelsError);
+    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } }))
+      .toThrow('steering/sdlc-models.json: review.effort = "huge": must be one of');
+  });
+});
+
+describe('@SCN010 The controller stops a review that has not converged (#787 AC10)', () => {
+  it('counts review hand-backs in its own run, stops the fourth with review_not_converging, and a new run counts from 1', () => {
+    const f = fixture();
+    const classes = ['a test result reused after a change it reads', 'a README read', 'a copied file', 'a directory listing'];
+    const stopAt = [0];
+    let reviews = 0;
+    let repairs = 0;
+    f.setWorker((args) => {
+      if (args.step === 'implement') {
+        fs.appendFileSync(path.join(f.root, 'helper.py'), `# repair ${repairs += 1}\n`);
+        args.publish(`fix: repair review findings ${repairs} for #42`);
+        return { status: 'passed', next: 'verify' };
+      }
+      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phasedWorker()(args);
+      reviews += 1;
+      if (reviews > stopAt[0]) return phasedWorker()(args);
+      args.passReview('findings');
+      // The record's round is informational: the controller never reads it to decide the stop.
+      return { status: 'failed', next: 'implement', phase: 'review', reasonCode: 'review_findings', round: 1,
+        summary: `review ${reviews} still finds a defect`, findings: [{ id: 'F1', severity: 'blocking', lens: 'correctness',
+          files: ['src/app.js'], summary: 'a defect', class: classes[(reviews - 1) % 4] },
+        // An info note names no defect class, so the diagnosis leaves its class out.
+        { id: 'F2', severity: 'info', lens: 'correctness', files: ['src/app.js'], summary: 'a note', class: 'an info note' }] };
+    });
+
+    stopAt[0] = 99;
+    const stopped = f.execute('#42');
+
+    expect(stopped.status).toBe(1);
+    expect(stopped.stderr).toMatch(/review_not_converging: round 4: round 1 \([0-9a-f]{12}\): a test result reused after a change it reads; round 2 \([0-9a-f]{12}\): a README read; round 3 \([0-9a-f]{12}\): a copied file; round 4 \([0-9a-f]{12}\): a directory listing/);
+    expect(stopped.stderr).not.toContain('an info note');
+    expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['verify', 'implement', 'verify', 'implement', 'verify', 'implement', 'verify']);
+
+    // A new run starts its count at 0: three more hand-backs with findings, then a passed review, deliver the issue.
+    f.state.prompts.length = 0;
+    f.state.starts.length = 0;
+    stopAt[0] = reviews + 3;
+    expect(f.execute('#42')).toMatchObject({ status: 0 });
+    expect(f.state.starts.filter((entry) => entry.step === 'implement')).toHaveLength(3);
   });
 });

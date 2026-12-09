@@ -16,6 +16,20 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 - The verify review finds every defect in its first round: each lens reports every candidate, a separate pass confirms or drops each one with a recorded reason, each lens lists what it checked, each finding names its class, the sweep that searched for its siblings, its confidence and its remedy, and a run whose review hands back findings four times in a row stops with `review_not_converging` naming each round's classes, counted in the controller's own run state, so a new run starts at round 1 and nothing is reset by hand. The review worker runs on a new `review` entry in `steering/sdlc-models.json` (default `opus` at `xhigh`) while the gate keeps `verify`, the correctness lens runs `/code-review xhigh --max-findings all`, and REVIEW.md is hydrated from the project's own rules, checked before it is written, and never edited when customized: upgrade lists each missing rule's template text and each superseded sentence's line as suggestions (#787)
 
+## [4.61.0] - 2026-12-09
+
+### Changed
+
+- After a passed pre-merge gate, a later gate reruns only the checks a small fix can affect: a passed result is carried per validation from what that validation declares (its `changed_paths` condition and its surfaces' `sources`), a changed `fallbackPaths` file stops only the carries that depend on it, and each selected test is reused at the head it passed at unless the change touches its file or a file it covered, with the report naming every rerun's reason, and any doubt reruns every selected test (only a test whose coverage report acknowledges the dependency contract with `dependenciesKnown: true` is reused, so a test that starts a child process, worker thread or cluster worker, or whose coverage command predates the key, is never reused, a test reruns when a path it read as text, checked, listed or resolved changed, a changed configuration file, lockfile or coverage command file reruns every selected test, and the coverage probe fails closed when it cannot record a dependency); the README and `references/steering-schema.md` state these rules and what a project declares to benefit (#778)
+- This repository's path-scoped validations declare the toolchain files they run under, so a dependency or runner change still reruns them now that a changed fallback path stops only the carries that depend on it: `repository.skill-inventory-tests` adds `scripts/package.json`, `scripts/package-lock.json`, `scripts/jest.config.mjs` and its global setup and teardown, the three skill-inventory validations add `scripts/plugin-controller-path.mjs`, and `repository.plugin-tests` adds `tsconfig.json`; an opted-in validation's reason names the head each reused test passed at (#778)
+- Migration for consuming projects: a validation with a `changed_paths` condition or surface `sources` is now carried across a change outside them even when that change matches `selection.fallbackPaths`, so a validation whose paths omit its lockfile, test-runner configuration or setup files no longer reruns after a dependency upgrade; add those files to its condition or its surfaces' `sources` to keep rerunning it (#778)
+
+## [4.60.0] - 2026-12-09
+
+### Changed
+
+- A passed review carries over to another machine when the issue's stage evidence on GitHub still covers the checkout's HEAD; a review whose findings are all `minor` and name their files is repaired in place and settled instead of being repeated; and the live smoke provider reads GitHub over REST with a declared `smoke-repository` host requirement, so it runs in cloud threads (#791)
+
 ### Fixed
 
 - nmg-sdlc's own `REVIEW.md` follows Anthropic's documented structure (what Important means, cap the nits, do not report, always check), asks a review to report every instance of a defect instead of "plus N similar", and requires a `file:line` citation for behavior claims (#788)

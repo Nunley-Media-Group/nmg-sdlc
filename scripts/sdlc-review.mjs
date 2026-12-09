@@ -5,9 +5,11 @@
  * consumers of anything the change introduces or extends. `finalize` writes the verify handoff: it refuses while
  * any row or lens has no verdict, hands every finding back to implement in one handoff when a blocking one exists,
  * and otherwise passes the review. After a repair, `init` scopes the next review to the listed findings and the
- * repair diff unless the repair reaches files outside the findings' scope. No validation runs here. */
+ * repair diff unless the repair reaches files outside the findings' scope. A minor-only review is handed back marked for
+ * repair in place (#791): the review worker repairs it, files a follow-up for any finding it cannot repair here, and
+ * `settle` then closes the review. No validation runs here. */
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { inspectIssueSpecScope, isSpecApproved, resolveSpecDir } from './issue-spec-scope.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
@@ -16,7 +18,7 @@ import { declaredOverlap } from './sdlc-shared-state.mjs';
 import { integratedSpecs } from './sdlc-conflict-context.mjs';
 import { writeFileSafely } from './sdlc-safe-write.mjs';
 
-const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--controller-run-id ID]';
+const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|settle|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--follow-up ID=URL]... [--controller-run-id ID]';
 const SHA = /^[0-9a-f]{40}$/;
 export const REVIEW_LENSES = Object.freeze(['acceptance', 'failure-paths', 'test-quality', 'correctness']);
 /** Lenses a host may lack the tool for: `correctness` runs Claude Code's `/code-review` skill, so where that skill is
@@ -180,6 +182,31 @@ export function repairScope(previous, repairPaths) {
   const inside = declaredOverlap(repairPaths, scope);
   const outside = repairPaths.filter((path) => !inside.includes(path));
   return { scoped: repairPaths.length > 0 && outside.length === 0, outside, scope };
+}
+
+/**
+ * Whether a passed review settled at `reviewedSha` still covers `head`: it is that head, or an ancestor with only
+ * default-branch merges and controller commits (version preparation, its revert, the verification report) since.
+ */
+export function passedReviewCovers(cwd, run, reviewedSha, head) {
+  if (!SHA.test(reviewedSha ?? '')) return false;
+  if (reviewedSha === head) return true;
+  if (!ok(run('git', ['merge-base', '--is-ancestor', reviewedSha, 'HEAD'], { cwd }))) return false;
+  const repair = repairPathsSince(cwd, run, reviewedSha);
+  return Array.isArray(repair) && repair.length === 0;
+}
+
+/**
+ * The review record to restore from an issue's stage evidence (#791), or null. Evidence restores only a passed review
+ * that still covers the checkout's HEAD; a stale, unreadable or missing review restores nothing and never throws. The
+ * restored record keeps the evidence head, so the same coverage rule then decides the gate.
+ */
+export function restoredReviewRecord({ issue, evidence, cwd = process.cwd(), run = defaultRun } = {}) {
+  if (evidence?.status !== 'passed' || !SHA.test(evidence.head ?? '')) return null;
+  let current;
+  try { current = head(cwd, run); } catch { return null; }
+  if (!passedReviewCovers(cwd, run, evidence.head, current)) return null;
+  return { schemaVersion: 1, issue, rows: [], findings: [], lenses: [], status: 'passed', headSha: evidence.head, restoredFrom: 'issue-evidence' };
 }
 
 /**
@@ -409,7 +436,13 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
   const handoffTarget = (() => { try { return lstatSync(join(cwd, handoffPath)); } catch { return null; } })();
   if (handoffTarget && (handoffTarget.isSymbolicLink() || !handoffTarget.isFile())) return refuse('handoff_target_unsafe', {});
+  // A review whose rows all pass and whose findings are all `minor`, each naming its files, is handed back marked for
+  // repair in place (#791): the review worker repairs them and settles the review. Anything else is handed back as before.
+  const repairInPlace = !failing && returned.length > 0 && returned.every((finding) => finding.severity === 'minor' && finding.files.length > 0)
+    ? returned.map((finding) => finding.id) : [];
   record.status = returned.length ? 'findings' : 'passed';
+  if (repairInPlace.length) record.repairInPlace = repairInPlace;
+  else delete record.repairInPlace;
   record.mockedEntryPoints = mocked;
   record.finalizedAt = now().toISOString();
   writeJson(cwd, reviewRecordPath(issue), record);
@@ -417,19 +450,129 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const listed = findings.map((finding) => `${finding.id} [${finding.severity}] ${finding.summary}`).join('; ').slice(0, 6000);
   const handoff = returned.length
     ? reviewHandoff(issue, 'failed', `${repairNote}Review of #${issue} at ${record.headSha.slice(0, 12)} found ${findings.length} finding(s), ${blocking.length} blocking, with no validation run: ${listed}`,
-      { reviewHead: record.headSha, mockedEntryPoints: mocked, round, convergence, findings: findings.map(handoffFinding) })
+      { reviewHead: record.headSha, mockedEntryPoints: mocked, round, convergence, ...(repairInPlace.length ? { repairInPlace } : {}),
+        findings: findings.map(handoffFinding) })
     : reviewHandoff(issue, 'passed', `Review of #${issue} passed at ${record.headSha.slice(0, 12)}${findings.length ? ` with ${findings.length} non-blocking finding(s): ${listed}` : ''}${mocked.length ? `; criteria tested through mocks: ${mocked.join(', ')}` : ''}`,
       { reviewHead: record.headSha, mockedEntryPoints: mocked, round, convergence });
   writeJson(cwd, handoffPath, handoff);
   return { status: returned.length ? 1 : 0, stdout: `NMG_SDLC_HANDOFF: ${handoffPath}\n`, stderr: '', handoff, handoffPath };
 }
 
+/** The `owner/repo` of the origin remote, lowercased, or null when it is not a GitHub remote. */
+function originRepository(cwd, run) {
+  const remote = run('git', ['remote', 'get-url', 'origin'], { cwd });
+  const match = ok(remote) ? /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(String(remote.stdout ?? '').trim()) : null;
+  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
+}
+
+/**
+ * Names the follow-up issues a refused settle was given in the summary of the failed review handoff `finalize` wrote,
+ * which the controller hands to implement as the `review_findings` evidence: the issues stay open, and implement, which
+ * repairs those findings anyway, can name them to be closed (#791). Any other handoff is left as it is.
+ */
+function recordFollowUps(cwd, issue, followUps, reason) {
+  const filed = followUps.filter(({ url }) => /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/.test(String(url)));
+  if (!filed.length) return;
+  const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
+  const absolute = join(cwd, handoffPath);
+  try {
+    if (!existsSync(absolute) || lstatSync(absolute).isSymbolicLink() || !lstatSync(absolute).isFile()) return;
+    const handoff = JSON.parse(readFileSync(absolute, 'utf8'));
+    if (handoff?.issue !== issue || handoff.status !== 'failed' || handoff.reasonCode !== 'review_findings') return;
+    const named = filed.map(({ id, url }) => `${id} ${url}`).join(', ');
+    if (typeof handoff.summary !== 'string' || handoff.summary.includes(named)) return;
+    handoff.summary = `${handoff.summary}; settle refused (${reason}); follow-up issues filed and still open: ${named}`;
+    writeJson(cwd, handoffPath, handoff);
+  } catch { /* an unreadable handoff is left for the controller to report */ }
+}
+
+/**
+ * Closes a review that was handed back for repair in place (#791). Refuses with `review_settle_refused`, leaving the
+ * failed handoff as it is, unless the review was marked for repair in place and finalized at an ancestor of HEAD; the
+ * repair changed a file of every finding it did not defer; the repair stays inside the files of the findings it
+ * repaired; the branch is clean and pushed; and every finding that was not repaired has a follow-up issue in this
+ * repository. Returns the same shape as `finalizeReview`.
+ */
+export function settleReview({ issue, spec, followUps = [], cwd = process.cwd(), run = defaultRun, now = () => new Date() } = {}) {
+  const specPath = String(spec ?? '').split('\\').join('/').replace(/\/$/, '');
+  const refuse = (reason, detail = {}) => {
+    recordFollowUps(cwd, issue, followUps, reason);
+    return { status: 1, handoff: null, stderr: '',
+      stdout: `NMG_SDLC_REVIEW_REFUSED: ${JSON.stringify({ issue, reasonCode: 'review_settle_refused', reason, ...detail })}\n` };
+  };
+  const specDir = resolveSpecDir(cwd, issue);
+  if (specDir !== resolve(cwd, specPath) || !isSpecApproved(specDir, issue)) return refuse('spec_not_approved');
+  const record = readReview(cwd, issue);
+  if (!record || record.specPath !== specPath) return refuse('review_record_missing', { record: reviewRecordPath(issue) });
+  if (record.status !== 'findings' || !Array.isArray(record.repairInPlace) || !record.repairInPlace.length) return refuse('not_marked_repair_in_place');
+  let current;
+  try { current = head(cwd, run); } catch { return refuse('review_head_unreadable'); }
+  if (!SHA.test(record.headSha ?? '') || !ok(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return refuse('review_not_ancestor');
+  const findings = reviewFindings(record);
+  const inPlace = record.repairInPlace.map((id) => findings.find((finding) => finding.id === id));
+  if (inPlace.some((finding) => !finding)) return refuse('repair_in_place_finding_missing');
+  // A follow-up names a finding handed back for repair in place and an issue in this repository.
+  const repository = originRepository(cwd, run);
+  const deferred = new Map();
+  for (const { id, url } of followUps) {
+    if (!record.repairInPlace.includes(id)) return refuse('follow_up_not_in_repair_in_place', { id });
+    const match = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/\d+$/.exec(String(url));
+    if (!match || !repository || `${match[1]}/${match[2]}`.toLowerCase() !== repository) return refuse('follow_up_not_in_repository', { id, url });
+    deferred.set(id, url);
+  }
+  const repair = repairPathsSince(cwd, run, record.headSha);
+  if (!repair) return refuse('repair_unreadable');
+  const repaired = inPlace.filter((finding) => !deferred.has(finding.id));
+  // A finding that is not deferred must have been repaired: the repair changed at least one of its files.
+  // Matched as the scope check is, so a finding that names a directory or a glob is repaired by a file inside it.
+  const unrepaired = repaired.filter((finding) => declaredOverlap(repair, finding.files).length === 0);
+  if (unrepaired.length) return refuse('finding_unrepaired', { findings: unrepaired.map((finding) => finding.id) });
+  // The repair stays inside the files of the findings it repaired; a repair that repaired no finding is not in place.
+  const outside = repaired.length ? repairScope({ ...record, findings: repaired }, repair).outside : repair;
+  if (repair.length && (!repaired.length || outside.length)) return refuse('repair_outside_findings', { outside });
+  const dirty = run('git', ['status', '--porcelain'], { cwd });
+  if (!ok(dirty) || lines(dirty).length) return refuse('branch_not_clean');
+  const upstream = run('git', ['rev-parse', '--verify', '--quiet', '@{u}'], { cwd });
+  if (!ok(upstream) || String(upstream.stdout ?? '').trim() !== current) return refuse('repair_not_pushed');
+  const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
+  const absolute = join(cwd, handoffPath);
+  if (existsSync(absolute) && (lstatSync(absolute).isSymbolicLink() || !lstatSync(absolute).isFile())) return refuse('handoff_target_unsafe');
+  const deferredList = inPlace.filter((finding) => deferred.has(finding.id)).map((finding) => ({ id: finding.id, url: deferred.get(finding.id) }));
+  const repairedIds = repaired.map((finding) => finding.id);
+  record.settledAt = now().toISOString();
+  record.settledHead = current;
+  record.settledPaths = repair;
+  record.deferred = deferredList;
+  // Nothing was repaired: every finding is deferred, so the review passes at the head it reviewed.
+  if (!repair.length) record.status = 'passed';
+  const summaryPath = join(cwd, reviewSummaryPath(issue));
+  const priorSummary = existsSync(summaryPath) ? readFileSync(summaryPath, 'utf8') : '';
+  const addition = ['', '## Settled', '', `- Settled head: ${current}`, `- Repaired in place: ${repairedIds.join(', ') || 'none'}`,
+    `- Repair paths: ${repair.join(', ') || 'none'}`, ...deferredList.map(({ id, url }) => `- Deferred: ${id} to ${url}`), ''].join('\n');
+  const summary = `Review of #${issue} settled at ${current.slice(0, 12)}: ${repairedIds.length ? `repaired in place ${repairedIds.join(', ')}` : 'no repair needed'}${deferredList.length ? `; deferred to follow-up ${deferredList.map(({ id, url }) => `${id} ${url}`).join(', ')}` : ''}`;
+  const handoff = reviewHandoff(issue, 'passed', summary, { reviewHead: current, settledHead: current, repairInPlace: record.repairInPlace,
+    deferred: deferredList, mockedEntryPoints: record.mockedEntryPoints ?? [] });
+  writeJson(cwd, reviewRecordPath(issue), record);
+  writeJson(cwd, reviewSummaryPath(issue), `${priorSummary}${addition}`);
+  writeJson(cwd, handoffPath, handoff);
+  return { status: 0, stdout: `NMG_SDLC_HANDOFF: ${handoffPath}\n`, stderr: '', handoff, handoffPath };
+}
+
 function parseCli(argv) {
   const [command, ...rest] = argv;
-  if (!['init', 'finalize', 'status'].includes(command)) return null;
-  const options = { command, restart: false };
+  if (!['init', 'finalize', 'settle', 'status'].includes(command)) return null;
+  const options = { command, restart: false, followUps: [] };
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === '--restart') { options.restart = true; continue; }
+    if (rest[index] === '--follow-up') {
+      // `--follow-up ID=URL`, repeated once per finding deferred to a follow-up issue; only `settle` takes them.
+      const pair = rest[index + 1];
+      const split = typeof pair === 'string' ? pair.indexOf('=') : -1;
+      if (command !== 'settle' || split <= 0) return null;
+      options.followUps.push({ id: pair.slice(0, split), url: pair.slice(split + 1) });
+      index += 1;
+      continue;
+    }
     const name = { '--issue': 'issue', '--spec': 'spec', '--base': 'base', '--controller-run-id': 'controllerRunId' }[rest[index]];
     if (!name || rest[index + 1] === undefined || options[name] !== undefined) return null;
     options[name] = rest[index += 1];
@@ -463,7 +606,7 @@ export function runCli(argv = process.argv.slice(2)) {
         ...(record.scopeEscape?.length ? { fullReviewBecause: record.scopeEscape } : {}) }, null, 2)}\n`);
       return 0;
     }
-    const outcome = finalizeReview(options);
+    const outcome = options.command === 'settle' ? settleReview(options) : finalizeReview(options);
     process.stdout.write(outcome.stdout);
     return outcome.status;
   } catch (error) {

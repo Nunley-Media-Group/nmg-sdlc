@@ -1,8 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseArgs, stageEffort, stageModel, validateHandoff, VALID_STEPS } from '../sdlc-execute.mjs';
-import { STAGE_MODEL_DEFAULTS, StageModelsError, validateStageModels } from '../sdlc-models.mjs';
+import { parseArgs, validateHandoff, VALID_STEPS } from '../sdlc-execute.mjs';
+import { settleReview } from '../sdlc-review.mjs';
 import { reconcileBackground } from '../../src/execute-host.mjs';
 import { packageRoot } from '../../src/sdlc-workflows.mjs';
 import { inspectIssueSpecScope, specStatusOnRef } from '../issue-spec-scope.mjs';
@@ -820,58 +820,73 @@ describe('a finished worker\'s exited background commands (#574)', () => {
   });
 });
 
-describe('@SCN011 The review phase runs on the review model entry (#787 AC7)', () => {
-  it('runs the review on opus at xhigh by default, the gate on the verify entry, and refuses an invalid review entry', () => {
-    const config = { ...STAGE_MODEL_DEFAULTS, verify: { model: 'sonnet', effort: 'low' } };
-    expect(stageModel('verify', null, config, 'review')).toBe('opus');
-    expect(stageEffort('verify', null, config, 'review')).toBe('xhigh');
-    expect(stageModel('verify', null, config, 'gate')).toBe('sonnet');
-    expect(stageEffort('verify', null, config, 'gate')).toBe('low');
-    expect(stageModel('verify', null, { ...config, review: { model: 'haiku', effort: 'high' } }, 'review')).toBe('haiku');
-    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } })).toThrow(StageModelsError);
-    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } }))
-      .toThrow('steering/sdlc-models.json: review.effort = "huge": must be one of');
+describe('a review handed back for repair in place (#791)', () => {
+  const FINDING = { id: 'F1', severity: 'minor', lens: 'acceptance', files: ['helper.py'], summary: 'Unused helper import' };
+  // An `info` note beside it names no files and is not marked for repair in place; it does not stop the settled review.
+  const NOTE = { id: 'F2', severity: 'info', lens: 'architecture', files: [], summary: 'A note with no files' };
+  const stagesOf = (f) => f.state.prompts.map(({ name, prompt }) => {
+    const step = name.split('-')[1];
+    return step !== 'verify' ? step : prompt.includes('Verify phase: gate.') ? 'gate' : 'review';
   });
-});
+  /** The review record the finalizer writes for a review of `headSha` that handed back F1 for repair in place. */
+  function writeReviewRecord(f, headSha, status) {
+    fs.mkdirSync(path.join(f.root, '.nmg-sdlc/verification'), { recursive: true });
+    fs.writeFileSync(path.join(f.root, '.nmg-sdlc/verification/42-review.json'), JSON.stringify({ schemaVersion: 1, issue: 42,
+      specPath: 'specs/42-example', headSha, mode: 'full', rows: [], findings: [FINDING, NOTE], lenses: [], status, repairInPlace: ['F1'] }));
+  }
+  // The runtime directory is git-ignored in a real checkout, so a settled review sees a clean branch.
+  const ignoreRuntime = (f) => fs.appendFileSync(path.join(f.root, '.git/info/exclude'), '.nmg-sdlc/\n');
 
-describe('@SCN010 The controller stops a review that has not converged (#787 AC10)', () => {
-  it('counts review hand-backs in its own run, stops the fourth with review_not_converging, and a new run counts from 1', () => {
+  it('@SCN012 sends a review settled after an in-place repair to the gate, not back to implement', () => {
     const f = fixture();
-    const classes = ['a test result reused after a change it reads', 'a README read', 'a copied file', 'a directory listing'];
-    const stopAt = [0];
+    ignoreRuntime(f);
+    let settled;
     let reviews = 0;
-    let repairs = 0;
-    f.setWorker((args) => {
-      if (args.step === 'implement') {
-        fs.appendFileSync(path.join(f.root, 'helper.py'), `# repair ${repairs += 1}\n`);
-        args.publish(`fix: repair review findings ${repairs} for #42`);
-        return { status: 'passed', next: 'verify' };
+    f.setWorker((context) => {
+      if (context.step === 'verify' && !context.prompt.includes('Verify phase: gate.') && (reviews += 1) === 1) {
+        // The review worker repairs the finding inside its file, then settles the review on the pushed repair.
+        writeReviewRecord(f, git(f.root, 'rev-parse', 'HEAD'), 'findings');
+        fs.appendFileSync(path.join(f.root, 'helper.py'), '# unused import removed\n');
+        context.publish('fix: remove the unused helper import for #42');
+        settled = settleReview({ issue: 42, spec: 'specs/42-example', cwd: f.root });
+        return { handoff: false };
       }
-      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phasedWorker()(args);
-      reviews += 1;
-      if (reviews > stopAt[0]) return phasedWorker()(args);
-      args.passReview('findings');
-      // The record's round is informational: the controller never reads it to decide the stop.
-      return { status: 'failed', next: 'implement', phase: 'review', reasonCode: 'review_findings', round: 1,
-        summary: `review ${reviews} still finds a defect`, findings: [{ id: 'F1', severity: 'blocking', lens: 'correctness',
-          files: ['src/app.js'], summary: 'a defect', class: classes[(reviews - 1) % 4] },
-        // An info note names no defect class, so the diagnosis leaves its class out.
-        { id: 'F2', severity: 'info', lens: 'correctness', files: ['src/app.js'], summary: 'a note', class: 'an info note' }] };
+      return phasedWorker()(context);
     });
 
-    stopAt[0] = 99;
-    const stopped = f.execute('#42');
+    const outcome = f.execute('#42');
 
-    expect(stopped.status).toBe(1);
-    expect(stopped.stderr).toMatch(/review_not_converging: round 4: round 1 \([0-9a-f]{12}\): a test result reused after a change it reads; round 2 \([0-9a-f]{12}\): a README read; round 3 \([0-9a-f]{12}\): a copied file; round 4 \([0-9a-f]{12}\): a directory listing/);
-    expect(stopped.stderr).not.toContain('an info note');
-    expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['verify', 'implement', 'verify', 'implement', 'verify', 'implement', 'verify']);
+    expect(settled).toMatchObject({ status: 0, handoff: { status: 'passed', next: 'verify', phase: 'review' } });
+    expect(outcome).toMatchObject({ status: 0, stdout: expect.stringContaining('#42: minor review findings repaired in place; review not repeated\n') });
+    expect(outcome.stdout).not.toContain('review passed');
+    expect(stagesOf(f)).toEqual(['review', 'gate', 'deliver']);
+  });
 
-    // A new run starts its count at 0: three more hand-backs with findings, then a passed review, deliver the issue.
-    f.state.prompts.length = 0;
-    f.state.starts.length = 0;
-    stopAt[0] = reviews + 3;
-    expect(f.execute('#42')).toMatchObject({ status: 0 });
-    expect(f.state.starts.filter((entry) => entry.step === 'implement')).toHaveLength(3);
+  it('@SCN013 sends a minor-only review that ended without settling back to implement with review_findings', () => {
+    const f = fixture();
+    ignoreRuntime(f);
+    let reviews = 0;
+    f.setWorker((context) => {
+      if (context.step === 'verify' && !context.prompt.includes('Verify phase: gate.') && (reviews += 1) === 1) {
+        // The review worker repaired in place but ended without settling, so its failed handoff goes back to implement.
+        writeReviewRecord(f, git(f.root, 'rev-parse', 'HEAD'), 'findings');
+        return { status: 'failed', phase: 'review', next: 'implement', reasonCode: 'review_findings', repairInPlace: ['F1'],
+          summary: 'Review found 1 finding(s), 0 blocking, with no validation run: F1 [minor] Unused helper import',
+          findings: [FINDING], artifacts: ['.nmg-sdlc/verification/42-review.json'] };
+      }
+      if (context.step === 'implement') {
+        fs.appendFileSync(path.join(f.root, 'helper.py'), '# unused import removed\n');
+        context.publish('fix: remove the unused helper import for #42');
+        return { status: 'passed', next: 'verify' };
+      }
+      return phasedWorker()(context);
+    });
+
+    const outcome = f.execute('#42');
+
+    expect(stagesOf(f).slice(0, 2)).toEqual(['review', 'implement']);
+    expect(f.state.prompts[1].prompt).toContain('review_findings');
+    expect(f.state.prompts[1].prompt).toContain('F1 [minor] Unused helper import');
+    expect(outcome.stdout).not.toContain('repaired in place');
   });
 });

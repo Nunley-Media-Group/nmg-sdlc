@@ -2758,10 +2758,12 @@ describe('delivery status line (#686)', () => {
       const world = engine(on)
       const session = uuid(61)
       const started = await bridgedRun($, world, session)
-      seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
+      // The stage started one second short of its elapsed time before the bridge did, so a single tick shows it: stepping
+      // the mock clock through an hour of one-second ticks outruns the test timeout on a loaded machine.
+      seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started - (seconds - 1) * 1_000 })
       // Issue 690 is queued ahead of 686, so 686 is at position 2.
       if (queued) mergeQueue(world, [690, 686])
-      await world.clock.advance(seconds * 1_000)
+      await world.clock.advance(1_000)
       expect(world.statuses.at(-1)).toBe(text)
     })
   })
@@ -2810,8 +2812,8 @@ describe('delivery status line (#686)', () => {
     const world = engine(on)
     const session = uuid(65)
     const started = await bridgedRun($, world, session)
-    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started })
-    await world.clock.advance(3_780_000)
+    seedStage(world, session, 'worker-686', { issue: 686, step: 'verify', startedAt: started - 3_779_000 })
+    await world.clock.advance(1_000)
     expect(world.statuses.at(-1)).toBe('nmg-sdlc #686 verify · 1h 03m')
     const calls = world.statuses.length
     // Thirty more seconds keep the text at "1h 03m", so the bridge ticks without setting it again.
