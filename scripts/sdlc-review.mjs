@@ -46,13 +46,14 @@ function ok(result) { return result && !result.error && result.status === 0; }
 function lines(result) { return String(result?.stdout ?? '').split(/\r?\n/).filter(Boolean); }
 const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0;
 const checkedList = (value) => Array.isArray(value) && value.length > 0 && value.every(nonEmpty);
-/** The distinct classes of a round's findings, in the order they were recorded. */
+/** The distinct classes of a round's findings, in the order they were recorded. An `info` note is no defect class. */
 function classesOf(findings) {
-  return [...new Set((findings ?? []).map((finding) => finding?.class).filter(nonEmpty))];
+  return [...new Set((findings ?? []).filter((finding) => finding?.severity !== 'info').map((finding) => finding?.class).filter(nonEmpty))];
 }
-/** `round` counts the hand-backs of one line of reviews; `missed` counts what an earlier round did not name (#787). */
+/** `round` counts the hand-backs of one line of reviews; `missed` counts the defects an earlier round did not name,
+ * so an `info` note never marks a review as not converging (#787). */
 function convergenceOf(round, findings) {
-  const missed = findings.filter((finding) => finding.origin === 'missed');
+  const missed = findings.filter((finding) => finding.origin === 'missed' && finding.severity !== 'info');
   return { round, missed: missed.length, classes: classesOf(missed), notConverging: round >= 2 && missed.length > 0 };
 }
 
@@ -242,6 +243,14 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     } else {
       record.scopeEscape = scope.outside;
     }
+  } else if (restart && previous && previous.headSha === headSha && previous.specPath === specPath) {
+    // A restart at the same head replaces the open review, not its history: it keeps the round, the earlier rounds'
+    // classes and the previous review it continues, so the round cap and the per-round diagnosis still hold.
+    record.round = previous.round ?? 1;
+    record.priorClasses = Array.isArray(previous.priorClasses) ? previous.priorClasses : [];
+    record.previous = previous.previous ?? null;
+    record.repairPaths = Array.isArray(previous.repairPaths) ? previous.repairPaths : [];
+    record.previousFindings = Array.isArray(previous.previousFindings) ? previous.previousFindings : [];
   }
   writeJson(cwd, reviewRecordPath(issue), record);
   return { record, resumed: false };
@@ -303,8 +312,15 @@ export function reviewFindings(record) {
   return [...record.findings.map((finding, index) => ({ id: finding.id ?? `F${index + 1}`, rows: [], ...finding })), ...implied];
 }
 
+const cell = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+/** One finding of the summary: its id, severity and lens, then the class, sweep, confidence, origin and remedy it records. */
+function findingLine(finding) {
+  const fields = ['class', 'sweep', 'confidence', 'origin', 'remedy'].filter((name) => nonEmpty(finding[name]))
+    .map((name) => `${name}: ${cell(finding[name])}`);
+  return `- **${finding.id}** [${finding.severity}, ${finding.lens}] ${cell(finding.summary)}${finding.files.length ? ` (files: ${finding.files.join(', ')})` : ''}${fields.length ? `; ${fields.join('; ')}` : ''}`;
+}
+
 function summaryMarkdown(record, findings) {
-  const cell = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
   const mocked = record.rows.filter((row) => row.exercised === 'mocked').map((row) => row.id);
   return [
     `# Review checklist for #${record.issue}`, '',
@@ -317,7 +333,7 @@ function summaryMarkdown(record, findings) {
     '', '## Lenses', '',
     ...record.lenses.map((lens) => `- ${lens.id}: ${lens.status}${lens.summary ? ` — ${cell(lens.summary)}` : ''}`),
     '', '## Findings', '',
-    ...(findings.length ? findings.map((finding) => `- **${finding.id}** [${finding.severity}, ${finding.lens}] ${cell(finding.summary)}${finding.files.length ? ` (files: ${finding.files.join(', ')})` : ''}`) : ['None.']),
+    ...(findings.length ? findings.map(findingLine) : ['None.']),
     '', '## Criteria whose tests mock the path under test', '',
     mocked.length ? mocked.map((id) => `- ${id}`).join('\n') : 'None.', '',
     '## Dropped leads', '',

@@ -450,7 +450,7 @@ describe('@SCN032 finalizeReview hands every finding back at once (#551 AC14, FR
     expect(markdown).toContain('**Mode**: full\n**Result**: findings');
     expect(markdown).toContain('| AC2 | acceptance | fail | real_entry_point | AC2 does not hold |');
     expect(markdown).toContain('- **F3** [blocking, failure-paths] Disk full loses the old settings (files: src/app.js, src/util.js)');
-    expect(markdown).toContain('- **F4** [minor, acceptance] Unused import\n');
+    expect(markdown).toContain('- **F4** [minor, acceptance] Unused import; class: F4 class; sweep: searched src/ for F4; nothing new; confidence: high\n');
     expect(markdown).toContain('- test-quality: complete — test-quality reviewed');
     expect(git(cwd, 'status', '--porcelain')).toBe('');
   });

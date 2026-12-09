@@ -180,6 +180,11 @@ describe('@SCN006 Rounds count consecutive hand-backs', () => {
     commit(cwd, { 'src/app.js': 'export const app = 4;\n' }, 'fix: second repair');
     expect(init(cwd).record.round).toBe(3);
 
+    // A restart at the same head replaces the open review, not its round or the earlier rounds' classes.
+    const restarted = initReview({ issue: 42, spec: SPEC, cwd, restart: true }).record;
+    expect(restarted).toMatchObject({ round: 3, priorClasses: [{ round: 1, classes: ['F1 class'] }, { round: 2, classes: ['F1 class'] }] });
+    expect(restarted.previous).toMatchObject({ status: 'findings' });
+
     const passed = project();
     init(passed);
     complete(passed);
@@ -221,6 +226,28 @@ describe('@SCN008 A missed finding marks the review as not converging', () => {
       convergence: { round: 2, notConverging: true, classes: ['untracked test dependency'] } });
     expect(outcome.handoff.summary).toMatch(/^The repair must replace the approach for each missed class \(untracked test dependency\)/);
     expect(outcome.handoff.summary).toContain('add an always-check rule for each class to the project\'s REVIEW.md');
+    // The review summary carries each finding's class, sweep, confidence and origin beside the finding.
+    expect(fs.readFileSync(path.join(cwd, '.nmg-sdlc/verification/42-review.md'), 'utf8'))
+      .toContain('- **F2** [major, test-quality] F2 summary (files: src/app.js); class: untracked test dependency; sweep: searched src/ for F2: nothing new; confidence: high; origin: missed');
+  });
+
+  it('does not count a missed info note: the review converges and the note adds no class', () => {
+    const cwd = project();
+    init(cwd);
+    complete(cwd, (record) => { record.findings = [finding('F1', 'blocking')]; });
+    expect(finalize(cwd).status).toBe(1);
+    commit(cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: repair');
+    init(cwd);
+    complete(cwd, (record) => {
+      record.findings = [finding('F2', 'major', { origin: 'unfixed' }), finding('F3', 'info', { origin: 'missed', class: 'wording' })];
+    });
+
+    const outcome = finalize(cwd);
+
+    expect(outcome.handoff).toMatchObject({ round: 2, convergence: { missed: 0, classes: [], notConverging: false } });
+    expect(outcome.handoff.summary).not.toMatch(/^The repair must replace/);
+    commit(cwd, { 'src/app.js': 'export const app = 4;\n' }, 'fix: second repair');
+    expect(init(cwd).record.priorClasses).toEqual([{ round: 1, classes: ['F1 class'] }, { round: 2, classes: ['F2 class'] }]);
   });
 });
 

@@ -35,7 +35,43 @@ const SUPERSEDED_LINE = /plus N similar/;
 const LINK = /https?:\/\//g;
 const ruleMarker = (id) => new RegExp(`<!--\\s*nmg-sdlc:rule ${id}\\s*-->`);
 const sectionHeading = (name) => new RegExp(`^##\\s+${name}`, 'm');
-const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+/** Hashes text with its line endings normalized, so a file checked out with CRLF matches the LF template it equals. */
+const textDigest = (text) => createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex');
+/** The options each subcommand accepts; any other option is a usage error. */
+const COMMAND_OPTIONS = Object.freeze({ detect: ['root'], check: ['file'], ensure: ['from', 'root', 'replace-stock'], patch: ['from', 'root'] });
+
+/**
+ * The indexes of the lines that hold the superseded "plus N similar" sentence. A sentence that wraps keeps going on the
+ * following lines until one ends it, so a wrapped template line such as `... instead of listing` / `repeats.` is one
+ * superseded sentence, never a kept line and a dangling fragment.
+ */
+export function supersededLineIndexes(lines) {
+  const indexes = new Set();
+  lines.forEach((line, index) => {
+    const match = SUPERSEDED_LINE.exec(line);
+    if (!match) return;
+    indexes.add(index);
+    if (/[.!?]/.test(line.slice(match.index))) return;
+    for (let next = index + 1; next < lines.length; next += 1) {
+      if (!lines[next].trim() || /^\s*(?:#|[-*]\s|\d+\.\s|<!--)/.test(lines[next])) break;
+      indexes.add(next);
+      if (/[.!?]/.test(lines[next])) break;
+    }
+  });
+  return indexes;
+}
+
+/** Replaces `target` through a new temporary file and a rename, so a link swapped in at `target` is replaced, not followed. */
+function replaceFile(target, text) {
+  const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    fs.writeFileSync(temporary, text, { flag: 'wx' });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
 
 /** A refusal names a stable reason code; nothing is written when one is raised. */
 export class ReviewMdRefusal extends Error {
@@ -88,17 +124,18 @@ export function detectReviewMd(root) {
   if (!stat.isFile() || stat.isSymbolicLink()) {
     return { path: REVIEW_MD, status: 'customized', missingRules: [...MANAGED_RULES], supersededLines: [], unsafe: true };
   }
-  const bytes = fs.readFileSync(target);
-  const digest = sha256(bytes);
-  if (digest === sha256(fs.readFileSync(TEMPLATE_PATH)) || SUPERSEDED_REVIEW_MD_TEMPLATES.includes(digest)) {
+  const text = fs.readFileSync(target, 'utf8');
+  const digest = textDigest(text);
+  if (digest === textDigest(fs.readFileSync(TEMPLATE_PATH, 'utf8')) || SUPERSEDED_REVIEW_MD_TEMPLATES.includes(digest)) {
     return { path: REVIEW_MD, status: 'stock' };
   }
-  const text = bytes.toString('utf8');
+  const lines = text.split(/\r?\n/);
+  const superseded = supersededLineIndexes(lines);
   return {
     path: REVIEW_MD,
     status: 'customized',
     missingRules: MANAGED_RULES.filter((id) => !ruleMarker(id).test(text)),
-    supersededLines: text.split(/\r?\n/).filter((line) => SUPERSEDED_LINE.test(line)),
+    supersededLines: lines.filter((_, index) => superseded.has(index)),
   };
 }
 
@@ -123,16 +160,36 @@ export function ensureReviewMd(root, { from, replaceStock = false } = {}) {
     return { path: REVIEW_MD, status: 'created' };
   }
   if (state.status === 'stock' && replaceStock) {
-    fs.writeFileSync(target, text);
+    replaceFile(target, text);
     return { path: REVIEW_MD, status: 'replaced' };
   }
   return { path: REVIEW_MD, status: state.status === 'stock' ? 'stock' : 'present' };
 }
 
 /**
+ * The project lines a proposal does not keep: every non-blank line that is not part of the superseded sentence must
+ * appear in the proposal, as often as it does in the file and in the same order, so a proposal that drops one of two
+ * identical lines or moves a line to another section is not additive.
+ */
+function droppedLines(current, proposed) {
+  const lines = current.split(/\r?\n/);
+  const superseded = supersededLineIndexes(lines);
+  const offered = proposed.split(/\r?\n/);
+  const dropped = [];
+  let cursor = 0;
+  lines.forEach((line, index) => {
+    if (!line.trim() || superseded.has(index)) return;
+    const found = offered.indexOf(line, cursor);
+    if (found === -1) dropped.push(line);
+    else cursor = found + 1;
+  });
+  return dropped;
+}
+
+/**
  * Writes an approved additive edit of a customized `REVIEW.md`. The proposal must add every managed rule the file
- * lacks, must still hold the superseded sentence nowhere, and must keep every original line that is not superseded;
- * otherwise nothing is written and the refusal names the first problem.
+ * lacks, must still hold the superseded sentence nowhere, and must keep every original line that is not superseded,
+ * in order; otherwise nothing is written and the refusal names the first problem.
  */
 export function patchReviewMd(root, { from } = {}) {
   const proposed = readChecked(from, { sections: false });
@@ -141,13 +198,12 @@ export function patchReviewMd(root, { from } = {}) {
   if (state.unsafe) throw new ReviewMdRefusal('review_md_unreadable', { file: target, message: 'not a regular file' });
   if (state.status !== 'customized') throw new ReviewMdRefusal('review_md_not_customized', { status: state.status });
   const current = fs.readFileSync(target, 'utf8');
-  const proposedLines = new Set(proposed.split(/\r?\n/));
-  const dropped = current.split(/\r?\n/).filter((line) => line.trim() && !SUPERSEDED_LINE.test(line) && !proposedLines.has(line));
+  const dropped = droppedLines(current, proposed);
   if (dropped.length) throw new ReviewMdRefusal('review_md_patch_drops_line', { lines: dropped });
   if (SUPERSEDED_LINE.test(proposed)) throw new ReviewMdRefusal('review_md_superseded_line_kept', {});
   const notAdded = state.missingRules.filter((id) => !ruleMarker(id).test(proposed));
   if (notAdded.length) throw new ReviewMdRefusal('review_md_rules_missing', { rules: notAdded });
-  fs.writeFileSync(target, proposed);
+  replaceFile(target, proposed);
   return { path: REVIEW_MD, status: 'patched', added: state.missingRules };
 }
 
@@ -163,10 +219,10 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     ({ values, positionals } = parseArgs({
       args: argv,
       options: {
-        root: { type: 'string', default: '.' },
+        root: { type: 'string' },
         file: { type: 'string' },
         from: { type: 'string' },
-        'replace-stock': { type: 'boolean', default: false },
+        'replace-stock': { type: 'boolean' },
       },
       allowPositionals: true,
       strict: true,
@@ -175,11 +231,13 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     return usage(stderr);
   }
   const [command] = positionals;
-  if (positionals.length !== 1 || !['detect', 'check', 'ensure', 'patch'].includes(command)) return usage(stderr);
-  const root = path.resolve(values.root);
+  if (positionals.length !== 1 || !Object.hasOwn(COMMAND_OPTIONS, command)) return usage(stderr);
+  // An option another subcommand takes is a usage error here, never silently ignored.
+  if (Object.keys(values).some((name) => !COMMAND_OPTIONS[command].includes(name))) return usage(stderr);
+  const root = path.resolve(values.root ?? '.');
   try {
     if (command === 'check') {
-      if (!values.file || values.from !== undefined) return usage(stderr);
+      if (!values.file) return usage(stderr);
       readChecked(path.resolve(values.file));
       stdout.write(`${JSON.stringify({ ok: true, file: values.file })}\n`);
       return 0;
@@ -187,7 +245,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     if (command !== 'detect' && !values.from) return usage(stderr);
     const from = values.from ? path.resolve(values.from) : undefined;
     const result = command === 'detect' ? detectReviewMd(root)
-      : command === 'ensure' ? ensureReviewMd(root, { from, replaceStock: values['replace-stock'] })
+      : command === 'ensure' ? ensureReviewMd(root, { from, replaceStock: values['replace-stock'] === true })
         : patchReviewMd(root, { from });
     stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
     return 0;

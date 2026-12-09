@@ -136,7 +136,77 @@ describe('@SCN015 Upgrade proposes the right REVIEW.md change', () => {
   });
 });
 
+describe('@SCN015 Upgrade proposes the right REVIEW.md change for files derived from the 4.59.0 template', () => {
+  const shipped = () => fs.readFileSync(path.join(FIXTURES, 'template-4.59.0.md'), 'utf8');
+
+  it('reports the 4.59.0 template checked out with CRLF line endings as stock', () => {
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), shipped().replace(/\n/g, '\r\n'));
+
+    expect(detectReviewMd(root)).toEqual({ path: 'REVIEW.md', status: 'stock' });
+  });
+
+  it('reports the whole wrapped sentence as superseded, and patches it out without keeping a dangling fragment', () => {
+    const root = tempDir();
+    const own = shipped().replace('# ', '# Our ');
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), own);
+
+    const state = detectReviewMd(root);
+    expect(state).toMatchObject({ status: 'customized' });
+    expect(state.supersededLines).toEqual([
+      'Report at most five nits per review, and only where the fix is clear. Say "plus N similar" instead of listing',
+      'repeats.',
+    ]);
+    const proposed = `${own.replace(/ Say "plus N similar" instead of listing\nrepeats\.\n/, '\n')}\n<!-- nmg-sdlc:rule every-instance -->\n- Report every instance.\n\n<!-- nmg-sdlc:rule evidence -->\n- Cite file:line.\n`;
+    expect(proposed).not.toContain('repeats.');
+
+    expect(patchReviewMd(root, { from: writeIn(root, 'proposed.md', proposed) })).toMatchObject({ status: 'patched' });
+    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(proposed);
+  });
+});
+
 describe('@SCN016 An additive patch never drops a project line', () => {
+  it('refuses a proposal that drops one of two identical project lines, or moves a line to another section', () => {
+    const root = tempDir();
+    const own = '# Rules\n\n## A\n\n- Check it.\n\n## B\n\n- Check it.\n- Read tests.\n';
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), own);
+    const rules = '\n<!-- nmg-sdlc:rule every-instance -->\n<!-- nmg-sdlc:rule evidence -->\n';
+
+    for (const proposed of [
+      `# Rules\n\n## A\n\n- Check it.\n\n## B\n\n- Read tests.\n${rules}`,
+      `# Rules\n\n## A\n\n- Check it.\n- Read tests.\n\n## B\n\n- Check it.\n${rules}`,
+    ]) {
+      let thrown;
+      try { patchReviewMd(root, { from: writeIn(root, 'proposed.md', proposed) }); } catch (error) { thrown = error; }
+      expect(thrown).toMatchObject({ reasonCode: 'review_md_patch_drops_line' });
+      expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(own);
+    }
+  });
+
+  it('replaces a REVIEW.md link swapped in after detection instead of writing through it', () => {
+    const root = tempDir();
+    const outside = writeIn(tempDir(), 'outside.md', 'outside\n');
+    fs.writeFileSync(path.join(root, 'REVIEW.md'), OWN);
+    const proposed = writeIn(root, 'proposed.md', OWN_PROPOSED);
+    const read = fs.readFileSync;
+    const swap = jest.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) => {
+      const text = read(file, ...rest);
+      if (file === path.join(root, 'REVIEW.md') && rest[0] === 'utf8' && !fs.lstatSync(file).isSymbolicLink() && swap.mock.calls.length > 2) {
+        fs.rmSync(file);
+        fs.symlinkSync(outside, file);
+      }
+      return text;
+    });
+    try {
+      expect(patchReviewMd(root, { from: proposed })).toMatchObject({ status: 'patched' });
+    } finally {
+      swap.mockRestore();
+    }
+    expect(fs.readFileSync(outside, 'utf8')).toBe('outside\n');
+    expect(fs.lstatSync(path.join(root, 'REVIEW.md')).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(OWN_PROPOSED);
+  });
+
   it('refuses a proposed edit that removes a project line, and leaves REVIEW.md unchanged', () => {
     const root = tempDir();
     fs.writeFileSync(path.join(root, 'REVIEW.md'), OWN);
@@ -161,8 +231,8 @@ describe('@SCN016 An additive patch never drops a project line', () => {
 });
 
 describe('@SCN014 command line branches, run in process', () => {
-  it('prints usage and exits 2 for an unknown command or an unknown option', () => {
-    for (const argv of [['bogus'], ['detect', '--nope']]) {
+  it('prints usage and exits 2 for an unknown command, an unknown option, or an option another subcommand takes', () => {
+    for (const argv of [['bogus'], ['detect', '--nope'], ['detect', '--replace-stock'], ['check', '--file', 'x', '--root', '.'], ['patch', '--from', 'x', '--replace-stock']]) {
       const captured = io();
       expect([argv, runCli(argv, captured)]).toEqual([argv, 2]);
       expect(captured.err()).toContain('Usage: node scripts/sdlc-review-md.mjs');
