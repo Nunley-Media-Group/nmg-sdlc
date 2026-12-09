@@ -211,6 +211,14 @@ A failed review can show that a statement in the approved spec is false, or pres
 
 `halt --text` with the finding and what each option would cost only when the remedy builds for or publishes to a shared or production system, spends money, deletes data that cannot be regenerated, or needs a credential the person must enter. Use `accept` with no prompt when every finding is a repair inside the spec's declared scope.
 
+### A review that keeps finding new defects
+
+A review in round 2 or later whose handoff reports `convergence.notConverging: true` found a defect no earlier round named (`origin: "missed"`): the repair has not converged. The controller bounds the loop itself. A review that reaches round 4 with findings stops the run with `review_not_converging`, names each round's classes, and dispatches no further repair. Handle an earlier not-converging hand-back like this:
+
+1. `accept` the failed review, so the branch goes to the implement repair.
+2. At the repair worker's first check-in, `prompt` it with the missed classes from the handoff's `convergence.classes` and the design it must build: replace the approach for each missed class with one that holds by construction (a single choke point, an allowlist, or failing closed), fix every instance, and add an always-check rule for each class to the project's `REVIEW.md`.
+3. Do not `prompt` or `redispatch` a fresh review yourself to escape the cap. When the controller reports `review_not_converging`, report it as a halt: name each round and its classes in one line, and say that no repair was dispatched after round 4. The person decides what happens next.
+
 ### A red gate
 
 A failed gate sends the branch back to implement, which costs a repair, a requeue and a whole new gate. Before you `accept` a failed gate, read each failing result's evidence and its log, and classify the failure:

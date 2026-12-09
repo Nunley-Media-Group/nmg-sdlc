@@ -59,7 +59,8 @@ function project() {
   return { cwd, head };
 }
 
-const finding = (id, extra = {}) => ({ id, severity: 'blocking', lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`, ...extra });
+const finding = (id, extra = {}) => ({ id, severity: 'blocking', lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`,
+  class: `${id} class`, sweep: `searched src/ for ${id}; nothing new`, confidence: 'high', ...extra });
 
 /**
  * Runs a real review at the current head: `initReview`, a verdict on every row as a reviewer would record it, then
@@ -71,7 +72,7 @@ function review(cwd, edit = () => {}) {
     if (row.verdict !== null) continue;
     Object.assign(row, { verdict: 'pass', evidence: `${row.id} checked against the code` }, row.kind === 'acceptance' ? { exercised: 'real_entry_point' } : {});
   }
-  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed` });
+  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed`, checked: [`${lens.id} enumerated`] });
   edit(record);
   fs.writeFileSync(path.join(cwd, RECORD), `${JSON.stringify(record, null, 2)}\n`);
   const outcome = finalizeReview({ issue: 42, spec: SPEC, cwd });

@@ -28,7 +28,8 @@ describe('per-project stage models (steering/sdlc-models.json)', () => {
   });
 
   it('dispatches the verify worker with the project model and effort', () => {
-    const f = fixture({ stageModels: stageFile({ verify: { model: 'sonnet', effort: 'max' } }) });
+    // A fresh verify is its review phase, which runs on the review entry (#787 AC7); the project's review entry reaches it.
+    const f = fixture({ stageModels: stageFile({ review: { model: 'sonnet', effort: 'max' } }) });
     const response = f.execute('');
     expect(response).toMatchObject({ status: 0, stderr: '' });
     expect(response.stdout).not.toContain('Warning: steering/sdlc-models.json');
@@ -42,7 +43,8 @@ describe('per-project stage models (steering/sdlc-models.json)', () => {
     expect(response.status).toBe(0);
     expect(response.stdout.startsWith(`${ABSENT_STAGE_MODELS_WARNING}\n`)).toBe(true);
     expect(response.stdout.split(ABSENT_STAGE_MODELS_WARNING).length - 1).toBe(1);
-    expect(startOf(f.state, 'verify')).toMatchObject({ model: 'opus', effort: 'medium' });
+    // The review phase of a fresh verify runs on the review entry's default, opus at xhigh (#787 AC7).
+    expect(startOf(f.state, 'verify')).toMatchObject({ model: 'opus', effort: 'xhigh' });
   });
 
   it('stops with exit 2 before any spawn, Git, or GitHub call on an invalid project file', () => {
@@ -176,7 +178,7 @@ describe('stage subagent dispatch (#538)', () => {
   it('carries each entry model and effort on its spawn request, with a default effort as null', () => {
     const f = fixture({ dirty: true, stageModels: stageFile({
       implement: { model: 'opencode-go/kimi-k3.1-pro', effort: 'xhigh' },
-      verify: { model: 'opus[1m]', effort: 'max' },
+      review: { model: 'opus[1m]', effort: 'max' },
       deliver: { model: 'claude-opus-5-5', effort: 'default' },
     }) });
     expect(f.execute('#42')).toMatchObject({ status: 0 });

@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Changed
+
+- The verify review finds every defect in its first round: each lens reports every candidate, a separate pass confirms or drops each one with a recorded reason, each lens lists what it checked, each finding names its class, the sweep that searched for its siblings, its confidence and its remedy, and a review that still finds defects at round 4 stops the run with `review_not_converging` naming each round's classes. The review worker runs on a new `review` entry in `steering/sdlc-models.json` (default `opus` at `xhigh`) while the gate keeps `verify`, the correctness lens runs `/code-review xhigh --max-findings all`, and REVIEW.md is hydrated from the project's own rules, checked before it is written, and patched additively when customized (#787)
+
 ### Fixed
 
 - nmg-sdlc's own `REVIEW.md` follows Anthropic's documented structure (what Important means, cap the nits, do not report, always check), asks a review to report every instance of a defect instead of "plus N similar", and requires a `file:line` citation for behavior claims (#788)

@@ -15,7 +15,7 @@ import { packageRoot } from '../src/sdlc-workflows.mjs';
 import { clearGuidance, storedGuidance, writeGuidance } from '../src/sdlc-test-selection.mjs';
 import { executeGoalCondition } from '../src/host-events.mjs';
 import { ACTIVE_AGENT_STATUSES, activityRecord, STAGE_AGENTS, WORKER_PERMISSION_MODES } from '../src/execute-host.mjs';
-import { loadStageModels, STAGE_MODEL_DEFAULTS, stageModelsWarning } from './sdlc-models.mjs';
+import { loadStageModels, reviewModel, STAGE_MODEL_DEFAULTS, stageModelsWarning } from './sdlc-models.mjs';
 import { loadTestLayers, TEST_LAYER_TYPES } from './test-layers.mjs';
 import { collectEvidence, parseIssueBranch } from './sdlc-status.mjs';
 import { declaredSpecEntries, inspectPublicationScope } from './sdlc-safe-recoveries.mjs';
@@ -26,7 +26,7 @@ import { createIssueDependencyClient, eligibleIssues, issueDependencyStatus, rea
 import { issueHasSpecCreatedLabel, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
 import { acquireControllerLease, readControllerLease, reclaimStaleControllerLease, releaseControllerLease } from './sdlc-controller-lease.mjs';
 import { isCliEntry, materializeControllerPaths } from './plugin-controller-path.mjs';
-import { readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
+import { MAX_REVIEW_ROUNDS, readReview, repairPathsSince, repairScope, reviewFindings, reviewRecordPath } from './sdlc-review.mjs';
 import { closingReport } from './sdlc-closing-report.mjs';
 import { conflictedPaths, resolveVersionConflicts } from './version-conflicts.mjs';
 import { conflictContext } from './sdlc-conflict-context.mjs';
@@ -209,20 +209,27 @@ export function workerPermissionMode(env = process.env) {
 }
 // Failures that wait on outside evidence rather than a repair: the next dispatch keeps its stage model.
 const REPAIR_EXEMPT_REASONS = new Set(['pr_evidence_pending', 'mergeability_reverification_required', 'selection_escalation', 'worktree_setup_failed']);
-/** The steering/sdlc-models.json entry a stage worker runs on: the repair entry for a repair
- * re-dispatch, otherwise the stage's own entry. */
-function stageEntry(step, failure, config) {
+/** The steering/sdlc-models.json entry a stage worker runs on: the repair entry for a repair re-dispatch, the review
+ * entry for the verify review phase (#787), otherwise the stage's own entry. */
+function stageEntry(step, failure, config, phase = null) {
   if (!VALID_STEPS.includes(step)) throw new Error(`unknown stage: ${step}`);
-  return repairDispatch(step, failure) ? config.repair : config[step];
+  if (repairDispatch(step, failure)) return config.repair;
+  return step === 'verify' && phase === 'review' ? reviewModel(config) : config[step];
 }
 /** Claude Code model alias for a stage worker, from the project configuration. */
-export function stageModel(step, failure, config = STAGE_MODEL_DEFAULTS) {
-  return stageEntry(step, failure, config).model;
+export function stageModel(step, failure, config = STAGE_MODEL_DEFAULTS, phase = null) {
+  return stageEntry(step, failure, config, phase).model;
 }
 /** Claude Code effort level for a stage worker; `default` yields none, so no `--effort` flag is passed. */
-export function stageEffort(step, failure, config = STAGE_MODEL_DEFAULTS) {
-  const effort = stageEntry(step, failure, config).effort;
+export function stageEffort(step, failure, config = STAGE_MODEL_DEFAULTS, phase = null) {
+  const effort = stageEntry(step, failure, config, phase).effort;
   return effort === 'default' ? undefined : effort;
+}
+/** The review rounds a review handoff reports, each with the classes its findings named: the rounds the record already
+ * carries, then the round this handoff closes (#787 AC10). */
+function reviewRoundsDiagnosis(priorClasses, handoff) {
+  const current = { round: handoff.round ?? 1, classes: [...new Set((handoff.findings ?? []).map((finding) => finding?.class).filter(Boolean))] };
+  return [...priorClasses, current].map(({ round, classes }) => `round ${round}: ${classes.length ? classes.join(', ') : 'no class recorded'}`).join('; ');
 }
 function repairDispatch(step, failure) {
   // A failed start (worktree, setup, branch) is environmental: the code was never implemented, so the next implement
@@ -1649,8 +1656,8 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         // The spawn carries the whole worker prompt; the hooks module registers `execute-<entry>` with this model and effort.
         const { agentId } = host.spawn({
           issue, step, entry: entryName(step, failure), agent: STAGE_AGENTS[step], name,
-          model: stageModel(step, failure, stageModels.config),
-          effort: stageEffort(step, failure, stageModels.config) ?? null,
+          model: stageModel(step, failure, stageModels.config, phase),
+          effort: stageEffort(step, failure, stageModels.config, phase) ?? null,
           permissionMode: workerPermissionMode(env), prompt: instructions, cwd: at,
         });
         spawned.set(agentId, { attempts: 0, confirmed: false });
@@ -1802,6 +1809,14 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
         }
         if (handoff.status === 'blocked' || handoff.intervention) {
           throw new Error(`${handoff.reasonCode ?? 'intervention_required'}: ${handoff.summary}; preserved ${handoff.artifacts.join(', ')}`);
+        }
+        // A review that still finds defects at the round cap has not converged: no further repair is dispatched (#787 AC10).
+        if (reviewed && handoff.status === 'failed' && Number(handoff.round ?? 1) >= MAX_REVIEW_ROUNDS) {
+          const diagnosis = reviewRoundsDiagnosis(readReview(at, issue)?.priorClasses ?? [], handoff);
+          recordFailure({ step, head: after.head, reasonCode: 'review_not_converging',
+            summary: `round ${handoff.round} of the review still finds defects; the repair has not converged (${diagnosis})`,
+            artifacts: handoff.artifacts });
+          throw new Error(`review_not_converging: round ${handoff.round}: ${diagnosis}`);
         }
         recordFailure({ step, head: after.head, reasonCode: handoff.reasonCode ?? 'failed',
           summary: handoff.summary, artifacts: handoff.artifacts });

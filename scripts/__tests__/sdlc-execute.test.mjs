@@ -1,7 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseArgs, validateHandoff, VALID_STEPS } from '../sdlc-execute.mjs';
+import { parseArgs, stageEffort, stageModel, validateHandoff, VALID_STEPS } from '../sdlc-execute.mjs';
+import { STAGE_MODEL_DEFAULTS, StageModelsError, validateStageModels } from '../sdlc-models.mjs';
 import { reconcileBackground } from '../../src/execute-host.mjs';
 import { packageRoot } from '../../src/sdlc-workflows.mjs';
 import { inspectIssueSpecScope, specStatusOnRef } from '../issue-spec-scope.mjs';
@@ -219,7 +220,8 @@ describe('branch-first execute', () => {
     // The new branch has no commits relative to main, so it is implemented before anything is verified.
     expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['start', 'implement', 'verify', 'deliver']);
     expect(f.state.starts.map((entry) => entry.model)).toEqual(['haiku', 'haiku', 'opus', 'haiku']);
-    expect(f.state.starts.map((entry) => entry.effort)).toEqual([null, 'xhigh', 'medium', 'xhigh']);
+    // The verify here is its review phase (no review yet at its head), so it runs on the review entry at xhigh (#787 AC7).
+    expect(f.state.starts.map((entry) => entry.effort)).toEqual([null, 'xhigh', 'xhigh', 'xhigh']);
   });
   it('continues an explicit queue on the default branch after the previous issue is delivered', () => {
     const f = fixture({ branch: 'main' });
@@ -580,11 +582,12 @@ describe('branch-first execute', () => {
       'implement', 'verify', 'implement', 'verify', 'implement', 'verify', 'deliver',
     ]);
     // Fresh implement on haiku; each repair implement after a failed verify on opus; deliver after the pass on haiku.
+    // Each verify runs its review phase (a new head has no review yet), so it uses the review entry at xhigh (#787 AC7).
     expect(f.state.starts.map((entry) => entry.model)).toEqual([
       'haiku', 'opus', 'opus', 'opus', 'opus', 'opus', 'haiku',
     ]);
     expect(f.state.starts.map((entry) => entry.effort)).toEqual([
-      'xhigh', 'medium', null, 'medium', null, 'medium', 'xhigh',
+      'xhigh', 'xhigh', null, 'xhigh', null, 'xhigh', 'xhigh',
     ]);
     expect(f.state.prompts[2].prompt).toContain('gate-1.json');
     expect(f.state.prompts[4].prompt).toContain('gate-2.json');
@@ -814,5 +817,46 @@ describe('a finished worker\'s exited background commands (#574)', () => {
     const late = { ...record, background: [{ taskId: 'task-1', startedAt: 3 }, { taskId: 'task-2', startedAt: 7 }] };
     expect(reconcileBackground(late, [], 9, 7)).toEqual({ ...late, background: [{ taskId: 'task-2', startedAt: 7 }], updatedAt: 9 });
     expect(reconcileBackground(late, [], 9, 3)).toBe(late);
+  });
+});
+
+describe('@SCN011 The review phase runs on the review model entry (#787 AC7)', () => {
+  it('runs the review on opus at xhigh by default, the gate on the verify entry, and refuses an invalid review entry', () => {
+    const config = { ...STAGE_MODEL_DEFAULTS, verify: { model: 'sonnet', effort: 'low' } };
+    expect(stageModel('verify', null, config, 'review')).toBe('opus');
+    expect(stageEffort('verify', null, config, 'review')).toBe('xhigh');
+    expect(stageModel('verify', null, config, 'gate')).toBe('sonnet');
+    expect(stageEffort('verify', null, config, 'gate')).toBe('low');
+    expect(stageModel('verify', null, { ...config, review: { model: 'haiku', effort: 'high' } }, 'review')).toBe('haiku');
+    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } })).toThrow(StageModelsError);
+    expect(() => validateStageModels({ ...config, review: { model: 'opus', effort: 'huge' } }))
+      .toThrow('steering/sdlc-models.json: review.effort = "huge": must be one of');
+  });
+});
+
+describe('@SCN010 The controller stops a review that has not converged (#787 AC10)', () => {
+  it('stops at round 4 with review_not_converging naming each round\'s classes, and dispatches no repair', () => {
+    const f = fixture();
+    const classes = ['a test result reused after a change it reads', 'a README read', 'a copied file', 'a directory listing'];
+    const phased = phasedWorker();
+    f.setWorker((args) => {
+      if (args.step !== 'verify' || args.prompt.includes('Verify phase: gate.')) return phased(args);
+      args.passReview('findings');
+      const file = path.join(f.root, '.nmg-sdlc/verification/42-review.json');
+      const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+      record.round = 4;
+      record.priorClasses = [1, 2, 3].map((round) => ({ round, classes: [classes[round - 1]] }));
+      fs.writeFileSync(file, JSON.stringify(record));
+      return { status: 'failed', next: 'implement', phase: 'review', reasonCode: 'review_findings', round: 4,
+        summary: 'round 4 still finds a defect', findings: [{ id: 'F1', severity: 'blocking', lens: 'correctness', files: ['src/app.js'],
+          summary: 'a directory listing is read as complete', class: classes[3] }] };
+    });
+
+    const outcome = f.execute('#42');
+
+    expect(outcome.status).toBe(1);
+    expect(outcome.stderr).toContain('review_not_converging: round 4: round 1: a test result reused after a change it reads; '
+      + 'round 2: a README read; round 3: a copied file; round 4: a directory listing');
+    expect(f.state.starts.map((entry) => entry.name.split('-')[1])).toEqual(['verify']);
   });
 });

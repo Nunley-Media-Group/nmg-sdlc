@@ -137,12 +137,14 @@ function complete(cwd, edit = () => {}) {
     row.evidence = `${row.id} checked against the code`;
     if (row.kind === 'acceptance') row.exercised = 'real_entry_point';
   }
-  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed` });
+  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed`, checked: [`${lens.id} enumerated`] });
   edit(record);
   fs.writeFileSync(path.join(cwd, RECORD), `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }
-const finding = (id, severity, extra = {}) => ({ id, severity, lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`, ...extra });
+/** A finding with every field a confirmed non-info finding needs (#787): its class, sweep and confidence. */
+const finding = (id, severity, extra = {}) => ({ id, severity, lens: 'acceptance', files: ['src/app.js'], summary: `${id} summary`,
+  class: `${id} class`, sweep: `searched src/ for ${id}; nothing new`, confidence: 'high', ...extra });
 const fail = (record, id, verdict = 'fail') => Object.assign(rowOf(record, id), { verdict, evidence: `${id} does not hold` });
 
 describe('@SCN032 designPaths', () => {
@@ -223,14 +225,14 @@ describe('@SCN032 initReview', () => {
     expect(readReview(cwd, 42)).toEqual(record);
     expect(record).toEqual({
       schemaVersion: 1, issue: 42, specPath: SPEC, headSha: head, baseRef: 'main', mode: 'full', previous: null,
-      reviewedPaths: ['src/app.js', 'src/util.js'], repairPaths: [], previousFindings: [],
+      round: 1, priorClasses: [], reviewedPaths: ['src/app.js', 'src/util.js'], repairPaths: [], previousFindings: [],
       lenses: [
-        { id: 'acceptance', status: 'pending', summary: '' },
-        { id: 'failure-paths', status: 'pending', summary: '' },
-        { id: 'test-quality', status: 'pending', summary: '' },
-        { id: 'correctness', status: 'pending', summary: '' },
+        { id: 'acceptance', status: 'pending', summary: '', checked: [] },
+        { id: 'failure-paths', status: 'pending', summary: '', checked: [] },
+        { id: 'test-quality', status: 'pending', summary: '', checked: [] },
+        { id: 'correctness', status: 'pending', summary: '', checked: [] },
       ],
-      rows: checklistRows(cwd, 42, SPEC), findings: [], status: 'pending', createdAt: '2026-03-04T05:06:07.000Z',
+      rows: checklistRows(cwd, 42, SPEC), findings: [], dropped: [], status: 'pending', createdAt: '2026-03-04T05:06:07.000Z',
     });
     expect(record.rows.map(({ id }) => id)).toEqual(ROW_IDS);
     // Building the checklist writes no handoff and no summary.
@@ -431,7 +433,8 @@ describe('@SCN032 finalizeReview hands every finding back at once (#551 AC14, FR
     const handoff = {
       schemaVersion: 1, issue: 42, step: 'verify', phase: 'review', status: 'failed', intervention: false, summary,
       artifacts: [RECORD, SUMMARY], next: 'implement', reasonCode: 'review_findings', reviewHead: head, mockedEntryPoints: [],
-      findings: findings.map(({ id, severity, lens, files, summary: text }) => ({ id, severity, lens, files, summary: text })),
+      round: 1, convergence: { round: 1, missed: 0, classes: [], notConverging: false },
+      findings: findings.map(({ id, severity, lens, files, summary: text, class: defect, sweep, confidence }) => ({ id, severity, lens, files, summary: text, class: defect, sweep, confidence })),
     };
     expect(outcome).toEqual({ status: 1, stdout: `NMG_SDLC_HANDOFF: ${HANDOFF}\n`, stderr: '', handoff, handoffPath: HANDOFF });
     expect(readJson(cwd, HANDOFF)).toEqual(handoff);
@@ -459,13 +462,13 @@ describe('@SCN032 finalizeReview hands every finding back at once (#551 AC14, FR
       fail(record, 'DP2', 'partial');
       fail(record, 'FR2');
       // FR2 is already named by a recorded finding, so it implies no second one.
-      record.findings = [{ severity: 'major', lens: 'acceptance', files: ['src/app.js'], rows: ['FR2'], summary: 'Failure is reported late' }];
+      record.findings = [finding('F1', 'major', { rows: ['FR2'], summary: 'Failure is reported late' })];
     });
 
     const outcome = finalize(cwd);
 
     expect(outcome).toMatchObject({ status: 1, handoff: { status: 'failed', phase: 'review', reasonCode: 'review_findings', next: 'implement' } });
-    expect(outcome.handoff.findings).toEqual([
+    expect(outcome.handoff.findings).toMatchObject([
       { id: 'F1', severity: 'major', lens: 'acceptance', files: ['src/app.js'], summary: 'Failure is reported late' },
       { id: 'row:AC1', severity: 'blocking', lens: 'acceptance', files: [], summary: 'AC1 is fail: AC1 does not hold' },
       { id: 'row:DP2', severity: 'blocking', lens: 'failure-paths', files: [], summary: 'DP2 is partial: DP2 does not hold' },
@@ -500,6 +503,7 @@ describe('@SCN032 finalizeReview passes a clean review (#551 FR24)', () => {
     const handoff = {
       schemaVersion: 1, issue: 42, step: 'verify', phase: 'review', status: 'passed', intervention: false,
       summary: `Review of #42 passed at ${head.slice(0, 12)}`, artifacts: [RECORD, SUMMARY], next: 'verify', reasonCode: null, reviewHead: head, mockedEntryPoints: [],
+      round: 1, convergence: { round: 1, missed: 0, classes: [], notConverging: false },
     };
     expect(outcome).toEqual({ status: 0, stdout: `NMG_SDLC_HANDOFF: ${HANDOFF}\n`, stderr: '', handoff, handoffPath: HANDOFF });
     expect(readJson(cwd, HANDOFF)).toEqual(handoff);
@@ -711,14 +715,15 @@ describe('@SCN032 scoped re-review after a repair (#551 AC16, FR27)', () => {
     init(cwd);
     complete(cwd, (record) => {
       fail(record, 'REPAIR');
-      record.findings = [finding('F1', 'blocking', { rows: ['REPAIR'], files: ['src/app.js'], summary: 'The repair drops the old settings' })];
+      // The second round: the repair itself broke the failing row, so the finding is a regression of it (#787 AC8).
+      record.findings = [finding('F1', 'blocking', { rows: ['REPAIR'], files: ['src/app.js'], summary: 'The repair drops the old settings', origin: 'regression' })];
     });
     expect(finalize(cwd).status).toBe(1);
     commit(cwd, { 'src/app.js': 'export const app = 4;\n' }, 'fix: keep the old settings');
 
     const { record } = init(cwd);
 
-    expect(record).toMatchObject({ mode: 'scoped', previous: { headSha: second, status: 'findings' }, repairPaths: ['src/app.js'] });
+    expect(record).toMatchObject({ mode: 'scoped', round: 3, previous: { headSha: second, status: 'findings' }, repairPaths: ['src/app.js'] });
     expect(record.rows.map(({ id }) => id)).toEqual([...ROW_IDS, 'REPAIR']);
     expect(rowOf(record, 'REPAIR')).toMatchObject({ verdict: null, evidence: '', title: `Repair diff since ${second.slice(0, 12)}: src/app.js` });
     expect(record.rows.filter((row) => row.verdict === null).map(({ id }) => id)).toEqual(['REPAIR']);
@@ -803,7 +808,7 @@ describe('@SCN032 command line', () => {
     expect(started.stderr).toBe('');
     expect(started.status).toBe(0);
     expect(JSON.parse(started.stdout)).toEqual({
-      ok: true, resumed: false, record: RECORD, mode: 'full', headSha: head,
+      ok: true, resumed: false, record: RECORD, mode: 'full', round: 1, headSha: head,
       rows: checklistRows(cwd, 42, SPEC).map(({ id, kind }) => ({ id, kind, verdict: null })),
       lenses: ['acceptance', 'failure-paths', 'test-quality', 'correctness'], repairPaths: [], previousFindings: [],
     });

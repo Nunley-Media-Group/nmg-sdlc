@@ -225,6 +225,8 @@ export function fixture({ branch = '42-example', dirty = false, existingImplemen
       summary: outcome.summary ?? `${step} complete`, artifacts: outcome.artifacts ?? [],
       next: outcome.next ?? null, reasonCode: outcome.reasonCode ?? null,
       ...(outcome.phase ? { phase: outcome.phase } : {}),
+      ...(outcome.round ? { round: outcome.round } : {}),
+      ...(outcome.convergence ? { convergence: outcome.convergence } : {}),
       ...(outcome.findings ? { findings: outcome.findings } : {}),
       ...(outcome.escalation ? { escalation: outcome.escalation } : {}),
       ...(step === 'start' ? { branch: '42-example', head: git(at(), 'rev-parse', 'HEAD'),

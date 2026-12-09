@@ -5,7 +5,7 @@ export const STAGE_MODELS_PATH = 'steering/sdlc-models.json';
 export const STAGE_NAMES = Object.freeze(['start', 'implement', 'verify', 'deliver', 'repair']);
 export const TOP_LEVEL_KEYS = Object.freeze(['version', ...STAGE_NAMES]);
 /** Optional top-level entries: validated when present, never reported missing, never added by completion. */
-export const OPTIONAL_TOP_LEVEL_KEYS = Object.freeze(['selection']);
+export const OPTIONAL_TOP_LEVEL_KEYS = Object.freeze(['selection', 'review']);
 const ENTRY_KEYS = Object.freeze(['model', 'effort']);
 const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'default']);
 const MODEL_ALIASES = Object.freeze(['haiku', 'sonnet', 'opus', 'fable', 'opusplan', 'best',
@@ -25,6 +25,9 @@ export const STAGE_MODEL_DEFAULTS = Object.freeze({
 
 /** The pre-merge gate's test and surface selection call when `selection` is absent. */
 export const SELECTION_MODEL_DEFAULT = Object.freeze({ model: 'opus', effort: 'medium' });
+
+/** The verify review phase (finding every defect, #787) when `review` is absent: a higher effort than the gate phase's. */
+export const REVIEW_MODEL_DEFAULT = Object.freeze({ model: 'opus', effort: 'xhigh' });
 
 /** Earlier plugin defaults each stage no longer uses. Upgrade offers to move an entry that still holds one of these to
  * the current default; a value the project chose itself is never offered. Append here whenever a default changes. */
@@ -71,6 +74,7 @@ export function validateStageModels(value) {
     validateEntry(name, value[name], missing);
   }
   if (Object.hasOwn(value, 'selection')) validateEntry('selection', value.selection, []);
+  if (Object.hasOwn(value, 'review')) validateEntry('review', value.review, []);
   return { missing };
 }
 
@@ -96,6 +100,15 @@ export function selectionModel(config) {
   return {
     model: Object.hasOwn(entry, 'model') ? entry.model : SELECTION_MODEL_DEFAULT.model,
     effort: Object.hasOwn(entry, 'effort') ? entry.effort : SELECTION_MODEL_DEFAULT.effort,
+  };
+}
+
+/** The verify review phase's model and effort: the validated file's `review` entry, each absent field defaulted (#787). */
+export function reviewModel(config) {
+  const entry = isPlainObject(config?.review) ? config.review : {};
+  return {
+    model: Object.hasOwn(entry, 'model') ? entry.model : REVIEW_MODEL_DEFAULT.model,
+    effort: Object.hasOwn(entry, 'effort') ? entry.effort : REVIEW_MODEL_DEFAULT.effort,
   };
 }
 

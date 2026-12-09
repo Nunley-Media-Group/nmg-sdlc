@@ -1,5 +1,7 @@
-// Scenario implementations for specs/752-add-a-correctness-review-lens-that-uses-code-review/feature.gherkin:
-// the verify review's `correctness` lens runs /code-review read-only, and onboard and upgrade offer a REVIEW.md.
+// Scenario implementations for specs/752-add-a-correctness-review-lens-that-uses-code-review/feature.gherkin (SCN001-003,
+// SCN005-006 as #787 FR6 changes the REVIEW.md flow) and specs/787-find-every-review-finding-in-the-first-round/feature.gherkin
+// (SCN012): the verify review's `correctness` lens runs /code-review read-only at xhigh with every finding, and onboard and
+// upgrade offer a hydrated REVIEW.md; the review workflow and the architecture reviewer find, sweep and check what they cover.
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -68,7 +70,7 @@ function complete(cwd, edit = () => {}) {
     Object.assign(row, { verdict: 'pass', evidence: `${row.id} holds` });
     if (row.kind === 'acceptance') row.exercised = 'real_entry_point';
   }
-  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed` });
+  for (const lens of record.lenses) Object.assign(lens, { status: 'complete', summary: `${lens.id} reviewed`, checked: [`${lens.id} enumerated`] });
   edit(record);
   fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
 }
@@ -107,30 +109,36 @@ describe('@SCN003 A blocking correctness finding goes back to implement', () => 
   it('fails the handoff back to implement', () => {
     const cwd = project();
     complete(cwd, (record) => {
-      record.findings.push({ id: 'F1', severity: 'blocking', lens: 'correctness', files: ['src/app.js'], summary: 'Off-by-one drops the last widget' });
+      record.findings.push({ id: 'F1', severity: 'blocking', lens: 'correctness', files: ['src/app.js'], summary: 'Off-by-one drops the last widget',
+        class: 'a range end is excluded from the result', sweep: 'searched src/ for other range ends: none', confidence: 'high' });
     });
     expect(finalize(cwd)).toMatchObject({ handoff: { status: 'failed' } });
   });
 });
 
 describe('@SCN004 The verify workflow runs /code-review read-only', () => {
-  it('invokes code-review at medium without --fix or --comment and follows REVIEW.md', () => {
+  it('invokes code-review at xhigh with every finding, without --fix or --comment, and follows REVIEW.md', () => {
     const workflow = read('workflows/verify-code/WORKFLOW.md');
     expect(workflow).toContain('### Run the four lenses');
-    expect(workflow).toContain('`medium <diff target>`');
+    expect(workflow).toContain('`xhigh <diff target> --max-findings all`');
     expect(workflow).toContain('Never pass `--fix` or `--comment`');
     expect(workflow).toContain('`correctness` is the only lens that may be `not_run`');
     expect(workflow).toContain('`REVIEW.md`');
   });
 });
 
-describe('@SCN005 REVIEW.md is created when absent and never overwritten', () => {
-  it('creates the language-agnostic template once and leaves an existing file unchanged', () => {
+describe('@SCN005 REVIEW.md is written from a checked hydrated file when absent and never overwritten', () => {
+  /** The template with every hydrate marker filled: the file onboard and upgrade hand to `ensure --from` (#787 FR6). */
+  const hydrated = () => read('references/review-md-template.md').replace(/<!--\s*nmg-sdlc:hydrate [^>]*-->/g, 'Project text.');
+
+  it('creates the checked file once from a stack-agnostic template and leaves an existing file unchanged', () => {
     const root = tempDir();
+    const from = path.join(root, 'hydrated.md');
+    fs.writeFileSync(from, hydrated());
     expect(detectReviewMd(root)).toEqual({ path: 'REVIEW.md', status: 'absent' });
-    expect(ensureReviewMd(root)).toEqual({ path: 'REVIEW.md', status: 'created' });
+    expect(ensureReviewMd(root, { from })).toEqual({ path: 'REVIEW.md', status: 'created' });
+    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(hydrated());
     const template = fs.readFileSync(TEMPLATE_PATH, 'utf8');
-    expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe(template);
     for (const stackWord of /\b(javascript|typescript|python|java|rust|golang|ruby|npm|node|jest|react)\b/i.exec(template) ?? []) {
       throw new Error(`template names a stack: ${stackWord}`);
     }
@@ -138,17 +146,19 @@ describe('@SCN005 REVIEW.md is created when absent and never overwritten', () =>
     expect(template).toContain('`.nmg-sdlc/`');
 
     fs.writeFileSync(path.join(root, 'REVIEW.md'), 'our own rules\n');
-    expect(detectReviewMd(root).status).toBe('present');
-    expect(ensureReviewMd(root)).toEqual({ path: 'REVIEW.md', status: 'present' });
+    expect(detectReviewMd(root).status).toBe('customized');
+    expect(ensureReviewMd(root, { from })).toEqual({ path: 'REVIEW.md', status: 'present' });
     expect(fs.readFileSync(path.join(root, 'REVIEW.md'), 'utf8')).toBe('our own rules\n');
   });
 
   it('prints JSON from the command line and rejects an unknown command', () => {
     const root = tempDir();
+    const from = path.join(root, 'hydrated.md');
+    fs.writeFileSync(from, hydrated());
     const out = [];
     const err = [];
     const io = { stdout: { write: (text) => out.push(text) }, stderr: { write: (text) => err.push(text) } };
-    expect(runCli(['ensure', '--root', root], io)).toBe(0);
+    expect(runCli(['ensure', '--from', from, '--root', root], io)).toBe(0);
     expect(JSON.parse(out.join(''))).toEqual({ ok: true, path: 'REVIEW.md', status: 'created' });
     expect(runCli(['overwrite', '--root', root], io)).toBe(2);
     expect(err.join('')).toContain('Usage');
@@ -160,10 +170,35 @@ describe('@SCN006 Onboard and upgrade offer REVIEW.md', () => {
     const onboard = read('workflows/onboard-project/WORKFLOW.md');
     const upgrade = read('workflows/upgrade-project/WORKFLOW.md');
     expect(onboard).toContain('scripts/sdlc-review-md.mjs detect --root .');
-    expect(onboard).toContain('scripts/sdlc-review-md.mjs ensure --root .');
+    expect(onboard).toContain('scripts/sdlc-review-md.mjs ensure --from .nmg-sdlc/plans/REVIEW.md --root .');
     expect(onboard).toContain('An existing `REVIEW.md` is the project\'s own and is never changed');
     expect(upgrade).toContain('scripts/sdlc-review-md.mjs" detect --root .');
-    expect(upgrade).toContain('"<plugin-root>/scripts/sdlc-review-md.mjs","ensure","--root","."');
-    expect(upgrade).toContain('never overwritten or edited');
+    expect(upgrade).toContain('"<plugin-root>/scripts/sdlc-review-md.mjs","ensure","--from",".nmg-sdlc/plans/REVIEW.md","--root","."');
+    expect(upgrade).toContain('A customized file is never overwritten');
+  });
+});
+
+describe('@SCN012 The verify workflow finds, sweeps and does not sample', () => {
+  it('invokes /code-review at xhigh for every finding, finds before verifying, records checked and sweeps each class', () => {
+    const workflow = read('workflows/verify-code/WORKFLOW.md');
+    const agent = read('agents/architecture-reviewer.md');
+    expect(workflow).toContain('`xhigh <diff target> --max-findings all`');
+    expect(workflow).toContain('**Find, then verify.** Each lens reports every defect it finds');
+    expect(workflow).toContain('confirms it or drops it, recording the reason for each drop under `dropped`');
+    expect(workflow).toContain('**Each lens enumerates what it checked.**');
+    expect(workflow).toContain('Before a lens is `complete`, its `checked` list names what it covered');
+    expect(workflow).toContain('**Every class is swept for siblings.**');
+    expect(workflow).toContain('**Name a design that holds by construction.**');
+    expect(workflow).toContain('**A re-review checks the repair.**');
+    expect(agent).toContain('`/code-review xhigh --max-findings all`');
+    expect(agent).toContain('finds every defect before a separate verification pass');
+    expect(agent).toContain('sweeps each defect\'s class for siblings');
+  });
+
+  it('applies REVIEW.md to all four lenses and never lets it shorten the record', () => {
+    const workflow = read('workflows/verify-code/WORKFLOW.md');
+    expect(workflow).toContain('**REVIEW.md applies to every lens.**');
+    expect(workflow).toContain('all four lenses apply its Important definition, its always-check rules and its evidence rules');
+    expect(workflow).toContain('never shorten the review record or relax a spec row');
   });
 });

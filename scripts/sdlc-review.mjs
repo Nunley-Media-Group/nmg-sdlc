@@ -23,6 +23,15 @@ export const REVIEW_LENSES = Object.freeze(['acceptance', 'failure-paths', 'test
 export const OPTIONAL_LENSES = Object.freeze(['correctness']);
 export const REVIEW_VERDICTS = Object.freeze(['pass', 'fail', 'partial', 'not_applicable']);
 export const REVIEW_SEVERITIES = Object.freeze(['blocking', 'major', 'minor', 'info']);
+/** How a confirmed finding was reached in a re-review (#787): `unfixed` is an earlier finding the repair left in place,
+ * `regression` a defect the repair diff introduced, `missed` a defect present at the earlier reviewed head that no
+ * earlier round named. */
+export const FINDING_ORIGINS = Object.freeze(['unfixed', 'regression', 'missed']);
+/** `fix` repairs each instance; `redesign` replaces an approach that cannot close its class by listing cases (#787). */
+export const FINDING_REMEDIES = Object.freeze(['fix', 'redesign']);
+export const FINDING_CONFIDENCE = Object.freeze(['high', 'medium', 'low']);
+/** The review round at which a review still returning findings stops the run: the repair has not converged (#787). */
+export const MAX_REVIEW_ROUNDS = 4;
 export const EXERCISED = Object.freeze(['real_entry_point', 'mocked', 'not_exercisable']);
 const ROW_KINDS = Object.freeze(['acceptance', 'requirement', 'design-path', 'consumer', 'repair', 'integrated-spec']);
 const FAILING_VERDICTS = ['fail', 'partial'];
@@ -35,6 +44,17 @@ function defaultRun(command, args, options = {}) {
 }
 function ok(result) { return result && !result.error && result.status === 0; }
 function lines(result) { return String(result?.stdout ?? '').split(/\r?\n/).filter(Boolean); }
+const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0;
+const checkedList = (value) => Array.isArray(value) && value.length > 0 && value.every(nonEmpty);
+/** The distinct classes of a round's findings, in the order they were recorded. */
+function classesOf(findings) {
+  return [...new Set((findings ?? []).map((finding) => finding?.class).filter(nonEmpty))];
+}
+/** `round` counts the hand-backs of one line of reviews; `missed` counts what an earlier round did not name (#787). */
+function convergenceOf(round, findings) {
+  const missed = findings.filter((finding) => finding.origin === 'missed');
+  return { round, missed: missed.length, classes: classesOf(missed), notConverging: round >= 2 && missed.length > 0 };
+}
 
 export function reviewRecordPath(issue) { return `.nmg-sdlc/verification/${issue}-review.json`; }
 export function reviewSummaryPath(issue) { return `.nmg-sdlc/verification/${issue}-review.md`; }
@@ -189,9 +209,9 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
   const reviewedPaths = changedSince(cwd, run, baseRef);
   const record = {
     schemaVersion: 1, issue, specPath, headSha, baseRef: base, mode: 'full', previous: null,
-    reviewedPaths, repairPaths: [], previousFindings: [],
-    lenses: REVIEW_LENSES.map((id) => ({ id, status: 'pending', summary: '' })),
-    rows, findings: [], status: 'pending', createdAt: now().toISOString(),
+    round: 1, priorClasses: [], reviewedPaths, repairPaths: [], previousFindings: [],
+    lenses: REVIEW_LENSES.map((id) => ({ id, status: 'pending', summary: '', checked: [] })),
+    rows, findings: [], dropped: [], status: 'pending', createdAt: now().toISOString(),
   };
   const finalized = previous && ['passed', 'findings'].includes(previous.status) && previous.specPath === specPath
     && SHA.test(previous.headSha ?? '') && previous.headSha !== headSha
@@ -202,6 +222,11 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     record.previous = { headSha: previous.headSha, status: previous.status };
     record.repairPaths = repairPaths ?? [];
     record.previousFindings = previous.findings;
+    // A review opened after findings is the next round; a review after a passed one starts round 1. An earlier record
+    // without `round` counts as round 1 (#787 AC8, AC15).
+    const handedBack = previous.status === 'findings';
+    record.round = handedBack ? (previous.round ?? 1) + 1 : 1;
+    record.priorClasses = handedBack ? [...(previous.priorClasses ?? []), { round: previous.round ?? 1, classes: classesOf(previous.findings) }] : [];
     if (scope.scoped) {
       // Rows a prior finding named, and rows that did not pass, are checked again; the rest keep their verdicts.
       const recheck = new Set(previous.findings.flatMap((finding) => finding.rows ?? []));
@@ -234,14 +259,36 @@ function unevaluated(record, required) {
   if (!record.rows.some((row) => row?.kind === 'design-path')) gaps.push('design-path (no row)');
   for (const id of REVIEW_LENSES) {
     const lens = record.lenses.find((entry) => entry?.id === id);
-    if (lens?.status === 'complete') continue;
+    if (lens?.status === 'complete') {
+      // A complete lens says what it checked: an empty list is no evidence the lens ran (#787 AC4).
+      if (!checkedList(lens.checked)) gaps.push(`lens:${id} (checked is empty)`);
+      continue;
+    }
     if (OPTIONAL_LENSES.includes(id) && lens?.status === 'not_run' && typeof lens.summary === 'string' && lens.summary.trim()) continue;
     gaps.push(`lens:${id} (${OPTIONAL_LENSES.includes(id) && lens?.status === 'not_run' ? 'not_run needs a summary saying why' : 'not complete'})`);
   }
+  if (record.dropped !== undefined && !Array.isArray(record.dropped)) gaps.push('dropped (must be a list)');
+  // A refuted lead names its lens and the reason it was dropped, so no lead disappears without one (#787 AC1).
+  (Array.isArray(record.dropped) ? record.dropped : []).forEach((lead, index) => {
+    if (!lead || !REVIEW_LENSES.includes(lead.lens) || !nonEmpty(lead.summary) || !nonEmpty(lead.reason)) gaps.push(`dropped ${index + 1} (needs lens, summary and reason)`);
+  });
+  const round = record.round ?? 1;
   record.findings.forEach((finding, index) => {
+    const name = finding?.id ?? index + 1;
     if (!finding || typeof finding.summary !== 'string' || !finding.summary.trim() || !REVIEW_SEVERITIES.includes(finding.severity)
       || !REVIEW_LENSES.includes(finding.lens) || !Array.isArray(finding.files) || !finding.files.every((file) => typeof file === 'string' && file)) {
-      gaps.push(`finding ${finding?.id ?? index + 1} (needs summary, severity, lens and files)`);
+      gaps.push(`finding ${name} (needs summary, severity, lens and files)`);
+      return;
+    }
+    // An info note needs only the current fields; every other finding says its class, sweep and confidence (#787 AC2).
+    if (finding.severity === 'info') return;
+    if (!nonEmpty(finding.class) || !nonEmpty(finding.sweep) || !FINDING_CONFIDENCE.includes(finding.confidence)) {
+      gaps.push(`finding ${name} (needs class, sweep and confidence)`);
+    }
+    if (finding.remedy !== undefined && !FINDING_REMEDIES.includes(finding.remedy)) gaps.push(`finding ${name} (remedy must be fix or redesign)`);
+    // From round 2 every finding says whether the repair left it, reintroduced it, or missed it (#787 AC8).
+    if (!FINDING_ORIGINS.includes(finding.origin) && (round >= 2 || finding.origin !== undefined)) {
+      gaps.push(`finding ${name} (needs origin: unfixed, regression or missed)`);
     }
   });
   return gaps;
@@ -262,6 +309,7 @@ function summaryMarkdown(record, findings) {
   return [
     `# Review checklist for #${record.issue}`, '',
     `**Reviewed head**: ${record.headSha}`,
+    `**Round**: ${record.round ?? 1}`,
     `**Mode**: ${record.mode}${record.previous ? ` (previous review at ${record.previous.headSha}: ${record.previous.status})` : ''}`,
     `**Result**: ${record.status}`, '',
     '| Row | Kind | Verdict | Exercised | Evidence |', '|-----|------|---------|-----------|----------|',
@@ -272,7 +320,15 @@ function summaryMarkdown(record, findings) {
     ...(findings.length ? findings.map((finding) => `- **${finding.id}** [${finding.severity}, ${finding.lens}] ${cell(finding.summary)}${finding.files.length ? ` (files: ${finding.files.join(', ')})` : ''}`) : ['None.']),
     '', '## Criteria whose tests mock the path under test', '',
     mocked.length ? mocked.map((id) => `- ${id}`).join('\n') : 'None.', '',
+    '## Dropped leads', '',
+    ...((record.dropped ?? []).length ? record.dropped.map((lead) => `- [${lead.lens}] ${cell(lead.summary)} — ${cell(lead.reason)}`) : ['None.']),
+    '',
   ].join('\n');
+}
+
+/** The finding fields a repair needs: its class, sweep, confidence, origin and remedy, beside the finding itself (#787). */
+function handoffFinding({ id, severity, lens, files, summary, class: defect, sweep, confidence, origin, remedy }) {
+  return { id, severity, lens, files, summary, class: defect, sweep, confidence, origin, remedy };
 }
 
 function reviewHandoff(issue, status, summary, fields) {
@@ -305,6 +361,12 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const returned = failing ? findings : findings.filter((finding) => finding.severity !== 'info');
   const blocking = findings.filter((finding) => finding.severity === 'blocking');
   const mocked = record.rows.filter((row) => row.exercised === 'mocked').map((row) => row.id);
+  const round = record.round ?? 1;
+  const convergence = convergenceOf(round, findings);
+  // A review that keeps finding defects no earlier round named tells the repair to change approach, not to patch again (#787 AC9).
+  const repairNote = convergence.notConverging
+    ? `The repair must replace the approach for each missed class (${convergence.classes.join('; ') || 'none named'}) with one that holds by construction, fix every instance of each class, and add an always-check rule for each class to the project's REVIEW.md. `
+    : '';
   record.status = returned.length ? 'findings' : 'passed';
   record.mockedEntryPoints = mocked;
   record.finalizedAt = now().toISOString();
@@ -312,10 +374,10 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   writeJson(cwd, reviewSummaryPath(issue), summaryMarkdown(record, findings));
   const listed = findings.map((finding) => `${finding.id} [${finding.severity}] ${finding.summary}`).join('; ').slice(0, 6000);
   const handoff = returned.length
-    ? reviewHandoff(issue, 'failed', `Review of #${issue} at ${record.headSha.slice(0, 12)} found ${findings.length} finding(s), ${blocking.length} blocking, with no validation run: ${listed}`,
-      { reviewHead: record.headSha, mockedEntryPoints: mocked, findings: findings.map(({ id, severity, lens, files, summary }) => ({ id, severity, lens, files, summary })) })
+    ? reviewHandoff(issue, 'failed', `${repairNote}Review of #${issue} at ${record.headSha.slice(0, 12)} found ${findings.length} finding(s), ${blocking.length} blocking, with no validation run: ${listed}`,
+      { reviewHead: record.headSha, mockedEntryPoints: mocked, round, convergence, findings: findings.map(handoffFinding) })
     : reviewHandoff(issue, 'passed', `Review of #${issue} passed at ${record.headSha.slice(0, 12)}${findings.length ? ` with ${findings.length} non-blocking finding(s): ${listed}` : ''}${mocked.length ? `; criteria tested through mocks: ${mocked.join(', ')}` : ''}`,
-      { reviewHead: record.headSha, mockedEntryPoints: mocked });
+      { reviewHead: record.headSha, mockedEntryPoints: mocked, round, convergence });
   const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
   const absolute = join(cwd, handoffPath);
   if (existsSync(absolute) && (lstatSync(absolute).isSymbolicLink() || !lstatSync(absolute).isFile())) return refuse('handoff_target_unsafe', {});
@@ -356,7 +418,7 @@ function runCli(argv = process.argv.slice(2)) {
   try {
     if (options.command === 'init') {
       const { record, resumed } = initReview(options);
-      process.stdout.write(`${JSON.stringify({ ok: true, resumed, record: reviewRecordPath(options.issue), mode: record.mode,
+      process.stdout.write(`${JSON.stringify({ ok: true, resumed, record: reviewRecordPath(options.issue), mode: record.mode, round: record.round ?? 1,
         headSha: record.headSha, rows: record.rows.map(({ id, kind, verdict, carried }) => ({ id, kind, verdict, ...(carried ? { carried } : {}) })),
         lenses: REVIEW_LENSES, repairPaths: record.repairPaths, previousFindings: record.previousFindings,
         ...(record.scopeEscape?.length ? { fullReviewBecause: record.scopeEscape } : {}) }, null, 2)}\n`);
