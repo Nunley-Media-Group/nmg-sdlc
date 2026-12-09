@@ -820,6 +820,8 @@ describe('a finished worker\'s exited background commands (#574)', () => {
 
 describe('a review handed back for repair in place (#791)', () => {
   const FINDING = { id: 'F1', severity: 'minor', lens: 'acceptance', files: ['helper.py'], summary: 'Unused helper import' };
+  // An `info` note beside it names no files and is not marked for repair in place; it does not stop the settled review.
+  const NOTE = { id: 'F2', severity: 'info', lens: 'architecture', files: [], summary: 'A note with no files' };
   const stagesOf = (f) => f.state.prompts.map(({ name, prompt }) => {
     const step = name.split('-')[1];
     return step !== 'verify' ? step : prompt.includes('Verify phase: gate.') ? 'gate' : 'review';
@@ -828,7 +830,7 @@ describe('a review handed back for repair in place (#791)', () => {
   function writeReviewRecord(f, headSha, status) {
     fs.mkdirSync(path.join(f.root, '.nmg-sdlc/verification'), { recursive: true });
     fs.writeFileSync(path.join(f.root, '.nmg-sdlc/verification/42-review.json'), JSON.stringify({ schemaVersion: 1, issue: 42,
-      specPath: 'specs/42-example', headSha, mode: 'full', rows: [], findings: [FINDING], lenses: [], status, repairInPlace: ['F1'] }));
+      specPath: 'specs/42-example', headSha, mode: 'full', rows: [], findings: [FINDING, NOTE], lenses: [], status, repairInPlace: ['F1'] }));
   }
   // The runtime directory is git-ignored in a real checkout, so a settled review sees a clean branch.
   const ignoreRuntime = (f) => fs.appendFileSync(path.join(f.root, '.git/info/exclude'), '.nmg-sdlc/\n');

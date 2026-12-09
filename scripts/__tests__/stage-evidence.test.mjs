@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EVIDENCE_MARKER, readStageEvidence, sharedStateMode, writeStageEvidence } from '../sdlc-remote-coordination.mjs';
 import { restoredReviewRecord } from '../sdlc-review.mjs';
-import { fixture, git as fixtureGit, phasedWorker, result } from '../__fixtures__/sdlc-execute-fixture.mjs';
+import { env as fixtureEnv, fixture, git as fixtureGit, phasedWorker, result } from '../__fixtures__/sdlc-execute-fixture.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HEAD = 'c'.repeat(40);
@@ -220,9 +220,27 @@ describe('@SCN004 (#791) An unreadable evidence read does not stop the run', () 
 });
 
 describe('@SCN005 (#791) A local run writes no evidence', () => {
-  it('keeps the github guard on writing and adds only reading to local mode', () => {
-    expect(sharedStateMode({})).toBe('local');
-    const source = fs.readFileSync(path.join(repoRoot, 'scripts/sdlc-execute.mjs'), 'utf8');
-    expect(source).toMatch(/const saveEvidence = \(at, stage, status, head, reviewedHead = null\) => \{\n\s+if \(sharedStateMode\(env\) !== 'github'\) return;/);
+  it('reads the issue evidence but posts and edits no comment when a review passes in local mode', () => {
+    const f = fixture();
+    expect(sharedStateMode(fixtureEnv)).toBe('local');
+    const comments = { reads: 0, writes: [] };
+    const run = (command, args, options = {}) => {
+      if (command === 'git' && args.join(' ') === 'remote get-url origin') return result('https://github.com/example/controller.git\n');
+      if (command === 'gh' && args[0] === 'api' && args.at(-1) === 'user') return result({ login: 'me' });
+      if (command === 'gh' && args[0] === 'api' && args.some((arg) => /^repos\/example\/controller\/issues\/(?:42\/)?comments/.test(arg))) {
+        const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET';
+        if (method === 'GET') { comments.reads += 1; return result([]); }
+        comments.writes.push(method);
+        return result({ id: 1, body: '', user: { login: 'me' } });
+      }
+      return f.run(command, args, options);
+    };
+    f.setWorker(phasedWorker());
+
+    const outcome = f.execute('#42', { run });
+
+    expect(outcome.stdout).toContain('#42: review passed');
+    expect(comments.reads).toBeGreaterThan(0);
+    expect(comments.writes).toEqual([]);
   });
 });

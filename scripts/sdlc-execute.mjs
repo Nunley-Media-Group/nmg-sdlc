@@ -467,9 +467,11 @@ export function minorFindingsRepaired(cwd, run, record, head) {
   if (!SHA.test(record.headSha ?? '') || record.headSha === head) return false;
   let findings;
   try { findings = reviewFindings(record); } catch { return false; }
-  // A finding deferred to a follow-up issue is not repaired on this branch, so it is outside the repair (#791).
+  // A review marked for repair in place repairs only the findings finalize listed there; an `info` note is not one
+  // of them and need not name files. A finding deferred to a follow-up issue is not repaired on this branch (#791).
   const deferred = new Set((record.deferred ?? []).map((entry) => entry.id));
-  const open = findings.filter((finding) => !deferred.has(finding.id));
+  const marked = Array.isArray(record.repairInPlace) ? new Set(record.repairInPlace) : null;
+  const open = findings.filter((finding) => !deferred.has(finding.id) && (!marked || marked.has(finding.id)));
   if (!open.length || open.some((finding) => !['minor', 'info'].includes(finding.severity) || !finding.files?.length)) return false;
   if (!succeeded(run('git', ['merge-base', '--is-ancestor', record.headSha, 'HEAD'], { cwd }))) return false;
   const repair = repairPathsSince(cwd, run, record.headSha);

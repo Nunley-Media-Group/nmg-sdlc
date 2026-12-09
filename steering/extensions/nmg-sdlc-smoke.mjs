@@ -48,7 +48,8 @@ const TERMINAL_HEAD_ADVANCE = Object.freeze({
 // timeline longer than REST_TIMELINE_PAGES pages is unreadable, as a GraphQL page with more references was.
 const REST_PAGE = 100;
 const REST_TIMELINE_PAGES = 5;
-const CLOSING_KEYWORD = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:([\w.-]+)\/([\w.-]+))?#(\d+)\b/gi;
+// A closing keyword names the issue as `#N`, `owner/repo#N` or its full issue URL, as GitHub reads a pull request body.
+const CLOSING_KEYWORD = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/|(?:([\w.-]+)\/([\w.-]+))?#)(\d+)\b/gi;
 
 function envelope(status, summary, identity, evidence = []) {
   return { schemaVersion: 1, status, summary, identity, evidence };
@@ -181,13 +182,15 @@ function resolveQueue(config, env) {
 }
 
 function namesClosedIssue(body, issue) {
-  return [...String(body ?? "").matchAll(CLOSING_KEYWORD)].some((match) => Number(match[3]) === issue
-    && (!match[1] || `${match[1]}/${match[2]}`.toLowerCase() === SMOKE_SLUG.toLowerCase()));
+  return [...String(body ?? "").matchAll(CLOSING_KEYWORD)].some((match) => {
+    const owner = match[1] ?? match[3];
+    return Number(match[5]) === issue && (!owner || `${owner}/${match[2] ?? match[4]}`.toLowerCase() === SMOKE_SLUG.toLowerCase());
+  });
 }
 
 /**
  * The state and closing pull requests of a smoke issue, read through `gh api` (#791). A closing pull request is a
- * cross-referenced or connected timeline event from a pull request in the smoke repository whose body closes the issue,
+ * cross-referenced timeline event from a pull request in the smoke repository whose body closes the issue,
  * and its head comes from the pull request itself. Returns `{ environmental, evidence, proof }`: `proof` is
  * `{ state, url, pullRequests: [{ number, url, state, headRefOid }] }`, or null when a read failed or was truncated;
  * `environmental` names a cancelled, lost or unlaunchable read.
@@ -220,7 +223,8 @@ async function closingIssueProof(executeCommand, { cwd, env, signal }, issue) {
   const closing = new Set();
   for (const event of events) {
     const source = event?.source?.issue;
-    if (!["cross-referenced", "connected"].includes(event?.event) || !source?.pull_request) continue;
+    // Only a `cross-referenced` event names its source pull request; `connected` and `closed` events carry none.
+    if (event?.event !== "cross-referenced" || !source?.pull_request) continue;
     if (String(source.repository?.full_name ?? "").toLowerCase() !== SMOKE_SLUG.toLowerCase()) continue;
     if (namesClosedIssue(source.body, issue)) closing.add(source.number);
   }

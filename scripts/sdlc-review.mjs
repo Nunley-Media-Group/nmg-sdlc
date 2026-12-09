@@ -365,6 +365,27 @@ function originRepository(cwd, run) {
 }
 
 /**
+ * Names the follow-up issues a refused settle was given in the summary of the failed review handoff `finalize` wrote,
+ * which the controller hands to implement as the `review_findings` evidence: the issues stay open, and implement, which
+ * repairs those findings anyway, can name them to be closed (#791). Any other handoff is left as it is.
+ */
+function recordFollowUps(cwd, issue, followUps, reason) {
+  const filed = followUps.filter(({ url }) => /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/.test(String(url)));
+  if (!filed.length) return;
+  const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
+  const absolute = join(cwd, handoffPath);
+  try {
+    if (!existsSync(absolute) || lstatSync(absolute).isSymbolicLink() || !lstatSync(absolute).isFile()) return;
+    const handoff = JSON.parse(readFileSync(absolute, 'utf8'));
+    if (handoff?.issue !== issue || handoff.status !== 'failed' || handoff.reasonCode !== 'review_findings') return;
+    const named = filed.map(({ id, url }) => `${id} ${url}`).join(', ');
+    if (typeof handoff.summary !== 'string' || handoff.summary.includes(named)) return;
+    handoff.summary = `${handoff.summary}; settle refused (${reason}); follow-up issues filed and still open: ${named}`;
+    writeJson(cwd, handoffPath, handoff);
+  } catch { /* an unreadable handoff is left for the controller to report */ }
+}
+
+/**
  * Closes a review that was handed back for repair in place (#791). Refuses with `review_settle_refused`, leaving the
  * failed handoff as it is, unless the review was marked for repair in place and finalized at an ancestor of HEAD; the
  * repair changed a file of every finding it did not defer; the repair stays inside the files of the findings it
@@ -373,8 +394,11 @@ function originRepository(cwd, run) {
  */
 export function settleReview({ issue, spec, followUps = [], cwd = process.cwd(), run = defaultRun, now = () => new Date() } = {}) {
   const specPath = String(spec ?? '').split('\\').join('/').replace(/\/$/, '');
-  const refuse = (reason, detail = {}) => ({ status: 1, handoff: null, stderr: '',
-    stdout: `NMG_SDLC_REVIEW_REFUSED: ${JSON.stringify({ issue, reasonCode: 'review_settle_refused', reason, ...detail })}\n` });
+  const refuse = (reason, detail = {}) => {
+    recordFollowUps(cwd, issue, followUps, reason);
+    return { status: 1, handoff: null, stderr: '',
+      stdout: `NMG_SDLC_REVIEW_REFUSED: ${JSON.stringify({ issue, reasonCode: 'review_settle_refused', reason, ...detail })}\n` };
+  };
   const specDir = resolveSpecDir(cwd, issue);
   if (specDir !== resolve(cwd, specPath) || !isSpecApproved(specDir, issue)) return refuse('spec_not_approved');
   const record = readReview(cwd, issue);
@@ -399,7 +423,8 @@ export function settleReview({ issue, spec, followUps = [], cwd = process.cwd(),
   if (!repair) return refuse('repair_unreadable');
   const repaired = inPlace.filter((finding) => !deferred.has(finding.id));
   // A finding that is not deferred must have been repaired: the repair changed at least one of its files.
-  const unrepaired = repaired.filter((finding) => !finding.files.some((file) => repair.includes(file)));
+  // Matched as the scope check is, so a finding that names a directory or a glob is repaired by a file inside it.
+  const unrepaired = repaired.filter((finding) => declaredOverlap(repair, finding.files).length === 0);
   if (unrepaired.length) return refuse('finding_unrepaired', { findings: unrepaired.map((finding) => finding.id) });
   // The repair stays inside the files of the findings it repaired; a repair that repaired no finding is not in place.
   const outside = repaired.length ? repairScope({ ...record, findings: repaired }, repair).outside : repair;

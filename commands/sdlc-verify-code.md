@@ -142,8 +142,8 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/sdlc-review.mjs" settle --issue N --spec spe
 The outcomes:
 
 - A passed handoff with `next: "verify"` — the controller prints `#N: minor review findings repaired in place; review not repeated` and dispatches the gate at the head that merges. The gate runs the pre-merge validations there, carrying only the results whose dependencies did not change, exactly as for any other head.
-- `NMG_SDLC_REVIEW_REFUSED` with `reasonCode: "review_settle_refused"` — settle leaves the failed handoff from `finalize` in place and names a `reason`. Print that handoff's `NMG_SDLC_HANDOFF:` line and stop: the controller sends the branch back to implement with `review_findings`. Any follow-up issue you filed stays open; name it in the handoff summary so it can be closed.
-- Any repair, publication or follow-up step that fails before settle — print the failed handoff's line and stop, the same hand-back.
+- `NMG_SDLC_REVIEW_REFUSED` with `reasonCode: "review_settle_refused"` — settle leaves the failed handoff from `finalize` in place and names a `reason`, adding each `--follow-up` it was given to that handoff's summary. Print that handoff's `NMG_SDLC_HANDOFF:` line and stop: the controller sends the branch back to implement with `review_findings`, and the summary is the evidence implement receives, so a follow-up issue you filed reaches implement and can be closed once it repairs that finding. Do not edit the handoff yourself.
+- Any repair or publication step that fails before settle — when you already filed a follow-up issue, still run settle with its `--follow-up` so the issue is recorded; settle then refuses. Otherwise print the failed handoff's line and stop. Either way the branch goes back to implement, the same hand-back.
 
 ## Phase 2: Gate
 

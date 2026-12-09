@@ -2038,6 +2038,23 @@ describe('@SCN014 the smoke provider reads GitHub over REST only (#791)', () => 
     expect(routes.some((route) => route.startsWith('repos/Nunley-Media-Group/nmg-sdlc-smoke/issues/7/timeline'))).toBe(true);
     expect(routes).toContain('repos/Nunley-Media-Group/nmg-sdlc-smoke/pulls/7');
   });
+
+  it('finds a pull request that closes the issue by its full URL, and skips timeline events that name no pull request', async () => {
+    const fixture = harness({
+      config: { issues: [7] },
+      override: (program, args) => {
+        if (program !== 'gh' || !/\/issues\/7\/timeline/.test(args[1] ?? '') || !fixture.calls.some(isDelivery)) return null;
+        return result(0, JSON.stringify([
+          { event: 'connected' },
+          { event: 'closed', commit_id: 'b'.repeat(40) },
+          { event: 'cross-referenced', source: { issue: { number: 7, pull_request: {}, html_url: `${SMOKE_PR}/7`,
+            body: 'Closes https://github.com/Nunley-Media-Group/nmg-sdlc-smoke/issues/7', repository: { full_name: 'Nunley-Media-Group/nmg-sdlc-smoke' } } } },
+        ]));
+      },
+    });
+
+    await expect(fixture.provider(fixture.request)).resolves.toMatchObject({ status: 'passed' });
+  });
 });
 
 describe('@SCN014 a REST read the environment cuts short is incomplete, never failed or passed (#791)', () => {

@@ -932,6 +932,14 @@ describe('@SCN008 settleReview passes a pushed repair inside the findings\' file
       .toContain(`## Settled\n\n- Settled head: ${repaired}\n- Repaired in place: F1\n- Repair paths: src/app.js\n`);
     expect(git(repo.cwd, 'status', '--porcelain')).toBe('');
   });
+
+  it('counts a finding that names a directory as repaired by a change to a file inside it', () => {
+    const repo = handedBack([finding('F1', 'minor', { files: ['src/'] })]);
+    const repaired = commit(repo.cwd, { 'src/app.js': 'export const app = 3;\n' }, 'fix: tidy the widget save (#42)');
+    pushed(repo.cwd);
+
+    expect(settle(repo.cwd)).toMatchObject({ status: 0, handoff: { status: 'passed', next: 'verify', settledHead: repaired } });
+  });
 });
 
 describe('@SCN009 settleReview refuses a repair outside the findings\' files (#791)', () => {
@@ -977,6 +985,18 @@ describe('@SCN010 settleReview refuses an unpushed repair or a finding left neit
 
     expect(refusal(settle(repo.cwd))).toEqual({ issue: 42, reasonCode: 'review_settle_refused', reason: 'finding_unrepaired', findings: ['F2'] });
     expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
+  });
+
+  it('names a follow-up issue it was given in the failed handoff it leaves for implement, once', () => {
+    const repo = handedBack([finding('F1', 'minor'), finding('F2', 'minor', { files: ['src/util.js'] })]);
+    const failed = readJson(repo.cwd, HANDOFF);
+    pushed(repo.cwd);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(refusal(settle(repo.cwd, { followUps: [{ id: 'F1', url: FOLLOW_UP }] }))).toMatchObject({ reason: 'finding_unrepaired', findings: ['F2'] });
+    }
+    expect(readJson(repo.cwd, HANDOFF)).toEqual({ ...failed,
+      summary: `${failed.summary}; settle refused (finding_unrepaired); follow-up issues filed and still open: F1 ${FOLLOW_UP}` });
   });
 });
 
