@@ -351,7 +351,7 @@ A gate rerun at an unchanged head reuses the results that passed (`reused` in th
 
 This repository's lists differ from the #584 design in three places:
 
-- `fallbackPaths` adds `src/*.d.mts`. The type declarations feed only `tsc` checks of `hooks/register.ts`, which no Jest test exercises, so the selection call names the tests that read the changed declarations.
+- `fallbackPaths` adds `src/*.d.mts`. The type declarations feed only `tsc` checks of `hooks/register.ts`, which no Jest test exercises, so the selection call names the tests that read the changed declarations. It also adds `scripts/jest-child-process-probe.cjs`, the Jest setup file of the per-test coverage command (#778): Jest leaves setup files out of coverage, and the file shapes every coverage run, so the selection call names the tests that exercise it.
 - `coveragePaths` adds `scripts/__tests__/**`. Test files are executable code the coverage report never records as covered lines; in a gate run a changed test file is accounted for only when it is selected.
 - `package.json` and `.claude-plugin/plugin.json` move from `fallbackPaths` to `docPaths`, and `.claude-plugin/**` leaves `fallbackPaths` (owner decision), so the version commit delivery prepares at the queue head no longer forces the whole suite and every smoke surface. `.claude-plugin/plugin.json` stays a `plugin-host` source (every tracked plugin file maps to a surface), but a doc path requires no surface, so a docs-only change, the version commit included, may select nothing. `project-selection.md` tells the selection call to select the tests that read the changed field and the `plugin-host` surface when either manifest changes beyond its `version` field.
 

@@ -599,7 +599,8 @@
       "scripts/package-lock.json",
       "steering/manifest.json",
       "steering/extensions/**",
-      "src/*.d.mts"
+      "src/*.d.mts",
+      "scripts/jest-child-process-probe.cjs"
     ],
     "coveragePaths": [
       "src/**/*.mjs",

@@ -37,7 +37,7 @@ describe('@SCN013 This repository adopts scoped verification', () => {
     expect(runtime.validations.find((validation) => validation.id === 'repository.tests')).toMatchObject({ tier: 'change', selection: true });
     expect(runtime.selection.docPaths).toEqual(expect.arrayContaining(['README.md', 'CHANGELOG.md', 'specs/**']));
     expect(runtime.selection.fallbackPaths).toEqual(['hooks/**', 'tsconfig.json', '.gitignore', 'scripts/package.json', 'scripts/package-lock.json',
-      'steering/manifest.json', 'steering/extensions/**', 'src/*.d.mts']);
+      'steering/manifest.json', 'steering/extensions/**', 'src/*.d.mts', 'scripts/jest-child-process-probe.cjs']);
     // Delivery's version commit changes only doc paths, so it forces no full run and requires no surface.
     expect(runtime.selection.docPaths).toEqual(expect.arrayContaining(['VERSION', 'CHANGELOG.md', 'package.json', '.claude-plugin/plugin.json']));
     expect(requiredSurfaces(runtime.surfaces, ['VERSION', 'CHANGELOG.md', 'package.json', '.claude-plugin/plugin.json'], runtime.selection.docPaths)).toEqual([]);
