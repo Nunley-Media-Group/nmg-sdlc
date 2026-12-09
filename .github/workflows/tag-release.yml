@@ -1,0 +1,45 @@
+name: Tag Release
+
+# Creates the vX.Y.Z tag for the current VERSION on the commit that last changed VERSION
+# (the `chore: release vX.Y.Z` commit), so a release never depends on pushing a tag by hand.
+# Idempotent: an existing tag is left as it is.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag the released version
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out nmg-sdlc
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create the release tag when missing
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          tag="v${version}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null; then
+            echo "${tag} already exists"
+            exit 0
+          fi
+          commit="$(git log -1 --format=%H -- VERSION)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${tag}" -m "${tag}" "${commit}"
+          git push origin "refs/tags/${tag}"
+          echo "Tagged ${tag} at ${commit}"

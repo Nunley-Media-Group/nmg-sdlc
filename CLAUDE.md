@@ -25,14 +25,14 @@ VERSION                       # Version source (kept in sync with package.json a
 changes/                      # Changelog fragments, one per delivered issue (changes/<N>.md)
 CHANGELOG.md                  # Released history, assembled from the fragments by scripts/sdlc-release.mjs
 README.md                     # Public docs: workflow, installation, commands reference
-.github/workflows/            # CI including contribution gate
+.github/workflows/            # CI: contribution gate, marketplace sync, release tagging
 ```
 
 Runtime state lives in the git-ignored `.nmg-sdlc/` directory of the project being worked on (handoffs, verification results, plans). It is never committed.
 
 ## Version Bumping
 
-Issue branches never bump the version. `node scripts/sdlc-release.mjs` cuts a release: it assembles the fragments into `CHANGELOG.md`, updates the root `VERSION` file, `package.json` `"version"` and `.claude-plugin/plugin.json` `"version"` together (the version mirrors declared in `steering/snippets/project-tech.md`), and commits `chore: release vX.Y.Z`.
+Issue branches never bump the version. `node scripts/sdlc-release.mjs` cuts a release (the `Tag Release` workflow tags `vX.Y.Z` once the release commit reaches `main`): it assembles the fragments into `CHANGELOG.md`, updates the root `VERSION` file, `package.json` `"version"` and `.claude-plugin/plugin.json` `"version"` together (the version mirrors declared in `steering/snippets/project-tech.md`), and commits `chore: release vX.Y.Z`.
 
 ## README Updates
 
