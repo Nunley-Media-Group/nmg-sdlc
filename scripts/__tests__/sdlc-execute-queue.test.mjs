@@ -696,3 +696,30 @@ describe('@SCN007 an unavailable gate preview never blocks the gate (#680 AC7)',
     expect(reports.some((report) => 'gatePreview' in report)).toBe(false);
   });
 });
+
+describe('@SCN003 the coverage_failed log reaches the implement repair evidence (#759 AC3)', () => {
+  it('lists the coverage command log and its failure lines in the implement repair evidence', () => {
+    const f = fixture();
+    f.passGate();
+    const file = path.join(f.root, '.nmg-sdlc/verification/42.json');
+    const artifact = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const log = '.nmg-sdlc/verification/42/coverage-command.log';
+    const tests = artifact.results.find((item) => item.id === 'repository.tests');
+    const summary = `coverage_failed: coverage command failed: exited 1; log: ${log}; stderr: FAILED tests/app.test.js`;
+    Object.assign(tests, { effectiveStatus: 'failed', selection: { reason: 'coverage_failed' },
+      result: { ...tests.result, status: 'failed', summary,
+        evidence: [{ kind: 'selection', summary, artifact: log, failures: ['FAILED tests/app.test.js'], headSha: artifact.identity.headSha }] } });
+    fs.writeFileSync(file, JSON.stringify({ ...artifact, ceiling: 'Fail', selection: { mode: 'selected', reason: 'selected', rejection: null } }));
+    f.setWorker((context) => {
+      if (context.step === 'implement') { context.publish('fix: finish #42'); return { status: 'passed', next: 'verify' }; }
+      if (context.step === 'verify') { context.passGate(); return { status: 'passed', next: 'deliver' }; }
+      context.state.merged = true;
+      context.state.closed = true;
+      return { status: 'passed', next: null };
+    });
+    expect(f.execute('#42', { supervise: (report) => ({ action: report.kind === 'stage' ? 'accept' : 'continue' }) })).toMatchObject({ status: 0 });
+    expect(f.state.starts[0].step).toBe('implement');
+    expect(f.state.prompts[0].prompt).toContain('Current registered gate is Fail: repository.tests; failures: FAILED tests/app.test.js');
+    expect(f.state.prompts[0].prompt).toContain(log);
+  });
+});

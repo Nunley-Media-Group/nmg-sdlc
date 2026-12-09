@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { canonicalJson, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
@@ -36,16 +36,43 @@ function extractFailures(text) {
   }
   return failures;
 }
-// The full stdout and stderr of one command, written under the verification log directory; null when unwritable.
-function writeCommandLog(request, stdout, stderr) {
+// The full stdout and stderr of one command, written under the verification log directory behind an optional head (the
+// status section of a failed coverage command); null when unwritable.
+function writeCommandLog(request, stdout, stderr, head = "") {
   if (!request.logDir) return null;
   const artifact = `${request.logDir}/${request.validationId}.log`;
   try {
     const path = resolve(request.projectRoot, artifact);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `== stdout ==\n${stdout}\n== stderr ==\n${stderr}`, "utf8");
+    writeFileSync(path, `${head}== stdout ==\n${stdout}\n== stderr ==\n${stderr}`, "utf8");
     return artifact;
   } catch { return null; }
+}
+// The stderr bytes a failed coverage command keeps: the end of a test runner's output is where its failure is reported.
+const COVERAGE_STDERR_TAIL = 65536;
+const COVERAGE_LOG_ID = "coverage-command";
+// Terminal escape sequences (CSI colour and cursor codes, OSC hyperlinks and titles, other two-byte escapes) and the
+// control bytes other than tab and line breaks, left out of the lines a summary quotes and the failure lines.
+const TERMINAL_CODE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+// The failed result of a coverage command that did not pass. Its log is `<logDir>/coverage-command.log`: the status, the
+// stdout tail, then the stderr tail behind a line that counts the bytes cut before it. The summary names the log, then
+// up to the last 5 non-empty stderr lines (split at every line break or lone carriage return, without terminal codes),
+// at most 1000 characters of them, keeping the end and never starting inside a surrogate pair. The log and the stderr
+// part are left out when they are empty or unwritable. `failures` holds the test failure lines of the logged output
+// (the stdout tail, never a whole oversized report, and the stderr tail), without terminal codes.
+function coverageFailure({ projectRoot, logDir, reason, status, stdout, stderr, stderrTruncated }) {
+  const cut = stderrTruncated > 0 ? `[truncated ${stderrTruncated} bytes]\n` : "";
+  const outTail = tailBounded(stdout);
+  const artifact = writeCommandLog({ projectRoot, logDir, validationId: COVERAGE_LOG_ID }, outTail, `${cut}${stderr}`,
+    `== status ==\n${status}\n`);
+  const plainErr = stderr.replace(TERMINAL_CODE, "");
+  const tail = plainErr.split(/\r\n|\r|\n/).filter((line) => line.trim() !== "").slice(-5).join(" | ").slice(-1000).replace(/^[\udc00-\udfff]/, "");
+  return { status: "failed", summary: `coverage_failed: ${reason}${artifact ? `; log: ${artifact}` : ""}${tail ? `; stderr: ${tail}` : ""}`, artifact,
+    failures: extractFailures(`${outTail.replace(TERMINAL_CODE, "")}\n${plainErr}`) };
+}
+// Removes the log an earlier failed coverage command left, so the directory holds only this run's log.
+function removeCoverageLog(projectRoot, logDir) {
+  try { rmSync(resolve(projectRoot, `${logDir}/${COVERAGE_LOG_ID}.log`), { force: true }); } catch { /* a stale log is only noise */ }
 }
 function fail(reasonCode, detail = "") { throw new SteeringError(reasonCode, detail); }
 function git(projectRoot, args, allowFailure = false) {
@@ -502,8 +529,9 @@ const COVERAGE_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_COVERAGE_OUTPUT = 256 * 1024 * 1024;
 /**
  * Runs the coverage command off the event loop in its own process group with the scrubbed environment, and stops
- * the whole group on abort, timeout or an oversized report. Resolves `{ status, signal, stdout, stderr, error?,
- * cancelled?, timedOut?, overflow? }`.
+ * the whole group on abort, timeout or an oversized report. Resolves `{ status, signal, stdout, stderr, stderrTruncated,
+ * error?, cancelled?, timedOut?, overflow? }`, where `stderr` is the last COVERAGE_STDERR_TAIL bytes and
+ * `stderrTruncated` counts the bytes dropped before them.
  */
 function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_COVERAGE_OUTPUT, signal }) {
   return new Promise((resolvePromise) => {
@@ -515,6 +543,7 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
     const err = [];
     let size = 0;
     let errSize = 0;
+    let errDropped = 0;
     let stopped = null;
     let settled = false;
     let timer = null;
@@ -525,7 +554,7 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
       settled = true;
       if (timer) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      resolvePromise({ stdout: text(out), stderr: text(err), ...value, ...(stopped ? { [stopped]: true } : {}) });
+      resolvePromise({ stdout: text(out), stderr: text(err), stderrTruncated: errDropped, ...value, ...(stopped ? { [stopped]: true } : {}) });
     };
     let leaderExited = false;
     // Signals the whole group, even after the leader exited while a descendant holds its pipes, then settles at once:
@@ -544,7 +573,25 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
     };
     child.once("exit", () => { leaderExited = true; });
     child.stdout.on("data", (chunk) => { size += chunk.length; if (size <= maxOutput) out.push(chunk); else void stop("overflow"); });
-    child.stderr.on("data", (chunk) => { if (errSize < 65536) { errSize += chunk.length; err.push(chunk); } });
+    // Keeps the last COVERAGE_STDERR_TAIL bytes, dropping the oldest, so a failure reported at the end is never cut.
+    child.stderr.on("data", (chunk) => {
+      err.push(chunk);
+      errSize += chunk.length;
+      while (errSize > COVERAGE_STDERR_TAIL) {
+        const drop = Math.min(err[0].length, errSize - COVERAGE_STDERR_TAIL);
+        err[0] = err[0].subarray(drop);
+        if (err[0].length === 0) err.shift();
+        errSize -= drop;
+        errDropped += drop;
+      }
+      // A cut never starts inside a UTF-8 character: its continuation bytes are cut with it.
+      while (errDropped > 0 && err.length && (err[0][0] & 0xc0) === 0x80) {
+        err[0] = err[0].subarray(1);
+        if (err[0].length === 0) err.shift();
+        errSize -= 1;
+        errDropped += 1;
+      }
+    });
     child.on("error", (error) => finish({ status: null, signal: null, error }));
     child.on("close", (status, closeSignal) => finish({ status, signal: closeSignal }));
     if (timeout) timer = setTimeout(() => { void stop("timedOut"); }, timeout);
@@ -559,7 +606,7 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
  * names the file's state. The command runs only the selected tests, so the lines every test of its report hits count
  * as hit, whatever form the selected ids take; `testFiles` holds the `file` of each report test.
  */
-async function coverageCheck({ projectRoot, issue, baseRef, paths, tests, envKeys, runCoverage, acquireSlot, signal, limits = {} }) {
+async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests, envKeys, runCoverage, acquireSlot, signal, limits = {} }) {
   const { timeoutMs = COVERAGE_TIMEOUT_MS, maxOutputBytes = MAX_COVERAGE_OUTPUT } = limits;
   let config;
   try {
@@ -592,11 +639,16 @@ async function coverageCheck({ projectRoot, issue, baseRef, paths, tests, envKey
     env[COVERAGE_OUTPUT_ENV] = output.file;
     const response = await runCoverage(config.coverage.program, config.coverage.args.concat(tests),
       { cwd: projectRoot, env, timeout: timeoutMs, maxOutput: maxOutputBytes, signal });
+    // A failed command leaves its log in `logDir` and names it, with the end of its stderr, in the summary.
+    const failed = (reason, status) => coverageFailure({ projectRoot, logDir, reason, status, stdout: String(response?.stdout ?? ""),
+      stderr: String(response?.stderr ?? ""), stderrTruncated: response?.stderrTruncated ?? 0 });
     if (response?.cancelled || signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
-    if (response?.timedOut) return { status: "failed", summary: `coverage_failed: coverage command timed out after ${timeoutMs / 1000} s` };
-    if (response?.overflow) return { status: "failed", summary: `coverage_failed: coverage report exceeded ${maxOutputBytes} bytes` };
+    if (response?.timedOut) return failed(`coverage command timed out after ${timeoutMs / 1000} s`, `timed out after ${timeoutMs / 1000} s`);
+    if (response?.overflow) return failed(`coverage report exceeded ${maxOutputBytes} bytes`, `report exceeded ${maxOutputBytes} bytes`);
     if (!response || response.error || response.status !== 0) {
-      return { status: "failed", summary: `coverage_failed: coverage command failed: ${response?.error?.message ?? `exited ${response?.status ?? response?.signal}`}` };
+      if (response?.error) return failed(`coverage command failed: ${response.error.message}`, `start failed: ${response.error.message}`);
+      const exit = response?.status != null ? `exited ${response.status}` : response?.signal ? `ended by signal ${response.signal}` : "ended without an exit status";
+      return failed(`coverage command failed: ${exit}`, exit);
     }
     report = readCoverageRun({ outputFile: output.file, stdout: String(response.stdout ?? "") });
   } catch (error) {
@@ -870,6 +922,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     let selectionCeiling = null;
     // A required result that is not yet passing defers the project providers. One left for verify is not a failure to wait on.
     const unfinished = (entry) => entry.effectiveStatus !== "passed" && entry.effectiveStatus !== LEFT_FOR_VERIFY;
+    // A log an earlier failed coverage command left belongs to that run, whether or not this run reaches the coverage
+    // command: drop it before this run records anything (#759).
+    if (!previewing && !selectOnly) removeCoverageLog(root, `.nmg-sdlc/verification/${key}`);
     for (const validation of runtime.validations) {
       if (!applies(validation)) {
         resultById.set(validation.id, { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null });
@@ -898,14 +953,15 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       let checked = null;
       if (checks && (ran.length || (waiting.length && selection.tests.length))) {
         const envKeys = [...new Set([...opted, ...waiting].flatMap((validation) => validation.config?.env ?? []))];
-        checked = await coverageCheck({ projectRoot: root, issue, baseRef: diffBase, paths, tests: selection.tests, envKeys, runCoverage, acquireSlot, signal,
-          limits: limits.coverage });
+        checked = await coverageCheck({ projectRoot: root, logDir: `.nmg-sdlc/verification/${key}`, issue, baseRef: diffBase, paths, tests: selection.tests,
+          envKeys, runCoverage, acquireSlot, signal, limits: limits.coverage });
         if (checked.status === "failed" || checked.status === "incomplete") {
           checks = false;
           for (const entry of ran) {
             entry.effectiveStatus = checked.status;
             entry.selection = { ...entry.selection, reason: checked.status === "failed" ? "coverage_failed" : "coverage_cancelled" };
-            entry.result = resultEnvelope(checked.status, checked.summary, entry.request.identity, [{ kind: "selection", summary: checked.summary, headSha: entry.request.identity.headSha }]);
+            entry.result = resultEnvelope(checked.status, checked.summary, entry.request.identity,
+              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, failures: checked.failures ?? [], headSha: entry.request.identity.headSha }]);
           }
         } else if (checked.status === "skipped") {
           for (const entry of ran) entry.result.evidence.push({ kind: "selection", summary: checked.summary, headSha: entry.request.identity.headSha });
@@ -944,7 +1000,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           const request = requestFor(validation);
           entry = { ...base(validation), applicable: true, effectiveStatus: checked.status,
             selection: resultSelection(checked.status === "failed" ? "coverage_failed" : "coverage_cancelled"), request,
-            result: resultEnvelope(checked.status, checked.summary, request.identity, [{ kind: "selection", summary: checked.summary, headSha: request.identity.headSha }]) };
+            result: resultEnvelope(checked.status, checked.summary, request.identity,
+              [{ kind: "selection", summary: checked.summary, artifact: checked.artifact, failures: checked.failures ?? [], headSha: request.identity.headSha }]) };
         } else {
           entry = await execute(validation);
           if (!rejection && entry.selection?.reason === "selected" && entry.result) {
