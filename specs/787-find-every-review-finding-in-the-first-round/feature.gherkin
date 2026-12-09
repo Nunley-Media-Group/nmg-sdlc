@@ -1,0 +1,130 @@
+**Issue**: #787
+**Date**: 2026-12-09
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/752-add-a-correctness-review-lens-that-uses-code-review/
+
+# File: scripts/__tests__/review-convergence.test.mjs
+# File: scripts/__tests__/sdlc-review-md.test.mjs
+# File: scripts/__tests__/correctness-lens.test.mjs
+# File: scripts/__tests__/sdlc-execute.test.mjs
+# Generated from: specs/787-find-every-review-finding-in-the-first-round/requirements.md
+Feature: Find every review finding in the first round
+
+  @SCN001
+  Scenario: A finding without a class, sweep or confidence is refused
+    Given a review record with a "minor" finding missing "class", "sweep" or "confidence"
+    When the review is finalized
+    Then it is refused with "review_checklist_incomplete" naming that finding
+
+  @SCN002
+  Scenario: An info note needs no class
+    Given a review record whose only finding is "info" with no "class"
+    When the review is finalized
+    Then the review passes
+
+  @SCN003
+  Scenario: A redesign remedy is accepted and an unknown one refused
+    Given a "major" finding with "remedy" "redesign" and another with "remedy" "patch"
+    When the review is finalized
+    Then only the "patch" finding is named as unevaluated
+
+  @SCN004
+  Scenario: A complete lens must record what it checked
+    Given a review whose "failure-paths" lens is "complete" with an empty "checked" list
+    When the review is finalized
+    Then it is refused with "review_checklist_incomplete" naming "lens:failure-paths"
+
+  @SCN005
+  Scenario: A dropped lead needs a reason
+    Given a review record with a dropped lead that has no "reason"
+    When the review is finalized
+    Then it is refused with "review_checklist_incomplete"
+
+  @SCN006
+  Scenario: Rounds count consecutive hand-backs
+    Given a review that closed with findings at an ancestor head in round 2
+    When the next review is opened after a repair
+    Then its "round" is 3
+    And a review opened after a passed review is round 1
+
+  @SCN007
+  Scenario: A re-review finding needs an origin
+    Given a round 2 review with a finding that has no "origin"
+    When the review is finalized
+    Then it is refused with "review_checklist_incomplete"
+
+  @SCN008
+  Scenario: A missed finding marks the review as not converging
+    Given a round 2 review with a "missed" finding of class "untracked test dependency"
+    When the review is finalized
+    Then the handoff has "convergence.notConverging" true and lists that class
+    And its summary tells the repair to replace the approach and add a REVIEW.md rule
+
+  @SCN009
+  Scenario: A record from before this change counts as round 1
+    Given a finalized review record with findings and no "round", "class" or "checked"
+    When the next review is opened after a repair
+    Then its "round" is 2 and the earlier findings are carried
+
+  @SCN010
+  Scenario: The controller stops at round 4
+    Given an execute run whose review hands back findings in round 4
+    When the controller reads the handoff
+    Then the run stops with "review_not_converging" naming each round's classes
+    And no implement repair is dispatched
+
+  @SCN011
+  Scenario: The review phase runs on the review model entry
+    Given steering/sdlc-models.json with no "review" entry
+    When the controller dispatches the verify review phase
+    Then the worker runs on "opus" at "xhigh"
+    And the gate phase runs on the "verify" entry
+    And an invalid "review" entry fails with a StageModelsError naming it
+
+  @SCN012
+  Scenario: The review workflow finds, sweeps and does not sample
+    Given the verify-code workflow and the architecture-reviewer agent
+    When they are read
+    Then the correctness lens invokes "/code-review xhigh" with "--max-findings all"
+    And every lens finds before verifying, records "checked" and sweeps each class
+    And REVIEW.md applies to all four lenses and never shortens the record
+
+  @SCN013
+  Scenario: The REVIEW.md template follows the documented structure
+    Given references/review-md-template.md
+    When it is read
+    Then it has the four documented sections and the every-instance and evidence rules
+    And it has no "plus N similar" and no external link
+
+  @SCN014
+  Scenario Outline: A hydrated REVIEW.md is checked before it is written
+    Given a hydrated REVIEW.md that <defect>
+    When "sdlc-review-md.mjs check" runs
+    Then it is refused with "<reasonCode>" and nothing is written
+
+    Examples:
+      | defect                     | reasonCode                 |
+      | keeps a hydrate marker     | review_md_placeholder      |
+      | lacks "Always check"       | review_md_sections_missing |
+      | is over 150,000 bytes      | review_md_too_large        |
+      | has 65 links               | review_md_too_many_links   |
+
+  @SCN015
+  Scenario Outline: Upgrade proposes the right REVIEW.md change
+    Given a project whose REVIEW.md is <state>
+    When "sdlc-review-md.mjs detect" runs
+    Then it reports "<status>"
+    And the upgrade proposal is <proposal>
+
+    Examples:
+      | state                               | status     | proposal                                   |
+      | absent                              | absent     | a hydrated file                            |
+      | the 4.59.0 template unchanged       | stock      | a hydrated replacement                     |
+      | the project's own without the rules | customized | an additive edit adding the missing rules  |
+
+  @SCN016
+  Scenario: An additive patch never drops a project line
+    Given a customized REVIEW.md and a proposed edit that removes a project line
+    When "sdlc-review-md.mjs patch" runs
+    Then it is refused and REVIEW.md is unchanged
