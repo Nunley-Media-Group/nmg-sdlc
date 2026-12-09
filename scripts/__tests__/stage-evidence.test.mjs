@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EVIDENCE_MARKER, readStageEvidence, sharedStateMode, writeStageEvidence } from '../sdlc-remote-coordination.mjs';
 import { restoredReviewRecord } from '../sdlc-review.mjs';
+import { fixture, git as fixtureGit, phasedWorker, result } from '../__fixtures__/sdlc-execute-fixture.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HEAD = 'c'.repeat(40);
@@ -134,6 +135,26 @@ describe('@SCN001 (#791) A local run reuses a passed review saved on the issue',
     } finally {
       repo.cleanup();
     }
+  });
+  it('restores the review in the controller and dispatches the gate with no review dispatch', () => {
+    const f = fixture();
+    // The issue records a passed review at whatever head the branch has when execute reads it at verify.
+    const run = (command, args, options = {}) => {
+      if (command === 'git' && args.join(' ') === 'remote get-url origin') return result('https://github.com/example/controller.git\n');
+      if (command === 'gh' && args[0] === 'api' && args.at(-1) === 'user') return result({ login: 'me' });
+      if (command === 'gh' && args[0] === 'api' && args.includes('repos/example/controller/issues/42/comments')) {
+        return result([evidenceComment('review', 'passed', fixtureGit(options.cwd ?? f.root, 'rev-parse', 'HEAD'))]);
+      }
+      return f.run(command, args, options);
+    };
+    f.setWorker(phasedWorker());
+
+    const outcome = f.execute('#42', { run });
+
+    expect(outcome.stdout).toMatch(/#42: resumed from issue evidence at review \([0-9a-f]{7}\)/);
+    const verifyPrompts = f.state.prompts.filter(({ name }) => name.split('-')[1] === 'verify').map(({ prompt }) => prompt);
+    expect(verifyPrompts.length).toBeGreaterThan(0);
+    expect(verifyPrompts.every((prompt) => prompt.includes('Verify phase: gate.'))).toBe(true);
   });
 });
 

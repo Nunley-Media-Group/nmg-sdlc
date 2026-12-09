@@ -20,6 +20,7 @@ import {
   reviewFindings,
   reviewRecordPath,
   reviewSummaryPath,
+  runCli,
   settleReview,
 } from '../sdlc-review.mjs';
 
@@ -997,6 +998,32 @@ describe('@SCN011 settleReview records a deferred finding with its follow-up iss
     expect(fs.readFileSync(path.join(repo.cwd, SUMMARY), 'utf8')).toContain(`- Deferred: F1 to ${FOLLOW_UP}\n`);
   });
 
+  it('is settled from the command line with --follow-up ID=URL, and rejects a malformed pair or another command with usage', () => {
+    const repo = handedBack([finding('F1', 'minor')]);
+    pushed(repo.cwd);
+    // The command runs in-process, from the scratch repository, with its output captured.
+    const written = { stdout: [], stderr: [] };
+    const spies = ['stdout', 'stderr'].map((stream) => jest.spyOn(process[stream], 'write')
+      .mockImplementation((chunk) => { written[stream].push(String(chunk)); return true; }));
+    const previous = process.cwd();
+    const statuses = [];
+    try {
+      process.chdir(repo.cwd);
+      statuses.push(runCli(['finalize', ...scoped, '--follow-up', `F1=${FOLLOW_UP}`]));
+      statuses.push(runCli(['settle', ...scoped, '--follow-up', 'F1']));
+      statuses.push(runCli(['settle', ...scoped, '--follow-up', `F1=${FOLLOW_UP}`]));
+    } finally {
+      process.chdir(previous);
+      for (const spy of spies) spy.mockRestore();
+    }
+
+    expect(statuses).toEqual([2, 2, 0]);
+    expect(written.stderr).toHaveLength(2);
+    expect(written.stdout.join('')).toBe(`NMG_SDLC_HANDOFF: ${HANDOFF}\n`);
+    expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'passed', next: 'verify', deferred: [{ id: 'F1', url: FOLLOW_UP }] });
+    expect(readJson(repo.cwd, RECORD)).toMatchObject({ status: 'passed', settledHead: repo.head, deferred: [{ id: 'F1', url: FOLLOW_UP }] });
+  });
+
   it('refuses a follow-up issue outside this repository, and one for a finding not handed back for repair in place', () => {
     const repo = handedBack([finding('F1', 'minor')]);
     pushed(repo.cwd);
@@ -1009,17 +1036,5 @@ describe('@SCN011 settleReview records a deferred finding with its follow-up iss
     });
     expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'failed', next: 'implement' });
     expect(Object.hasOwn(readJson(repo.cwd, RECORD), 'settledAt')).toBe(false);
-  });
-
-  it('is settled from the command line with --follow-up ID=URL, and rejects a malformed pair with usage', () => {
-    const repo = handedBack([finding('F1', 'minor')]);
-    pushed(repo.cwd);
-
-    expect(cli(repo.cwd, 'finalize', ...scoped, '--follow-up', `F1=${FOLLOW_UP}`).status).toBe(2);
-    expect(cli(repo.cwd, 'settle', ...scoped, '--follow-up', 'F1').status).toBe(2);
-
-    const settled = cli(repo.cwd, 'settle', ...scoped, '--follow-up', `F1=${FOLLOW_UP}`);
-    expect([settled.status, settled.stdout, settled.stderr]).toEqual([0, `NMG_SDLC_HANDOFF: ${HANDOFF}\n`, '']);
-    expect(readJson(repo.cwd, HANDOFF)).toMatchObject({ status: 'passed', next: 'verify', deferred: [{ id: 'F1', url: FOLLOW_UP }] });
   });
 });

@@ -457,7 +457,7 @@ function parseCli(argv) {
   return options;
 }
 
-function runCli(argv = process.argv.slice(2)) {
+export function runCli(argv = process.argv.slice(2)) {
   const options = parseCli(argv);
   if (!options) { process.stderr.write(`${USAGE}\n`); return 2; }
   if (options.command === 'status') {

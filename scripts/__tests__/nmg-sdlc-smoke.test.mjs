@@ -2040,6 +2040,32 @@ describe('@SCN014 the smoke provider reads GitHub over REST only (#791)', () => 
   });
 });
 
+describe('@SCN014 a REST read the environment cuts short is incomplete, never failed or passed (#791)', () => {
+  const lost = result(1, '', { reasonCode: 'launch_failed', stderr: 'spawn gh ENOENT' });
+  const issueRead = (args) => args[0] === 'api' && args[1] === 'repos/Nunley-Media-Group/nmg-sdlc-smoke/issues/7';
+
+  it('the auth read', async () => {
+    const fixture = harness({ config: { issues: [7] }, override: (program, args) => (program === 'gh' && args[1] === 'user' ? lost : null) });
+    await expect(fixture.provider(fixture.request)).resolves.toMatchObject({ status: 'incomplete', summary: 'nmg-sdlc-smoke GitHub auth launch_failed' });
+    expect(fixture.mkdtempSync).not.toHaveBeenCalled();
+  });
+
+  it('the baseline read before delivery', async () => {
+    const fixture = harness({ config: { issues: [7] }, override: (program, args) => (program === 'gh' && issueRead(args) ? lost : null) });
+    await expect(fixture.provider(fixture.request)).resolves.toMatchObject({ status: 'incomplete', summary: 'nmg-sdlc-smoke baseline launch_failed' });
+    expect(fixture.calls.filter(isDelivery)).toHaveLength(0);
+  });
+
+  it('the closing proof read after delivery', async () => {
+    const fixture = harness({
+      config: { issues: [7] },
+      override: (program, args, _options, calls) => (program === 'gh' && issueRead(args) && calls.some(isDelivery) ? lost : null),
+    });
+    await expect(fixture.provider(fixture.request)).resolves.toMatchObject({ status: 'incomplete', summary: 'nmg-sdlc-smoke issue proof launch_failed' });
+    expect(fixture.calls.filter(isDelivery)).toHaveLength(1);
+  });
+});
+
 describe('@SCN015 the smoke snippet names no GraphQL-backed gh command (#791)', () => {
   it('reads GitHub through gh api calls, not gh issue or gh pr commands', () => {
     const snippet = fs.readFileSync(path.join(SOURCE_ROOT, 'steering/snippets/project-smoke.md'), 'utf8');

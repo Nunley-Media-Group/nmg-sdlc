@@ -1147,12 +1147,11 @@ export function createSmokeProvider({
         if (issueProof?.state !== "CLOSED" || typeof issueProof.url !== "string" || issueProof.url.length === 0) {
           return retain("failed", `nmg-sdlc-smoke issue #${target.issue} is not CLOSED`, [...evidence, ...issueLookup.evidence]);
         }
+        // Every caller records a baseline for each expected issue before it gets here; an issue without one matches no
+        // pull request, so it still fails as missing proof.
         const baseline = baselines.get(target.issue);
-        if (!baseline) {
-          return retain("failed", `nmg-sdlc-smoke issue #${target.issue} baseline unavailable`, [...evidence, ...issueLookup.evidence]);
-        }
         const matches = issueProof.pullRequests.filter((pr) => (
-          !baseline.has(pullRequestIdentity(pr))
+          baseline?.has(pullRequestIdentity(pr)) === false
           && pr?.number === target.pullRequest
           && pr?.state === "MERGED"
           && typeof pr.url === "string"
