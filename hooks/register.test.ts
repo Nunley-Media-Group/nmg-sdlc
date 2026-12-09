@@ -1701,6 +1701,56 @@ describe('write-spec continuation', () => {
   })
 })
 
+// #784: a decision-card write-spec render (`/sdlc-run write-spec`) is not a hooks-started run, so its merged
+// publications get no Continue prompt, plan mode or toast; a typed /sdlc-write-spec run keeps its Continue.
+describe('write-spec decision-card runs (#784)', () => {
+  const decisionCardRender = (root: string) =>
+    `node "${root}/scripts/sdlc-render-prompt.mjs" --consumer sdlc-write-spec --project "${CWD}" --gates decision-cards`
+
+  for (const [earlier, typedRun] of [['no typed /sdlc-write-spec run', false], ['an earlier typed /sdlc-write-spec run', true]] as const) {
+    test(`@SCN001 #784 a merged publication after a decision-card render enters no plan mode, submits no Continue and shows no toast with ${earlier}`, async ($, on) => {
+      const world = engine(on)
+      await start($, world)
+      if (typedRun) {
+        // A draft in the prompt box leaves the typed run's Continue pending, so the band names it until the render.
+        await run($, world, 'sdlc-write-spec', '#460')
+        await publish($, world, 460)
+        world.draft = 'my draft'
+        await endTurn($, world)
+        expect(await bandRows($)).toEqual(['nmg-sdlc: write-spec published #460; the Continue picker opens when the prompt box is empty'])
+        world.draft = ''
+      }
+      const root = await pluginRoot($, world)
+      await $.tool.call({ tool: 'Bash', command: decisionCardRender(root) } as never)
+      expect(await bandRows($)).toEqual([])
+      world.plans.length = 0
+      world.prompts.length = 0
+      world.toasts.length = 0
+      world.enterPlanCalls = 0
+      await publish($, world, 470)
+      await endTurn($, world)
+      expect(world.plans).toEqual([])
+      expect(world.enterPlanCalls).toBe(0)
+      expect(world.prompts).toEqual([])
+      expect(world.toasts.filter((text) => text.includes('write-spec published'))).toEqual([])
+    })
+  }
+
+  test('@SCN002 #784 a typed /sdlc-write-spec run still submits one Continue prompt in plan mode after its merge', async ($, on) => {
+    const world = engine(on)
+    await start($, world)
+    await run($, world, 'sdlc-write-spec', '#784')
+    world.plans.length = 0
+    world.prompts.length = 0
+    await publish($, world, 784)
+    await endTurn($, world)
+    expect(world.plans).toEqual(['/plan'])
+    expect(world.prompts).toHaveLength(1)
+    expect(world.prompts[0]?.text).toContain('published[] = [{"issue":784,"slug":"slug-784"}]')
+    expect(world.prompts[0]?.asUser).toBe(true)
+  })
+})
+
 describe('write-spec Finished', () => {
   test('a Finished answer approves the reply\'s own ExitPlanMode, once', async ($, on) => {
     const world = engine(on)

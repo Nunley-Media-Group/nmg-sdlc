@@ -12,6 +12,12 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+## [4.59.1] - 2026-12-09
+
+### Fixed
+
+- A write-spec run with decision-card gates no longer gets a plan-mode Continue prompt after a spec merge, and `publish-approved-spec.mjs merge` retries a merge that GitHub refused because the base branch was modified, checking readiness and the exact head again before each of up to three retries, and otherwise fails with `pr_merge_failed` as before (#784)
+
 ## [4.59.0] - 2026-12-09
 
 ### Changed
