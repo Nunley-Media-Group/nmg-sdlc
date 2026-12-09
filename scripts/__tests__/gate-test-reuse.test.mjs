@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
 import { testReusePath } from '../../src/sdlc-test-reuse.mjs';
+import { CHILD_PROCESS_MARKER_ENV, jestArguments } from '../jest-per-test-coverage.mjs';
 
 const roots = [];
 let answer = null;
@@ -258,23 +259,61 @@ describe('@SCN004 doubt runs the test (#778 AC4)', () => {
     expect(second.selection.reuse.reused.map((entry) => entry.test)).toEqual(['tests/app.test.js']);
   }, TIMEOUT);
 
-  it('@SCN004 reruns a test whose recorded report holds an invalid entry, instead of failing the gate', async () => {
+  it.each([
+    ['a null report entry', (record) => { record.tests['tests/other.test.js'].report = [null]; }],
+    ['a line range that is not an array', (record) => { record.tests['tests/other.test.js'].report[0].lines = { 'src/b.mjs': 5 }; }],
+    ['executable lines that are not ranges', (record) => { record.executableLines = { 'src/a.mjs': 5 }; }],
+  ])('@SCN004 reads a record holding %s as no record, reruns every selected test, and keeps the gate free of a runtime error', async (_name, breakRecord) => {
     const root = await gatedProject();
     expect((await verify(root)).ceiling).toBeNull();
     const file = testReusePath(root, 42);
     const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-    record.tests['tests/other.test.js'].report = [null];
+    breakRecord(record);
     fs.writeFileSync(file, JSON.stringify(record));
     reset(root);
     change(root, 'src/a.mjs', 'a2();\n');
     const second = await verify(root, { verificationRunId: 'run-2' });
     expect(second.runtimeError).toBeUndefined();
     expect(second.ceiling).toBeNull();
+    expect(second.selection.reuse).toBeUndefined();
     expect(ranWith(root)).toEqual(TWO);
+    expect(coverageArgs(root)).toEqual(TWO);
+  }, TIMEOUT);
+
+  it('@SCN004 reruns a test whose report says its coverage may miss code it runs, such as code in a child process', async () => {
+    const root = await gatedProject();
+    // tests/other.test.js runs src/a.mjs in a child process its coverage cannot see: only src/b.mjs is in its lines.
+    writeReport(root, [testEntry('tests/app.test.js', ['src/a.mjs:1']), { ...testEntry('tests/other.test.js', ['src/b.mjs:1']), dependenciesKnown: false }],
+      ['src/a.mjs:1', 'src/b.mjs:1']);
+    expect((await verify(root)).ceiling).toBeNull();
+    reset(root);
+    change(root, 'src/a.mjs', 'a2();\n');
+    const second = await verify(root, { verificationRunId: 'run-2' });
+    expect(second.ceiling).toBeNull();
+    expect(ranWith(root)).toEqual(TWO);
+    expect(coverageArgs(root)).toEqual(TWO);
+    expect(second.selection.reuse).toMatchObject({ doubt: null, reused: [] });
     expect(second.selection.reuse.rerun).toEqual([
       { test: 'tests/app.test.js', reason: 'depends_on_changed: src/a.mjs' },
       { test: 'tests/other.test.js', reason: 'dependencies_unknown' },
     ]);
+  }, TIMEOUT);
+
+  it.each([
+    ['starts no child process', 'process.stdout.write("none")', false, 'none'],
+    ['runs code through spawnSync', 'const cp=require("node:child_process");process.stdout.write(cp.spawnSync(process.execPath,["-e","process.stdout.write(\'x\')"],{encoding:"utf8"}).stdout)', true, 'x'],
+    ['runs code through a promisified execFile', 'const cp=require("node:child_process");require("node:util").promisify(cp.execFile)(process.execPath,["-e","process.stdout.write(\'y\')"]).then((r)=>process.stdout.write(r.stdout))', true, 'y'],
+    ['starts a worker thread', 'const {Worker}=require("node:worker_threads");new Worker("process.exitCode=0",{eval:true}).on("exit",()=>process.stdout.write("w"))', true, 'w'],
+  ])('@SCN004 has the repository coverage command mark a test that %s, so its report can say its coverage is incomplete', (_name, code, marked, output) => {
+    const probe = path.resolve('jest-child-process-probe.cjs');
+    expect(jestArguments('scripts/__tests__/x.test.mjs', '/r.json', '/cov')).toContain(`--setupFiles=${probe}`);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-778-probe-'));
+    roots.push(dir);
+    const marker = path.join(dir, 'marker');
+    const run = spawnSync(process.execPath, ['--require', probe, '-e', code], { encoding: 'utf8', env: { ...process.env, [CHILD_PROCESS_MARKER_ENV]: marker } });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe(output);
+    expect(fs.existsSync(marker)).toBe(marked);
   }, TIMEOUT);
 
   it('@SCN004 keeps a passing gate passing when its record cannot be written, and the next run reuses nothing', async () => {

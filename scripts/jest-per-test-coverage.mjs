@@ -20,6 +20,9 @@
  * - Lines that are empty or whitespace-only in the source are never executable or covered.
  * - Paths are repository-relative; files outside the repository, under node_modules, __tests__ or __fixtures__, or
  *   whose path holds a colon, are left out.
+ * - `dependenciesKnown: false`: set when the test started a child process or a worker thread (scripts/jest-child-process-
+ *   probe.cjs, loaded as a Jest setup file, records the first launch). V8 coverage sees only the Jest process, so such a
+ *   test's `lines` may miss code it runs, and no later gate reuses it (#778). A test that starts none has no such key.
  * - `outcomes`: `<it title>:<status>` from Jest's --json results, where the title is the `it` block's own title without the
  *   file path or enclosing describe titles, so a moved `it` block keeps its outcome in another file; a suite that fails
  *   to run reports `(suite):failed`.
@@ -41,6 +44,9 @@ import { COVERAGE_ALL_ENV } from './test-coverage.mjs';
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptsDir, '..');
 const jestBin = path.join(scriptsDir, 'node_modules', 'jest', 'bin', 'jest.js');
+const childProcessProbe = path.join(scriptsDir, 'jest-child-process-probe.cjs');
+/** The file the probe creates when the test starts a child process; see scripts/jest-child-process-probe.cjs. */
+export const CHILD_PROCESS_MARKER_ENV = 'NMG_SDLC_CHILD_PROCESS_MARKER';
 const RUN_TIMEOUT_MS = 10 * 60 * 1000;
 const EXCLUDED_SEGMENTS = new Set(['node_modules', '__tests__', '__fixtures__']);
 
@@ -112,7 +118,7 @@ export function jestArguments(file, resultsFile, coverageDir) {
   return [
     '--experimental-vm-modules', jestBin,
     `--rootDir=${repoRoot}`, `--roots=${scriptsDir}`,
-    '--runInBand', '--ci', '--coverage', '--coverageProvider=v8', '--coverageReporters=json',
+    '--runInBand', '--ci', '--coverage', '--coverageProvider=v8', '--coverageReporters=json', `--setupFiles=${childProcessProbe}`,
     '--json', `--outputFile=${resultsFile}`, `--coverageDirectory=${coverageDir}`,
     '--runTestsByPath', testPathArg(file),
   ];
@@ -123,6 +129,8 @@ function runJest(file, tmp) {
   delete env.JEST_WORKER_ID;
   const resultsFile = path.join(tmp, 'results.json');
   const coverageDir = path.join(tmp, 'cov');
+  const marker = path.join(tmp, 'child-process');
+  env[CHILD_PROCESS_MARKER_ENV] = marker;
   const args = jestArguments(file, resultsFile, coverageDir);
   const run = spawnSync(process.execPath, args, {
     cwd: scriptsDir, env, shell: false, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024,
@@ -135,7 +143,7 @@ function runJest(file, tmp) {
       return null;
     }
   };
-  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')) };
+  return { run, results: read(resultsFile), coverage: read(path.join(coverageDir, 'coverage-final.json')), spawned: fs.existsSync(marker) };
 }
 
 /**
@@ -226,7 +234,7 @@ export function main(ids) {
   for (const file of unique) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nmg-sdlc-jest-coverage-'));
     try {
-      const { run, results, coverage } = runJest(file, tmp);
+      const { run, results, coverage, spawned } = runJest(file, tmp);
       if (!results || !coverage || (results.testResults ?? []).length === 0) {
         process.stderr.write(`jest-per-test-coverage: Jest produced no results or coverage for ${file}`
           + ` (exit ${run.status ?? run.signal ?? run.error?.message})\n${(run.stderr ?? '').slice(-4000)}\n`);
@@ -238,7 +246,7 @@ export function main(ids) {
         process.stderr.write(`jest-per-test-coverage: tests failed in ${file}\n${(run.stderr ?? '').slice(-4000)}\n`);
         status = 1;
       }
-      tests.push(test);
+      tests.push(spawned ? { ...test, dependenciesKnown: false } : test);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

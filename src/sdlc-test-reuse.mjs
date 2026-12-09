@@ -48,7 +48,20 @@ export function writeTestReuse(root, key, record) {
   }
 }
 
-/** The record of the last passed, checked gate of `key`, or null when none is readable, valid or within the size cap. */
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+/** A lines set: each path maps to an array of `[from, to]` whole-number ranges, as the coverage check merges them. */
+const isLineSet = (value) => isObject(value) && Object.values(value).every((ranges) => Array.isArray(ranges)
+  && ranges.every((range) => Array.isArray(range) && range.length === 2 && range.every(Number.isSafeInteger)));
+/** One recorded report entry: `{ id, file, lines, dependenciesKnown? }`. */
+const isReportItem = (item) => isObject(item) && typeof item.id === "string" && typeof item.file === "string" && isLineSet(item.lines)
+  && (!Object.hasOwn(item, "dependenciesKnown") || typeof item.dependenciesKnown === "boolean");
+const isTestEntry = (entry) => isObject(entry) && typeof entry.passedAt === "string" && Array.isArray(entry.report) && entry.report.every(isReportItem);
+
+/**
+ * The record of the last passed, checked gate of `key`, or null when none is readable, valid or within the size cap. The
+ * whole shape is checked, down to each report entry's line ranges and the executable lines, so a record the coverage
+ * check could not merge is no record at all and never turns a gate into a runtime error.
+ */
 export function readTestReuse(root, key) {
   const path = testReusePath(root, key);
   let record = null;
@@ -56,7 +69,8 @@ export function readTestReuse(root, key) {
   try {
     if (existsSync(path) && statSync(path).size <= MAX_TEST_REUSE_BYTES) record = JSON.parse(readFileSync(path, "utf8"));
   } catch {}
-  const valid = record?.schemaVersion === 1 && HEAD_SHA.test(record.headSha ?? "") && record.tests && typeof record.tests === "object" && !Array.isArray(record.tests);
+  const valid = record?.schemaVersion === 1 && HEAD_SHA.test(record.headSha ?? "") && isObject(record.tests)
+    && Object.values(record.tests).every(isTestEntry) && (record.executableLines == null || isLineSet(record.executableLines));
   return valid ? record : null;
 }
 
@@ -97,14 +111,16 @@ export function planTestReuse({ carry, record, current, earlierSelection, select
   for (const test of selectedTests) {
     const entry = recorded(test);
     const file = testIdPath(test);
-    // The reason the test runs again, by the order the design gives them: not run before, dependencies unknown, its own file
+    // The reason the test runs again, by the order the design gives them: not run before, dependencies unknown (also when
+    // the report says its coverage may miss code it runs, such as code in a child process), its own file
     // changed, or a path its recorded coverage hit changed. A test with no reason is reused at the head it passed at.
     // Both checks read every path changed since the record's head (`changedSince`), documentation and version-only
     // files included: the coverage check drops a reused test's hits in those files, so a test that hit one runs again
     // rather than lose them (AC4, AC5).
     const hit = entry ? changedSince.find((path) => entry.report.some((item) => Object.hasOwn(item?.lines ?? {}, path))) : undefined;
     const reason = !entry ? "not_run_before"
-      : file === null || !HEAD_SHA.test(entry.passedAt ?? "") || entry.report.length === 0 || entry.report.some((item) => item?.file !== file)
+      : file === null || !HEAD_SHA.test(entry.passedAt ?? "") || entry.report.length === 0
+        || entry.report.some((item) => item?.file !== file || item.dependenciesKnown === false)
         ? "dependencies_unknown"
         : changedSince.includes(file) ? "test_changed" : hit !== undefined ? `depends_on_changed: ${hit}` : null;
     if (reason) rerun.push({ test, reason });

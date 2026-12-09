@@ -16,7 +16,7 @@ export const COVERAGE_ALL_ENV = 'NMG_SDLC_COVERAGE_ALL';
 const TOP_LEVEL_KEYS = Object.freeze(['version', 'suite', 'coverage']);
 const COMMAND_KEYS = Object.freeze(['program', 'args']);
 const REPORT_KEYS = Object.freeze(['version', 'tests', 'executableLines']);
-const REPORT_TEST_KEYS = Object.freeze(['id', 'file', 'lines', 'branches', 'outcomes']);
+const REPORT_TEST_KEYS = Object.freeze(['id', 'file', 'lines', 'branches', 'outcomes', 'dependenciesKnown']);
 const HEADER_KEYS = Object.freeze(['version', 'executableLines']);
 const LINE_RE = /^[^:\s][^:]*:[1-9]\d*$/;
 const BRANCH_RE = /^[^:\s][^:]*:[1-9]\d*:\d+$/;
@@ -169,12 +169,20 @@ function setOfEntries(kind, entries) {
   return canonicalSet(kind, Object.fromEntries(raw));
 }
 
-/** The compact form of one validated v1 test: the same id, file and entries held as ranges. Callers add their own keys. */
-export function compactTest({ id, file, lines, branches, outcomes }) {
-  return { id, file, lines: setOfEntries('lines', lines), branches: setOfEntries('branches', branches), outcomes: [...new Set(outcomes)].sort() };
+/** The compact form of one validated v1 test: the same id, file and entries held as ranges, with `dependenciesKnown:
+ * false` kept when the report gives it. Callers add their own keys. */
+export function compactTest({ id, file, lines, branches, outcomes, dependenciesKnown }) {
+  return { id, file, lines: setOfEntries('lines', lines), branches: setOfEntries('branches', branches), outcomes: [...new Set(outcomes)].sort(),
+    ...(dependenciesKnown === false ? { dependenciesKnown: false } : {}) };
 }
 
-/** Validates the coverage command's JSON output: `{ version: 1, tests: [{ id, file, lines, branches, outcomes }] }`,
+/** An optional `dependenciesKnown` must be a boolean: `false` says the test's `lines` may miss code it runs, for example
+ * code run in a child process the coverage cannot see, so no later gate reuses the test (#778). */
+function checkDependenciesKnown(test, fail) {
+  if (Object.hasOwn(test, 'dependenciesKnown') && typeof test.dependenciesKnown !== 'boolean') fail(test.dependenciesKnown);
+}
+
+/** Validates the coverage command's JSON output: `{ version: 1, tests: [{ id, file, lines, branches, outcomes, dependenciesKnown? }] }`,
  * plus an optional top-level `executableLines: ["path:N"]` naming the lines that hold code. Returns the same tests in
  * the compact range form, with `executableLines` as a lines set when present. */
 export function validateCoverageReport(value) {
@@ -193,12 +201,14 @@ export function validateCoverageReport(value) {
     if (ids.has(test.id)) fail(`tests[${index}].id`, test.id, 'duplicate test id');
     ids.add(test.id);
     if (!isRepoRelativePath(test.file)) fail(`tests[${index}].file`, test.file, 'must be a repository-relative path');
+    checkDependenciesKnown(test, (value) => fail(`tests[${index}].dependenciesKnown`, value, 'must be a boolean'));
     return compactTest({
       id: test.id,
       file: test.file,
       lines: validateEntries(test, 'lines', index, LINE_RE, 'path:N'),
       branches: validateEntries(test, 'branches', index, BRANCH_RE, 'path:N:K'),
       outcomes: validateEntries(test, 'outcomes', index, null),
+      dependenciesKnown: test.dependenciesKnown,
     });
   });
   if (!Object.hasOwn(value, 'executableLines')) return { version: 1, tests };
@@ -266,12 +276,14 @@ function readV2Test(value, lineNumber, ids) {
   if (!Array.isArray(value.outcomes) || value.outcomes.some((outcome) => typeof outcome !== 'string')) {
     fail('outcomes must be an array of strings');
   }
+  checkDependenciesKnown(value, () => fail('dependenciesKnown must be a boolean'));
   return {
     id: value.id,
     file: value.file,
     lines: canonicalSet('lines', lines),
     branches: canonicalSet('branches', branches),
     outcomes: [...new Set(value.outcomes)].sort(),
+    ...(value.dependenciesKnown === false ? { dependenciesKnown: false } : {}),
   };
 }
 
