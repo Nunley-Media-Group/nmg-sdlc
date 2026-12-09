@@ -174,7 +174,7 @@ describe('@SCN006 Onboard and upgrade offer REVIEW.md', () => {
     expect(onboard).toContain('An existing `REVIEW.md` is the project\'s own and is never changed');
     expect(upgrade).toContain('scripts/sdlc-review-md.mjs" detect --root .');
     expect(upgrade).toContain('"<plugin-root>/scripts/sdlc-review-md.mjs","ensure","--from",".nmg-sdlc/plans/REVIEW.md","--root","."');
-    expect(upgrade).toContain('A customized file is never overwritten');
+    expect(upgrade).toContain('A customized file is never written, before or after approval');
   });
 });
 

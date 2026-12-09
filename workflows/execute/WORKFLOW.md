@@ -213,16 +213,12 @@ A failed review can show that a statement in the approved spec is false, or pres
 
 ### A review that keeps finding new defects
 
-A review in round 2 or later whose handoff reports `convergence.notConverging: true` found a defect no earlier round named (`origin: "missed"`): the repair has not converged. The controller bounds the loop itself. A review that reaches round 4 with findings stops the run with `review_not_converging`, names each round's classes, and dispatches no further repair. Handle an earlier not-converging hand-back like this:
+A review in round 2 or later whose handoff reports `convergence.notConverging: true` found a defect no earlier round named (`origin: "missed"`): the repair has not converged. The controller bounds the loop itself: it counts the review hand-backs with findings in its own run state, and the fourth in a row stops the run with `review_not_converging`, naming each round's classes, and dispatches no further repair. A passed review resets the count, and a new `/sdlc-execute` run starts at 0. Handle an earlier not-converging hand-back like this:
 
 1. `accept` the failed review, so the branch goes to the implement repair.
 2. At the repair worker's first check-in, `prompt` it with the missed classes from the handoff's `convergence.classes` and the design it must build: replace the approach for each missed class with one that holds by construction (a single choke point, an allowlist, or failing closed), fix every instance, and add an always-check rule for each class to the project's `REVIEW.md`.
 3. Do not `prompt` or `redispatch` a fresh review yourself to escape the cap. When the controller reports `review_not_converging`, report it as a halt: name each round and its classes in one line, and say that no repair was dispatched after round 4. The person decides what happens next.
-4. Tell the person how a new line of reviews starts, because until it does every later review of this branch is still past the cap and stops again on any finding. Rounds are counted in `.nmg-sdlc/verification/<N>-review-rounds.json` and start again at round 1 after either of these:
-   - the person amends the issue's spec (any change to its four files starts a new line), or
-   - the person runs `node "<plugin-root>/scripts/sdlc-review.mjs" reset-rounds --issue <N> --spec specs/<N>-<slug> --reason "<why the run may go on>"`, which records the reset and its reason in that file.
-
-   Never run `reset-rounds` yourself, and never edit or delete the rounds file: resuming past the cap is the person's decision. `--restart` reopens a review at the same head and does not reset its round.
+4. Tell the person that once they have changed the approach, rerunning `/sdlc-execute` counts from round 1: nothing outside the run's own state counts rounds, so nothing needs resetting.
 
 ### A red gate
 

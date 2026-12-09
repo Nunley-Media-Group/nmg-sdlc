@@ -7,7 +7,6 @@
  * and otherwise passes the review. After a repair, `init` scopes the next review to the listed findings and the
  * repair diff unless the repair reaches files outside the findings' scope. No validation runs here. */
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { inspectIssueSpecScope, isSpecApproved, resolveSpecDir } from './issue-spec-scope.mjs';
@@ -17,8 +16,7 @@ import { declaredOverlap } from './sdlc-shared-state.mjs';
 import { integratedSpecs } from './sdlc-conflict-context.mjs';
 import { writeFileSafely } from './sdlc-safe-write.mjs';
 
-const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--controller-run-id ID]\n'
-  + '       node scripts/sdlc-review.mjs reset-rounds --issue N --spec specs/N-SLUG --reason TEXT [--controller-run-id ID]';
+const USAGE = 'Usage: node scripts/sdlc-review.mjs <init|finalize|status> --issue N --spec specs/N-SLUG [--base BRANCH] [--restart] [--controller-run-id ID]';
 const SHA = /^[0-9a-f]{40}$/;
 export const REVIEW_LENSES = Object.freeze(['acceptance', 'failure-paths', 'test-quality', 'correctness']);
 /** Lenses a host may lack the tool for: `correctness` runs Claude Code's `/code-review` skill, so where that skill is
@@ -33,7 +31,8 @@ export const FINDING_ORIGINS = Object.freeze(['unfixed', 'regression', 'missed']
 /** `fix` repairs each instance; `redesign` replaces an approach that cannot close its class by listing cases (#787). */
 export const FINDING_REMEDIES = Object.freeze(['fix', 'redesign']);
 export const FINDING_CONFIDENCE = Object.freeze(['high', 'medium', 'low']);
-/** The review round at which a review still returning findings stops the run: the repair has not converged (#787). */
+/** The number of consecutive review hand-backs with findings in one `/sdlc-execute` run at which the controller stops
+ * the run: the repair has not converged (#787 AC10). The controller counts them in its own run state. */
 export const MAX_REVIEW_ROUNDS = 4;
 export const EXERCISED = Object.freeze(['real_entry_point', 'mocked', 'not_exercisable']);
 const ROW_KINDS = Object.freeze(['acceptance', 'requirement', 'design-path', 'consumer', 'repair', 'integrated-spec']);
@@ -48,7 +47,12 @@ function defaultRun(command, args, options = {}) {
 function ok(result) { return result && !result.error && result.status === 0; }
 function lines(result) { return String(result?.stdout ?? '').split(/\r?\n/).filter(Boolean); }
 const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0;
-const checkedList = (value) => Array.isArray(value) && value.length > 0 && value.every(nonEmpty);
+/** A `checked` entry is a non-empty string or a non-empty object (a trace or a matrix cell, #787 AC4). */
+const checkedEntry = (value) => nonEmpty(value)
+  || (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0);
+const checkedList = (value) => Array.isArray(value) && value.length > 0 && value.every(checkedEntry);
+/** An optional finding field left out: absent, null or an empty string. */
+const absent = (value) => value === undefined || value === null || value === '';
 /** The findings that are defects: every finding but an `info` note, which names no defect and no defect class (#787).
  * Every consumer of finding classes, convergence and hand-back findings filters through this one helper. */
 export function defectFindings(findings) {
@@ -58,7 +62,7 @@ export function defectFindings(findings) {
 export function defectClasses(findings) {
   return [...new Set(defectFindings(findings).map((finding) => finding.class).filter(nonEmpty))];
 }
-/** `round` counts the hand-backs of one line of reviews; `missed` counts the defects an earlier round did not name,
+/** `round` counts the reviews of one line of repairs; `missed` counts the defects an earlier round did not name,
  * so an `info` note never marks a review as not converging (#787). */
 function convergenceOf(round, findings) {
   const missed = defectFindings(findings).filter((finding) => finding.origin === 'missed');
@@ -67,104 +71,6 @@ function convergenceOf(round, findings) {
 
 export function reviewRecordPath(issue) { return `.nmg-sdlc/verification/${issue}-review.json`; }
 export function reviewSummaryPath(issue) { return `.nmg-sdlc/verification/${issue}-review.md`; }
-/**
- * The ledger of review rounds (#787 AC8, AC10): one short entry per finalized head (its status, round, defect classes and
- * the ids and summaries of its findings), never rewritten by `init`. A `reset` entry, which `reset-rounds` appends when
- * the person resumes after a `review_not_converging` stop, starts a new line of reviews, and so does an amended spec.
- */
-export function reviewRoundsPath(issue) { return `.nmg-sdlc/verification/${issue}-review-rounds.json`; }
-const LEDGER_STATUSES = Object.freeze(['passed', 'findings', 'reset']);
-/** The ledger keeps its latest entries only; a line of reviews stops at MAX_REVIEW_ROUNDS long before this. */
-const MAX_LEDGER_ENTRIES = 64;
-const reviewError = (reasonCode, message) => Object.assign(new Error(message), { reasonCode });
-
-/**
- * The ledger's entries, or null when it is absent. A ledger that exists but is unsafe, oversize or malformed throws
- * `review_rounds_unreadable`: replacing it would reset the count of rounds, so nothing is written over it.
- */
-export function readReviewRounds(cwd, issue) {
-  const path = join(cwd, reviewRoundsPath(issue));
-  let stat;
-  try { stat = lstatSync(path); } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw reviewError('review_rounds_unreadable', `${reviewRoundsPath(issue)}: ${error?.code ?? error?.message}`);
-  }
-  let ledger = null;
-  try {
-    if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 1024 * 1024) ledger = JSON.parse(readFileSync(path, 'utf8'));
-  } catch { ledger = null; }
-  if (ledger?.schemaVersion === 1 && ledger.issue === issue && Array.isArray(ledger.entries)
-    && ledger.entries.every((entry) => entry && LEDGER_STATUSES.includes(entry.status) && Array.isArray(entry.classes))) return ledger.entries;
-  throw reviewError('review_rounds_unreadable', `${reviewRoundsPath(issue)} is not a readable review-rounds ledger; run sdlc-review.mjs reset-rounds to start a new one`);
-}
-function writeReviewRounds(cwd, issue, entries) {
-  writeJson(cwd, reviewRoundsPath(issue), { schemaVersion: 1, issue, entries: entries.slice(-MAX_LEDGER_ENTRIES) });
-}
-
-/** The content of the spec's four files, hashed: a ledger entry made under another spec belongs to another line of reviews. */
-export function specDigest(cwd, specPath) {
-  const hash = createHash('sha256');
-  for (const name of ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin']) {
-    let text = '';
-    try { text = readFileSync(join(cwd, specPath, name), 'utf8').replace(/\r\n/g, '\n'); } catch { text = ''; }
-    hash.update(`${name}\0${text}\0`);
-  }
-  return hash.digest('hex');
-}
-
-/** A finding as the ledger keeps it: enough to name it in a later round, never its full record. */
-const ledgerFinding = ({ id, severity, class: defect, files, summary }) => ({ id, severity, class: defect,
-  files: Array.isArray(files) ? files.slice(0, 20) : [], summary: String(summary ?? '').slice(0, 300) });
-
-/**
- * The ledger a review record from before the ledger stands for (#787 AC15): the earlier rounds it names, which carry no
- * head, then the record itself. Only a finalized record seeds it; a review record never changes the ledger after that.
- */
-function seededRounds(previous, specHash) {
-  if (!previous || !['passed', 'findings'].includes(previous.status) || !SHA.test(previous.headSha ?? '')) return [];
-  const earlier = (Array.isArray(previous.priorClasses) ? previous.priorClasses : [])
-    .map((entry) => ({ headSha: null, status: 'findings', specHash, classes: Array.isArray(entry?.classes) ? entry.classes : [], findings: [] }));
-  return [...earlier, { headSha: previous.headSha, status: previous.status, specHash, classes: defectClasses(previous.findings),
-    findings: (previous.findings ?? []).map(ledgerFinding) }];
-}
-
-/**
- * The hand-backs the review at `headSha` continues: the trailing run of `findings` entries of the ledger whose heads are
- * ancestors of HEAD, back to the last `passed` one, the last `reset` one, or the last one made under another spec. An
- * entry at HEAD itself is the review being redone, and an entry at a head this branch no longer contains belongs to no
- * line of this review; neither counts. A headless entry is an earlier round a pre-ledger record named, so it belongs to
- * the run it precedes.
- */
-function handBacks(entries, headSha, specHash, cwd, run) {
-  const trail = [];
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (entry.status === 'reset') break;
-    if (entry.headSha === headSha) continue;
-    if (entry.headSha !== null && !(SHA.test(entry.headSha ?? '') && ok(run('git', ['merge-base', '--is-ancestor', entry.headSha, 'HEAD'], { cwd })))) continue;
-    if (entry.status === 'passed' || (entry.specHash && entry.specHash !== specHash)) break;
-    trail.unshift(entry);
-  }
-  return trail;
-}
-
-/**
- * Starts a new line of reviews (#787 AC10): appends a `reset` entry, with the person's reason, so the next review is
- * round 1. The person runs it after deciding how to go on from a `review_not_converging` stop. An unreadable ledger is
- * replaced by one holding only the reset, which the entry records.
- */
-export function resetReviewRounds({ issue, spec, reason, cwd = process.cwd(), run = defaultRun, now = () => new Date() } = {}) {
-  if (!nonEmpty(reason)) throw reviewError('review_reset_reason_missing', 'reset-rounds needs --reason');
-  const specPath = String(spec ?? '').split('\\').join('/').replace(/\/$/, '');
-  let entries;
-  let replacedUnreadable = false;
-  try { entries = readReviewRounds(cwd, issue) ?? []; } catch { entries = []; replacedUnreadable = true; }
-  const entry = { headSha: head(cwd, run), status: 'reset', classes: [], reason: reason.trim().slice(0, 500),
-    specHash: specDigest(cwd, specPath), at: now().toISOString(), ...(replacedUnreadable ? { replacedUnreadable } : {}) };
-  writeReviewRounds(cwd, issue, [...entries, entry]);
-  return entry;
-}
-
 /** The stored review record for an issue, or null when it is absent, unsafe or malformed. */
 export function readReview(cwd, issue) {
   const path = join(cwd, reviewRecordPath(issue));
@@ -317,18 +223,6 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     lenses: REVIEW_LENSES.map((id) => ({ id, status: 'pending', summary: '', checked: [] })),
     rows, findings: [], dropped: [], status: 'pending', createdAt: now().toISOString(),
   };
-  // The round and the earlier rounds' classes come from the ledger alone, so a pending, restarted or abandoned record
-  // cannot reset them (#787 AC8, AC10). A ledger that is absent is seeded once from a finalized pre-ledger record (AC15);
-  // one that is unreadable stops the review (`review_rounds_unreadable`) rather than being replaced.
-  const specHash = specDigest(cwd, specPath);
-  let entries = readReviewRounds(cwd, issue);
-  if (!entries) {
-    entries = previous?.specPath === specPath ? seededRounds(previous, specHash) : [];
-    if (entries.length) writeReviewRounds(cwd, issue, entries);
-  }
-  const continued = handBacks(entries, headSha, specHash, cwd, run);
-  record.round = continued.length + 1;
-  record.priorClasses = continued.map((entry, index) => ({ round: index + 1, classes: entry.classes }));
   const finalized = previous && ['passed', 'findings'].includes(previous.status) && previous.specPath === specPath
     && SHA.test(previous.headSha ?? '') && previous.headSha !== headSha
     && ok(run('git', ['merge-base', '--is-ancestor', previous.headSha, 'HEAD'], { cwd }));
@@ -336,6 +230,14 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     const repairPaths = repairPathsSince(cwd, run, previous.headSha);
     const scope = repairPaths ? repairScope(previous, repairPaths) : { scoped: false, outside: [] };
     record.previous = { headSha: previous.headSha, status: previous.status };
+    // A review after one that closed with findings is the next round; the round is informational, and the controller
+    // never reads it to stop a run (#787 AC8, AC10). A record from before #787 has no round and counts as round 1 (AC15).
+    if (previous.status === 'findings') {
+      const earlier = Number.isInteger(previous.round) && previous.round >= 1 ? previous.round : 1;
+      record.round = earlier + 1;
+      record.priorClasses = [...(Array.isArray(previous.priorClasses) ? previous.priorClasses : []),
+        { round: earlier, classes: defectClasses(previous.findings) }];
+    }
     record.repairPaths = repairPaths ?? [];
     record.previousFindings = previous.findings;
     if (scope.scoped) {
@@ -353,18 +255,26 @@ export function initReview({ issue, spec, base = 'main', cwd = process.cwd(), ru
     } else {
       record.scopeEscape = scope.outside;
     }
-  } else if (continued.length) {
-    // The record before this one is pending, restarted or abandoned: the hand-back it continues is the ledger's latest,
-    // whose findings this full review confirms fixed.
-    const latest = continued[continued.length - 1];
-    if (latest.headSha) {
-      record.previous = { headSha: latest.headSha, status: latest.status };
-      record.repairPaths = repairPathsSince(cwd, run, latest.headSha) ?? [];
-    }
-    record.previousFindings = Array.isArray(latest.findings) ? latest.findings : [];
+  } else if (previous && previous.specPath === specPath && previous.previous?.status === 'findings'
+    && SHA.test(previous.previous.headSha ?? '') && (previous.headSha === headSha || previous.status === 'pending')
+    && ok(run('git', ['merge-base', '--is-ancestor', previous.previous.headSha, 'HEAD'], { cwd }))) {
+    // A review restarted at its head, or left pending before a further repair, is redone in full: it keeps the round,
+    // the earlier rounds' classes and the hand-back it continues, whose findings it confirms fixed.
+    record.round = recordRound(previous);
+    record.priorClasses = Array.isArray(previous.priorClasses) ? previous.priorClasses : [];
+    record.previous = { headSha: previous.previous.headSha, status: 'findings' };
+    record.repairPaths = repairPathsSince(cwd, run, previous.previous.headSha) ?? [];
+    record.previousFindings = Array.isArray(previous.previousFindings) ? previous.previousFindings : [];
   }
   writeJson(cwd, reviewRecordPath(issue), record);
   return { record, resumed: false };
+}
+
+/** The record's round: a review after a hand-back with findings is at least round 2, whatever the record says, so a
+ * record edited without its round still needs every finding's origin (#787 AC8). */
+function recordRound(record) {
+  const round = Number.isInteger(record.round) && record.round >= 1 ? record.round : 1;
+  return record.previous?.status === 'findings' ? Math.max(round, 2) : round;
 }
 
 function unevaluated(record, required) {
@@ -381,7 +291,7 @@ function unevaluated(record, required) {
     const lens = record.lenses.find((entry) => entry?.id === id);
     if (lens?.status === 'complete') {
       // A complete lens says what it checked: an empty list is no evidence the lens ran (#787 AC4).
-      if (!checkedList(lens.checked)) gaps.push(`lens:${id} (checked is empty)`);
+      if (!checkedList(lens.checked)) gaps.push(`lens:${id} (checked needs at least one entry, each a non-empty string or object)`);
       continue;
     }
     if (OPTIONAL_LENSES.includes(id) && lens?.status === 'not_run' && typeof lens.summary === 'string' && lens.summary.trim()) continue;
@@ -392,7 +302,7 @@ function unevaluated(record, required) {
   (Array.isArray(record.dropped) ? record.dropped : []).forEach((lead, index) => {
     if (!lead || !REVIEW_LENSES.includes(lead.lens) || !nonEmpty(lead.summary) || !nonEmpty(lead.reason)) gaps.push(`dropped ${index + 1} (needs lens, summary and reason)`);
   });
-  const round = record.round ?? 1;
+  const round = recordRound(record);
   record.findings.forEach((finding, index) => {
     const name = finding?.id ?? index + 1;
     if (!finding || typeof finding.summary !== 'string' || !finding.summary.trim() || !REVIEW_SEVERITIES.includes(finding.severity)
@@ -405,18 +315,20 @@ function unevaluated(record, required) {
     if (!nonEmpty(finding.class) || !nonEmpty(finding.sweep) || !FINDING_CONFIDENCE.includes(finding.confidence)) {
       gaps.push(`finding ${name} (needs class, sweep and confidence)`);
     }
-    if (finding.remedy !== undefined && !FINDING_REMEDIES.includes(finding.remedy)) gaps.push(`finding ${name} (remedy must be fix or redesign)`);
+    if (!absent(finding.remedy) && !FINDING_REMEDIES.includes(finding.remedy)) gaps.push(`finding ${name} (remedy must be fix or redesign)`);
     // From round 2 every finding says whether the repair left it, reintroduced it, or missed it (#787 AC8).
-    if (!FINDING_ORIGINS.includes(finding.origin) && (round >= 2 || finding.origin !== undefined)) {
+    if (!FINDING_ORIGINS.includes(finding.origin) && (round >= 2 || !absent(finding.origin))) {
       gaps.push(`finding ${name} (needs origin: unfixed, regression or missed)`);
     }
   });
   return gaps;
 }
 
-/** Every finding of the review: the recorded ones, plus one for each failing row that no finding names. */
+/** Every finding of the review: the recorded ones, plus one for each failing row that no defect finding names. */
 export function reviewFindings(record) {
-  const named = new Set(record.findings.flatMap((finding) => finding.rows ?? []));
+  // Only a defect finding accounts for a failing row: a row that only an info note names is still a blocking finding,
+  // so its repair is reviewed again (#787).
+  const named = new Set(defectFindings(record.findings).flatMap((finding) => finding.rows ?? []));
   const implied = record.rows.filter((row) => FAILING_VERDICTS.includes(row.verdict) && !named.has(row.id))
     .map((row) => ({ id: `row:${row.id}`, lens: row.kind === 'design-path' ? 'failure-paths' : 'acceptance', severity: 'blocking',
       rows: [row.id], files: [], summary: `${row.id} is ${row.verdict}: ${row.evidence}` }));
@@ -436,7 +348,7 @@ function summaryMarkdown(record, findings) {
   return [
     `# Review checklist for #${record.issue}`, '',
     `**Reviewed head**: ${record.headSha}`,
-    `**Round**: ${record.round ?? 1}`,
+    `**Round**: ${recordRound(record)}`,
     `**Mode**: ${record.mode}${record.previous ? ` (previous review at ${record.previous.headSha}: ${record.previous.status})` : ''}`,
     `**Result**: ${record.status}`, '',
     '| Row | Kind | Verdict | Exercised | Evidence |', '|-----|------|---------|-----------|----------|',
@@ -488,7 +400,7 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const returned = failing ? findings : defectFindings(findings);
   const blocking = findings.filter((finding) => finding.severity === 'blocking');
   const mocked = record.rows.filter((row) => row.exercised === 'mocked').map((row) => row.id);
-  const round = record.round ?? 1;
+  const round = recordRound(record);
   const convergence = convergenceOf(round, findings);
   // A review that keeps finding defects no earlier round named tells the repair to change approach, not to patch again (#787 AC9).
   const repairNote = convergence.notConverging
@@ -497,17 +409,9 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
   const handoffPath = `.nmg-sdlc/handoffs/${issue}-verify.json`;
   const handoffTarget = (() => { try { return lstatSync(join(cwd, handoffPath)); } catch { return null; } })();
   if (handoffTarget && (handoffTarget.isSymbolicLink() || !handoffTarget.isFile())) return refuse('handoff_target_unsafe', {});
-  let ledger;
-  try { ledger = readReviewRounds(cwd, issue) ?? []; } catch (error) { return refuse(error.reasonCode, { ledger: reviewRoundsPath(issue) }); }
   record.status = returned.length ? 'findings' : 'passed';
   record.mockedEntryPoints = mocked;
   record.finalizedAt = now().toISOString();
-  // The ledger entry is written before the record, so a stop between the two leaves the round counted; finalizing the
-  // same head again replaces that head's entry.
-  const entries = ledger.filter((entry, index, all) => !(index === all.length - 1 && entry.headSha === record.headSha && entry.status !== 'reset'));
-  entries.push({ headSha: record.headSha, status: record.status, round, specHash: specDigest(cwd, specPath), classes: defectClasses(findings),
-    findings: findings.map(ledgerFinding), finalizedAt: record.finalizedAt });
-  writeReviewRounds(cwd, issue, entries);
   writeJson(cwd, reviewRecordPath(issue), record);
   writeJson(cwd, reviewSummaryPath(issue), summaryMarkdown(record, findings));
   const listed = findings.map((finding) => `${finding.id} [${finding.severity}] ${finding.summary}`).join('; ').slice(0, 6000);
@@ -522,17 +426,15 @@ export function finalizeReview({ issue, spec, cwd = process.cwd(), run = default
 
 function parseCli(argv) {
   const [command, ...rest] = argv;
-  if (!['init', 'finalize', 'status', 'reset-rounds'].includes(command)) return null;
+  if (!['init', 'finalize', 'status'].includes(command)) return null;
   const options = { command, restart: false };
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === '--restart') { options.restart = true; continue; }
-    const name = { '--issue': 'issue', '--spec': 'spec', '--base': 'base', '--controller-run-id': 'controllerRunId', '--reason': 'reason' }[rest[index]];
+    const name = { '--issue': 'issue', '--spec': 'spec', '--base': 'base', '--controller-run-id': 'controllerRunId' }[rest[index]];
     if (!name || rest[index + 1] === undefined || options[name] !== undefined) return null;
     options[name] = rest[index += 1];
   }
   if (!/^#?[1-9]\d*$/.test(options.issue ?? '')) return null;
-  // Only reset-rounds takes a reason, and it needs one.
-  if ((command === 'reset-rounds') !== (options.reason !== undefined)) return null;
   options.issue = Number(String(options.issue).replace(/^#/, ''));
   if (!new RegExp(`^specs/${options.issue}-[^/]+/?$`).test(String(options.spec ?? '').split('\\').join('/'))) return null;
   return options;
@@ -561,9 +463,7 @@ export function runCli(argv = process.argv.slice(2)) {
         ...(record.scopeEscape?.length ? { fullReviewBecause: record.scopeEscape } : {}) }, null, 2)}\n`);
       return 0;
     }
-    const outcome = options.command === 'reset-rounds'
-      ? { status: 0, stdout: `${JSON.stringify({ ok: true, ledger: reviewRoundsPath(options.issue), reset: resetReviewRounds(options) })}\n` }
-      : finalizeReview(options);
+    const outcome = finalizeReview(options);
     process.stdout.write(outcome.stdout);
     return outcome.status;
   } catch (error) {

@@ -77,7 +77,7 @@ The review is four lenses over the same change. Run them in parallel as subagent
 
 **Find, then verify.** Each lens reports every defect it finds, each with a `severity` and a `confidence` (`high`, `medium` or `low`), and leaves nothing out for low confidence or low severity: a doubtful finding is recorded with `confidence: "low"`, not held back. A separate verification pass then reads the code for each finding and either confirms it or drops it, recording the reason for each drop under `dropped`. The verification pass drops only what it can refute and never changes a severity. Finding and verifying are separate steps so that a lens does not filter its own output.
 
-**Each lens enumerates what it checked.** Before a lens is `complete`, its `checked` list names what it covered, one entry per item:
+**Each lens enumerates what it checked.** Before a lens is `complete`, its `checked` list names what it covered, one entry per item. An entry is a non-empty string or a non-empty object (a trace row or a matrix cell with its fields), whichever records the item plainly:
 - `acceptance`: one trace per criterion and requirement: its entry point, the `file:line` that does it, its test, and whether the result is observed.
 - `failure-paths`: for every new or changed input, I/O call or state change, the matrix of error, timeout, missing, malformed or out-of-range input, partial write, crash and restart, retry and idempotency, and concurrent use, with an outcome for each cell.
 - `test-quality`: for every new or changed branch, a named mutation and the test that would fail on it, or a finding that none would. Each mock on the path under test is flagged.

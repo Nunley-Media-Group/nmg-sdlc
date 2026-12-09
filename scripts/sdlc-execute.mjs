@@ -227,11 +227,10 @@ export function stageEffort(step, failure, config = STAGE_MODEL_DEFAULTS, phase 
   const effort = stageEntry(step, failure, config, phase).effort;
   return effort === 'default' ? undefined : effort;
 }
-/** The review rounds a review handoff reports, each with the classes its findings named: the rounds the record already
- * carries, then the round this handoff closes (#787 AC10). An `info` note names no class in any round. */
-function reviewRoundsDiagnosis(priorClasses, handoff) {
-  const current = { round: handoff.round ?? 1, classes: defectClasses(handoff.findings) };
-  return [...priorClasses, current].map(({ round, classes }) => `round ${round}: ${classes.length ? classes.join(', ') : 'no class recorded'}`).join('; ');
+/** The diagnosis of a review that has not converged: each consecutive hand-back of this run, with the classes its
+ * findings named (#787 AC10). An `info` note names no class. */
+function reviewRoundsDiagnosis(rounds) {
+  return rounds.map(({ head, classes }, index) => `round ${index + 1} (${String(head ?? '').slice(0, 12)}): ${classes.length ? classes.join(', ') : 'no class recorded'}`).join('; ');
 }
 function repairDispatch(step, failure) {
   // A failed start (worktree, setup, branch) is environmental: the code was never implemented, so the next implement
@@ -1292,6 +1291,9 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
     for (const issue of issues) {
       let failure = null;
       const history = [];
+      // The consecutive review hand-backs with findings in this run (#787 AC10): a passed review clears it, a new run
+      // starts it empty, and nothing outside this run's state (no review record, no file) decides the round cap.
+      const reviewRounds = [];
       // The checkout this issue is worked in, once it has one; until then the invoking checkout only starts it.
       let workdir = null;
       let queued = false;
@@ -1715,6 +1717,7 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
             if (after.branch !== current.branch || !reviewCurrent(at, run, issue, after.head)) throw new Error('review_handoff_unproven');
             needsImplement = false;
             failure = null;
+            reviewRounds.length = 0;
             output.push(`#${issue}: review passed`);
             saveEvidence(at, 'review', 'passed', after.head, readReview(at, issue)?.headSha ?? null);
             continue;
@@ -1815,12 +1818,15 @@ export function runExecute({ args = '', cwd = process.cwd(), env = process.env, 
           throw new Error(`${handoff.reasonCode ?? 'intervention_required'}: ${handoff.summary}; preserved ${handoff.artifacts.join(', ')}`);
         }
         // A review that still finds defects at the round cap has not converged: no further repair is dispatched (#787 AC10).
-        if (reviewed && handoff.status === 'failed' && Number(handoff.round ?? 1) >= MAX_REVIEW_ROUNDS) {
-          const diagnosis = reviewRoundsDiagnosis(readReview(at, issue)?.priorClasses ?? [], handoff);
-          recordFailure({ step, head: after.head, reasonCode: 'review_not_converging',
-            summary: `round ${handoff.round} of the review still finds defects; the repair has not converged (${diagnosis})`,
-            artifacts: handoff.artifacts });
-          throw new Error(`review_not_converging: round ${handoff.round}: ${diagnosis}`);
+        if (reviewed && handoff.status === 'failed' && handoff.reasonCode === 'review_findings') {
+          reviewRounds.push({ head: after.head, classes: defectClasses(handoff.findings) });
+          if (reviewRounds.length >= MAX_REVIEW_ROUNDS) {
+            const diagnosis = reviewRoundsDiagnosis(reviewRounds);
+            recordFailure({ step, head: after.head, reasonCode: 'review_not_converging',
+              summary: `round ${reviewRounds.length} of the review in this run still finds defects; the repair has not converged (${diagnosis})`,
+              artifacts: handoff.artifacts });
+            throw new Error(`review_not_converging: round ${reviewRounds.length}: ${diagnosis}`);
+          }
         }
         recordFailure({ step, head: after.head, reasonCode: handoff.reasonCode ?? 'failed',
           summary: handoff.summary, artifacts: handoff.artifacts });

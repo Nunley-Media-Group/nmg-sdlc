@@ -8,7 +8,7 @@ language, framework or test runner: every fact comes from the project.
 
 Each marker is an HTML comment of the form `<!-- nmg-sdlc:hydrate <key> -->`. Replace the whole comment with the text
 its key asks for, read from the sources listed. Keep every `<!-- nmg-sdlc:rule ... -->` marker: those are stable rule
-ids that `detect`, `check` and `patch` read, not placeholders.
+ids that `detect` and `check` read, not placeholders.
 
 | Key | Write | Read from |
 |-----|-------|-----------|
