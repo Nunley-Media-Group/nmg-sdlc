@@ -47,7 +47,7 @@ describe('@SCN002 /sdlc-run is a generated command file for every hooks-register
 describe('@SCN003 A session without gate tools is refused, and execute never runs a stage itself', () => {
   it('prints the TUI line except for execute', () => {
     const workflow = read('workflows/run/WORKFLOW.md');
-    expect(workflow).toContain('Otherwise, for any workflow but `execute`, print `Run /sdlc-<workflow> in the TUI.` and stop.');
+    expect(workflow).toContain('Otherwise, for any workflow but `execute` and a `--hands-off` `write-spec`, print `Run /sdlc-<workflow> in the TUI.` and stop.');
     expect(workflow).toContain('tell the person to type `/sdlc-<workflow> <arguments>` in this session');
   });
 

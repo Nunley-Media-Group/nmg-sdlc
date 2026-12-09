@@ -2,7 +2,7 @@
 
 **Consumed by**: `/sdlc-run`, which prepends this file to the workflow it renders with `--gates decision-cards`.
 
-This session has no native plan mode, no `AskUserQuestion` and no `ExitPlanMode`, as in a Claude Code Projects thread or another cloud session. It does offer a tool that puts one multiple-choice decision in front of the person (a decision card: one question, 2 to 4 options, one recommended), and the person reads documents and pull requests there, often hours later. The rules below replace every step of the workflow that follows which enters plan mode, calls `AskUserQuestion`, writes the plan-mode plan file, or calls `ExitPlanMode`. Every other rule of the workflow still applies unchanged, including what may not be mutated before approval.
+This session has no native plan mode, no `AskUserQuestion` and no `ExitPlanMode`, as in a Claude Code Projects thread or another cloud session. It does offer a tool that puts one multiple-choice decision in front of the person (a decision card: one question, 2 to 4 options, one recommended), and the person reads documents and pull requests there, often hours later. The rules below replace every step of the workflow that follows which enters plan mode, calls `AskUserQuestion`, writes the plan-mode plan file, or calls `ExitPlanMode`. Every other rule of the workflow still applies unchanged, including what may not be mutated before approval. When the hands-off planning rules (`references/hands-off-planning.md`) follow these, the person asked for a spec planned without them: those rules replace **Questions** and **Plan approval** below.
 
 ## Questions
 
