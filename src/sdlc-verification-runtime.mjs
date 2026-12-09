@@ -6,10 +6,11 @@ import { canonicalJson, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, 
 import { acquireHeavySlot } from "./heavy-pool.mjs";
 import { globRegex, matches } from "./sdlc-glob.mjs";
 import { explainSelection, selectionPreview } from "./sdlc-selection-explanation.mjs";
-import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, unaccountedPaths, fallbackPathsOf, versionOnlyBetween, versionOnlyChanges } from "./sdlc-test-selection.mjs";
+import { MAX_UNTRACKED_FILE_BYTES, rebaseTestId, rejectionOf, rejectionSummary, resolveChangeSelection, selectedTestPaths, testIdPath, unaccountedPaths, fallbackPathsOf, versionOnlyBetween, versionOnlyChanges } from "./sdlc-test-selection.mjs";
+import { carryTestReuse, planTestReuse, readTestReuse, removeTestReuse, writeTestReuse } from "./sdlc-test-reuse.mjs";
 import { StageModelsError } from "./stage-models.mjs";
 import { loadStageModels } from "./stage-models-file.mjs";
-import { COVERAGE_ALL_ENV, COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
+import { COVERAGE_ALL_ENV, COVERAGE_DEPENDENCIES_ENV, COVERAGE_OUTPUT_ENV, createCoverageOutput, hasLine, loadTestCoverageConfig, readCoverageRun, removeCoverageOutput, unionRanges } from "./test-coverage.mjs";
 import { CANCEL_GRACE_MS, terminateOwnedProcessGroup, terminateOwnedProcessGroupAfterLeaderLoss } from "./process-supervision.mjs";
 
 const SAFE_ENV = ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
@@ -419,6 +420,10 @@ function priorPassedResults(root, key) {
   } catch {}
   return passed;
 }
+/** A selection without the per-test reuse plan of the run that recorded it (#778). */
+function withoutReuse({ reuse: _reuse, ...selection }) {
+  return selection;
+}
 /**
  * What a pre-merge run may carry forward from the last record of `key`: that record was written at a clean ancestor of
  * the clean current head, for the same spec and steering. `paths` are the paths that differ between the two heads and
@@ -432,17 +437,45 @@ function carryContext(root, key, runtime, specDir) {
     if (artifact.tier !== undefined && artifact.tier !== "pre-merge") return null;
     const fromHeadSha = artifact.identity?.headSha;
     const head = git(root, ["rev-parse", "HEAD"]).stdout.trim();
-    if (!/^[0-9a-f]{40}$/.test(fromHeadSha ?? "") || fromHeadSha === head) return null;
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(fromHeadSha ?? "") || fromHeadSha === head) return null;
     if (artifact.identity.steeringHash !== runtime.steeringHash || artifact.identity.specHash !== specHash(specDir)) return null;
     if (dirtyIdentity(root).treeState !== "clean") return null;
     if (git(root, ["merge-base", "--is-ancestor", fromHeadSha, "HEAD"], true).status !== 0) return null;
     const changed = git(root, ["diff", "--name-only", "--no-renames", "-z", fromHeadSha, "HEAD"]).stdout.split("\0")
       .filter(Boolean).map((path) => path.split("\\").join("/"));
     const report = `${relative(root, resolve(specDir)).split("\\").join("/")}/verification-report.md`;
-    const candidates = changed.filter((path) => !path.startsWith(".nmg-sdlc/") && path !== report && !matches(path, runtime.selection?.docPaths ?? []));
+    const traced = changed.filter((path) => !path.startsWith(".nmg-sdlc/") && path !== report);
+    const candidates = traced.filter((path) => !matches(path, runtime.selection?.docPaths ?? []));
     const versionOnly = versionOnlyBetween(root, fromHeadSha, head, candidates);
-    return { fromHeadSha, artifact, changedSince: changed.sort(), paths: candidates.filter((path) => !versionOnly.includes(path)).sort() };
+    const paths = candidates.filter((path) => !versionOnly.includes(path)).sort();
+    // `untraced`: the documentation and version-only files changed since, which no carry counts but a test may read as
+    // input data, so the per-test reuse plan must still place them (#778).
+    return { fromHeadSha, artifact, changedSince: changed.sort(), paths, untraced: traced.filter((path) => !paths.includes(path)).sort() };
   } catch { return null; }
+}
+/**
+ * The repository files that configure the per-test coverage command (#778): steering/test-coverage.json and each file
+ * its coverage `program` or `args` names, whole or after an option's `=`. A change to one may change how every test's coverage is collected, so the
+ * reuse plan reruns every selected test after it. A missing or invalid configuration names only its own file.
+ */
+function coverageConfigurationPaths(root) {
+  const paths = new Set(["steering/test-coverage.json"]);
+  try {
+    const { config, missing } = loadTestCoverageConfig(root);
+    if (!missing) {
+      // An option may carry its file after `=` (`--config=jest.cov.config.js`), so that value is checked as well.
+      const values = [config.coverage.program, ...config.coverage.args].filter((value) => typeof value === "string" && value)
+        .flatMap((value) => (value.includes("=") ? [value, value.slice(value.indexOf("=") + 1)] : [value]));
+      for (const value of values) {
+        if (!value) continue;
+        const absolute = resolve(root, value);
+        const path = relative(root, absolute).split("\\").join("/");
+        if (!path || path === ".." || path.startsWith("../") || /^[a-zA-Z]:/.test(path)) continue;
+        try { if (statSync(absolute).isFile()) paths.add(path); } catch {}
+      }
+    }
+  } catch {}
+  return paths;
 }
 function setupIdentity(root, specDir, runtime) {
   let headSha = null;
@@ -606,7 +639,7 @@ function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_
  * names the file's state. The command runs only the selected tests, so the lines every test of its report hits count
  * as hit, whatever form the selected ids take; `testFiles` holds the `file` of each report test.
  */
-async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests, envKeys, runCoverage, acquireSlot, signal, limits = {} }) {
+async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests, envKeys, runCoverage, acquireSlot, signal, limits = {}, reused = null }) {
   const { timeoutMs = COVERAGE_TIMEOUT_MS, maxOutputBytes = MAX_COVERAGE_OUTPUT } = limits;
   let config;
   try {
@@ -620,12 +653,14 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
   for (const key of envKeys) if (process.env[key] !== undefined) env[key] = process.env[key];
   // The gate reports only the selected tests: the whole-suite signal of the test-layer migration never reaches it.
   delete env[COVERAGE_ALL_ENV];
-  let report;
+  // The fresh report holds the tests this run executed. With none to run (every selected test reused, #778) the command
+  // is not started and the report is empty.
+  let report = { tests: [], executableLines: null };
   let held = null;
   // The coverage command takes heavy-job capacity only when steering/test-coverage.json marks it `heavy` (true for the
   // default cost, or a positive integer cost); an unmarked command starts at once.
   const heavy = config.coverage.heavy;
-  if (heavy === true || Number.isSafeInteger(heavy)) {
+  if (tests.length && (heavy === true || Number.isSafeInteger(heavy))) {
     try {
       held = await acquireSlot({ label: `coverage (#${issue})`, projectRoot, issue: Number(issue), cost: heavy === true ? null : heavy, signal });
     } catch (error) {
@@ -635,22 +670,26 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
   }
   let output = null;
   try {
-    output = createCoverageOutput();
-    env[COVERAGE_OUTPUT_ENV] = output.file;
-    const response = await runCoverage(config.coverage.program, config.coverage.args.concat(tests),
-      { cwd: projectRoot, env, timeout: timeoutMs, maxOutput: maxOutputBytes, signal });
-    // A failed command leaves its log in `logDir` and names it, with the end of its stderr, in the summary.
-    const failed = (reason, status) => coverageFailure({ projectRoot, logDir, reason, status, stdout: String(response?.stdout ?? ""),
-      stderr: String(response?.stderr ?? ""), stderrTruncated: response?.stderrTruncated ?? 0 });
-    if (response?.cancelled || signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
-    if (response?.timedOut) return failed(`coverage command timed out after ${timeoutMs / 1000} s`, `timed out after ${timeoutMs / 1000} s`);
-    if (response?.overflow) return failed(`coverage report exceeded ${maxOutputBytes} bytes`, `report exceeded ${maxOutputBytes} bytes`);
-    if (!response || response.error || response.status !== 0) {
-      if (response?.error) return failed(`coverage command failed: ${response.error.message}`, `start failed: ${response.error.message}`);
-      const exit = response?.status != null ? `exited ${response.status}` : response?.signal ? `ended by signal ${response.signal}` : "ended without an exit status";
-      return failed(`coverage command failed: ${exit}`, exit);
+    if (tests.length) {
+      output = createCoverageOutput();
+      env[COVERAGE_OUTPUT_ENV] = output.file;
+      // This gate reads `dependenciesKnown`, so the command may report it (#778).
+      env[COVERAGE_DEPENDENCIES_ENV] = "1";
+      const response = await runCoverage(config.coverage.program, config.coverage.args.concat(tests),
+        { cwd: projectRoot, env, timeout: timeoutMs, maxOutput: maxOutputBytes, signal });
+      // A failed command leaves its log in `logDir` and names it, with the end of its stderr, in the summary.
+      const failed = (reason, status) => coverageFailure({ projectRoot, logDir, reason, status, stdout: String(response?.stdout ?? ""),
+        stderr: String(response?.stderr ?? ""), stderrTruncated: response?.stderrTruncated ?? 0 });
+      if (response?.cancelled || signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
+      if (response?.timedOut) return failed(`coverage command timed out after ${timeoutMs / 1000} s`, `timed out after ${timeoutMs / 1000} s`);
+      if (response?.overflow) return failed(`coverage report exceeded ${maxOutputBytes} bytes`, `report exceeded ${maxOutputBytes} bytes`);
+      if (!response || response.error || response.status !== 0) {
+        if (response?.error) return failed(`coverage command failed: ${response.error.message}`, `start failed: ${response.error.message}`);
+        const exit = response?.status != null ? `exited ${response.status}` : response?.signal ? `ended by signal ${response.signal}` : "ended without an exit status";
+        return failed(`coverage command failed: ${exit}`, exit);
+      }
+      report = readCoverageRun({ outputFile: output.file, stdout: String(response.stdout ?? "") });
     }
-    report = readCoverageRun({ outputFile: output.file, stdout: String(response.stdout ?? "") });
   } catch (error) {
     if (signal?.aborted) return { status: "incomplete", summary: "coverage cancelled" };
     return { status: "failed", summary: `coverage_failed: coverage report invalid: ${String(error.message).slice(0, 300)}` };
@@ -659,10 +698,29 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
     if (output) removeCoverageOutput(output);
   }
   const lineOf = (entry) => { const at = entry.lastIndexOf(":"); return [entry.slice(0, at), Number(entry.slice(at + 1))]; };
-  const hit = unionRanges("lines", report.tests.map((test) => test.lines));
-  const executable = report.executableLines ?? null;
+  // #778: the reused tests keep the coverage the earlier passed gate recorded, less every file changed since that head, so
+  // a changed file is covered only by a test this run executed, at its current positions. A test this run reports
+  // replaces a reused test of the same id.
+  const changedSince = new Set(reused?.changedSince ?? []);
+  const keptLines = (lines) => Object.fromEntries(Object.entries(lines ?? {}).filter(([file]) => !changedSince.has(file)));
+  const freshIds = new Set(report.tests.map((test) => test.id));
+  const reusedTests = (reused?.tests ?? []).filter((test) => !freshIds.has(test.id)).map((test) => ({ ...test, lines: keptLines(test.lines) }));
+  const merged = [...report.tests, ...reusedTests];
+  const hit = unionRanges("lines", merged.map((test) => test.lines));
+  // A fresh report without executable lines falls back to the non-blank-line rule for every changed line: the recorded
+  // set says nothing of a file only this run's tests loaded, so it is used alone only when no test ran fresh.
+  const freshExecutable = report.executableLines ?? null;
+  const reusedExecutable = reused?.executableLines ? keptLines(reused.executableLines) : null;
+  const executable = reusedExecutable === null ? freshExecutable
+    : freshExecutable !== null ? unionRanges("lines", [freshExecutable, reusedExecutable])
+      : report.tests.length ? null : reusedExecutable;
+  // A record without executable lines says nothing of the files only its reused tests hit: each such file the fresh set
+  // does not name is checked by the non-blank-line rule, as a full run would check its lines, and the record keeps no
+  // executable set, so the next gate applies the same rule.
+  const unknownExecutable = new Set(reusedExecutable === null && executable !== null
+    ? reusedTests.flatMap((test) => Object.keys(test.lines ?? {})).filter((file) => !Object.hasOwn(executable, file)) : []);
   const reported = new Set([...Object.keys(hit), ...Object.keys(executable ?? {})]);
-  const testFiles = report.tests.map((test) => test.file);
+  const testFiles = merged.map((test) => test.file);
   const changed = changedLines(projectRoot, baseRef);
   const changedList = [];
   for (const path of paths.filter((candidate) => reported.has(candidate))) {
@@ -670,16 +728,20 @@ async function coverageCheck({ projectRoot, logDir, issue, baseRef, paths, tests
     try { text = readFileSync(resolve(projectRoot, path), "utf8").split("\n"); } catch {}
     for (const line of [...(changed.get(path) ?? [])].sort((a, b) => a - b)) {
       const entry = `${path}:${line}`;
-      if (executable ? hasLine(executable, path, line) : (text && text[line - 1] !== undefined && text[line - 1].trim() !== "")) changedList.push(entry);
+      if (executable && !unknownExecutable.has(path) ? hasLine(executable, path, line) : (text && text[line - 1] !== undefined && text[line - 1].trim() !== "")) changedList.push(entry);
     }
   }
   const isHit = (entry) => { const [file, line] = lineOf(entry); return hasLine(hit, file, line); };
   const hitLines = changedList.filter((entry) => isHit(entry));
   const uncovered = changedList.filter((entry) => !isHit(entry));
   const capped = (list) => list.slice(0, MAX_COVERAGE_ENTRIES);
+  // `reportTests` and `executableLines` are what this run's coverage now holds: the record of the gate keeps them.
   return { status: "checked", reported, testFiles, uncovered,
     coverage: { changedLines: capped(changedList), hitLines: capped(hitLines), uncovered: capped(uncovered),
-      counts: { changedLines: changedList.length, hitLines: hitLines.length, uncovered: uncovered.length } } };
+      counts: { changedLines: changedList.length, hitLines: hitLines.length, uncovered: uncovered.length } },
+    reportTests: merged.map(({ id, file, lines, dependenciesKnown, reads }) => ({ id, file, lines, ...(typeof dependenciesKnown === "boolean" ? { dependenciesKnown } : {}),
+      ...(reads?.length ? { reads } : {}) })),
+    executableLines: unknownExecutable.size ? null : executable };
 }
 /** Loads the selection model configuration, failing as `stage_models_invalid`. */
 function selectionModels(projectRoot) {
@@ -710,6 +772,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     const prior = reuse && tier === "change" && !whole && !selectOnly ? priorPassedResults(root, key) : new Map();
     // A passed result recorded at an ancestor head is carried forward when nothing it depends on changed since.
     const carry = prior.size ? carryContext(root, key, runtime, specDir) : null;
+    // The per-test coverage record of that gate (#778), read before this run removes it.
+    const priorRecord = carry ? readTestReuse(root, key) : null;
     const startedAt = Date.now();
     // A stale local default branch would count the default branch's newer commits as this change (#767).
     const diffBase = whole ? baseRef : freshestBaseRef(root, baseRef);
@@ -739,13 +803,19 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         || matches(path, sources);
     };
     // A passed result of this validation, with this configuration, that ran on the clean tree of the carried head.
-    const carriable = (validation) => {
+    const earlierOf = (validation) => {
       const earlier = carry ? prior.get(validation.id) : null;
       if (!earlier || !(validation.provider === "builtin.command" || !String(validation.provider).startsWith("builtin."))) return null;
       const recorded = earlier.entry.result.identity;
       if (recorded?.headSha !== carry.fromHeadSha || recorded.treeState !== "clean"
         || recorded.validationConfigHash !== hash(canonicalJson(validation))) return null;
-      return carry.paths.some((path) => dependsOn(validation, path) || matches(path, fallbackPathsOf(runtime))) ? null : earlier;
+      return earlier;
+    };
+    // The earlier result, when nothing the validation depends on changed since the carried head. A changed fallback path
+    // is no reason by itself: only the validation's declared paths and surface sources count (#778, AC1).
+    const carriable = (validation) => {
+      const earlier = earlierOf(validation);
+      return earlier && !carry.paths.some((path) => dependsOn(validation, path)) ? earlier : null;
     };
     const carried = (validation, earlier, recorded = {}) => {
       const requestIdentity = identity(root, specDir, runtime, validation);
@@ -772,13 +842,16 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           durationMs: Date.now() - startedAt, identity: setupIdentity(root, specDir, runtime), baseRef, ...(runtime.tiered ? { tier: recordedTier } : {}),
           ceiling: null, changedPaths: paths, coverage,
           carried: { fromHeadSha: carry.fromHeadSha, generatedAt: carry.artifact.generatedAt ?? null, changedSince: carry.changedSince },
-          ...(carry.artifact.selection ? { selection: { ...carry.artifact.selection, ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
+          // The earlier run's reuse plan names tests that ran or were reused at that head, not at this one: a whole carry
+          // runs and reuses no test, so the carried selection drops it (#778).
+          ...(carry.artifact.selection ? { selection: { ...withoutReuse(carry.artifact.selection), ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
           results: entries };
         const carriedText = explain(() => explainSelection({ issue, runtime, paths, selectionPaths, versionOnly, applies, carriedFrom: carry.fromHeadSha }));
         if (previewing) {
           return { preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, carriedFrom: carry.fromHeadSha }),
             explanation: carriedText };
         }
+        carryTestReuse(root, key, priorRecord, carry, artifact.identity.headSha);
         writeVerificationArtifact(root, key, artifact);
         return artifact;
       }
@@ -806,28 +879,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       }
     }
     const selectedSurfaces = !selection ? null : docsOnly ? [] : selection.surfaces;
-    const explanation = explain(() => explainSelection({ issue: whole ? null : issue, runtime, paths, selectionPaths, versionOnly, applies, selection,
-      selectedSurfaces, docsOnly, rejection }));
-    if (selectOnly) return { selection, explanation };
-    if (previewing) {
-      return { selection, explanation, preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, selection, selectedSurfaces }) };
-    }
     const boundSurfaces = (validation) => runtime.surfaces.filter((surface) => surface.validations.includes(validation.id)).map((surface) => surface.id);
     const optedIn = (validation) => Boolean(selection) && validation.selection === true;
     const surfaceBound = (validation) => Boolean(selection) && boundSurfaces(validation).length > 0;
-    const affected = (validation) => optedIn(validation) || (surfaceBound(validation) && rejection?.reasonCode !== "selection_uncovered");
-    const resultSelection = (reason) => ({ provider: `claude:${selection.model}`, reason, fallbackPath: selection.fallbackPath, selectedCount: selection.tests.length });
-    const requestFor = (validation) => providerRequest({
-      schemaVersion: 1,
-      validationId: validation.id,
-      projectRoot: root,
-      logDir: `.nmg-sdlc/verification/${key}`,
-      config: structuredClone(validation.config),
-      ...(optedIn(validation) && selection.mode === "selected" && selection.tests.length ? { command: { args: validation.config.args.concat(selection.tests.map((test) => rebaseTestId(test, validation.config.cwd))) } } : {}),
-      ...(selection ? { changedPaths: [...paths], selection: { mode: selection.mode, reason: docsOnly ? "selection_empty" : selection.reason, surfaces: [...selectedSurfaces] } } : {}),
-      identity: identity(root, specDir, runtime, validation),
-      verification: verificationOf(),
-    }, signal, spawnCommand);
     // The tests the earlier gate ran for an opted-in validation: null for every test (a gate recorded before every
     // run was selected), otherwise the selected ones.
     const earlierTests = (earlier) => (carry.artifact.selection?.mode === "all" ? null
@@ -840,12 +894,69 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       if (selection.mode !== "selected") return false;
       return selection.tests.filter((test) => dependsOn(validation, String(test).split("::")[0])).every((test) => ran.includes(test));
     };
+    // What the record of the last passed gate lets this run reuse, test by test (#778). Only a run of selected tests with no
+    // rejection, and with an earlier carry context and record, reuses anything; every other run gets no plan.
+    const reusePlan = carry && priorRecord && selection?.mode === "selected" && !rejection && selection.tests.length
+      ? planTestReuse({ carry, record: priorRecord, current: { steeringHash: runtime.steeringHash, specHash: specDir ? specHash(specDir) : null },
+        earlierSelection: carry.artifact.selection, selectedTests: selection.tests,
+        optedIn: runtime.validations.filter((validation) => optedIn(validation) && validation.afterCoverage !== true && applies(validation)),
+        earlierPassed: (validation) => Boolean(earlierOf(validation)),
+        configuration: ((coverageFiles, fallbacks) => (path) => coverageFiles.has(path) || matches(path, fallbacks))(
+          coverageConfigurationPaths(root), fallbackPathsOf(runtime)) })
+      : null;
+    // The coverage the reused tests keep, for the coverage check of this run.
+    // Two selected ids of one file share its report entries, so each entry is kept once, by its report id.
+    const reuseInput = reusePlan && !reusePlan.doubt ? { tests: [...new Map(reusePlan.reused.flatMap(({ test }) => priorRecord.tests[test].report)
+      .map((item) => [item.id, item])).values()],
+      executableLines: priorRecord.executableLines ?? null, changedSince: carry.changedSince } : null;
+    // The validations the carry sends forward, as execute decides them: a rejection that fails the validation keeps it from being carried.
+    const carriedBy = Object.fromEntries(runtime.validations.flatMap((validation) => {
+      if (!applies(validation)) return [];
+      // An implement run leaves a verify-prepared validation for verify before any carry is considered.
+      if (implementStage && validation.preparedBy === PREPARED_BY_VERIFY) return [];
+      if (rejection && (optedIn(validation) || surfaceBound(validation))) return [];
+      // An opted-in validation with no selected test passes as selection_empty before any carry is considered.
+      if (optedIn(validation) && selection.mode !== "failed" && (docsOnly || !selection.tests.length)) return [];
+      const ahead = carriable(validation);
+      if (!ahead || (optedIn(validation) && !selectionCarries(validation, ahead))) return [];
+      if (surfaceBound(validation) && !boundSurfaces(validation).some((id) => selectedSurfaces?.includes(id))) return [];
+      return [[validation.id, ahead.entry.carried?.fromHeadSha ?? carry.fromHeadSha]];
+    }));
+    const explanation = explain(() => explainSelection({ issue: whole ? null : issue, runtime, paths, selectionPaths, versionOnly, applies, selection,
+      selectedSurfaces, docsOnly, rejection, reuse: reusePlan, carried: carriedBy }));
+    if (selectOnly) return { selection, explanation };
+    if (previewing) {
+      return { selection, explanation, preview: selectionPreview({ headSha: headShaOf(root), runtime, paths, applies, selection, selectedSurfaces,
+        reuse: reusePlan, carried: carriedBy }) };
+    }
+    const affected = (validation) => optedIn(validation) || (surfaceBound(validation) && rejection?.reasonCode !== "selection_uncovered");
+    const resultSelection = (reason) => ({ provider: `claude:${selection.model}`, reason, fallbackPath: selection.fallbackPath, selectedCount: selection.tests.length });
+    const requestFor = (validation) => providerRequest({
+      schemaVersion: 1,
+      validationId: validation.id,
+      projectRoot: root,
+      logDir: `.nmg-sdlc/verification/${key}`,
+      config: structuredClone(validation.config),
+      ...(optedIn(validation) && selection.mode === "selected" && selection.tests.length ? { command: { args: validation.config.args.concat(runsFor(validation).map((test) => rebaseTestId(test, validation.config.cwd))) } } : {}),
+      ...(selection ? { changedPaths: [...paths], selection: { mode: selection.mode, reason: docsOnly ? "selection_empty" : selection.reason, surfaces: [...selectedSurfaces] } } : {}),
+      identity: identity(root, specDir, runtime, validation),
+      verification: verificationOf(),
+    }, signal, spawnCommand);
+    // The tests a validation runs in this gate: the selected tests, or for an opted-in validation without `afterCoverage` the
+    // tests the reuse plan reruns (#778). An `afterCoverage` validation always runs every selected test.
+    const runsFor = (validation) => (reusePlan && validation.afterCoverage !== true ? reusePlan.run : selection?.tests ?? []);
+    // The tests an opted-in validation ran and reused in this gate, when the plan reuses on evidence (#778).
+    const reuseTests = (validation) => (reusePlan && !reusePlan.doubt && validation.afterCoverage !== true
+      ? { tests: { ran: [...reusePlan.run], reused: reusePlan.reused.map(({ test }) => test) } } : {});
+    // Whether the reuse plan leaves an opted-in validation no selected test to run, so its earlier passed result stands.
+    const reuseOnly = (validation) => Boolean(reusePlan) && !reusePlan.doubt && !reusePlan.run.length && optedIn(validation) && validation.afterCoverage !== true;
     // Runs one applicable validation: its selection, its heavy-job slot, then the provider.
     const execute = async (validation, deferred = false) => {
       const request = requestFor(validation);
       const reason = !optedIn(validation) ? null : selection.mode === "failed" ? selection.reason
         : docsOnly || !selection.tests.length ? "selection_empty" : selection.reason;
-      const recorded = optedIn(validation) ? { selection: resultSelection(reason) } : {};
+      const selectionOnly = optedIn(validation) ? { selection: resultSelection(reason) } : {};
+      const recorded = optedIn(validation) ? { ...selectionOnly, ...reuseTests(validation) } : {};
       const unselected = surfaceBound(validation) && !boundSurfaces(validation).some((id) => selectedSurfaces.includes(id));
       if (rejection && affected(validation)) {
         const summary = rejectionSummary(rejection);
@@ -878,7 +989,13 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
           // what did not pass. The selected tests always run, because this run's coverage checks read them, and a
           // built-in artifact or external-evidence check reads files outside the identity.
           const ahead = carriable(validation);
-          if (ahead && selectionCarries(validation, ahead)) return carried(validation, ahead, recorded);
+          // A validation carried whole ran no test in this gate, so it records no per-test reuse.
+          if (ahead && selectionCarries(validation, ahead)) return carried(validation, ahead, selectionOnly);
+          // An opted-in validation the reuse plan leaves nothing to run (#778) stands on its earlier passed result, which the
+          // plan checked to exist; it records that it ran none of the selected tests. The carry above normally takes this
+          // case first (a plan runs nothing only when no counted path changed), so this guard only keeps a validation from
+          // being started with no test ids, which would run its whole suite.
+          if (reuseOnly(validation)) return carried(validation, prior.get(validation.id), recorded);
           const earlier = prior.get(validation.id);
           if (earlier && (validation.provider === "builtin.command" || !String(validation.provider).startsWith("builtin."))
             && !(optedIn(validation) && selection.mode === "selected")
@@ -920,11 +1037,14 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
     // The ceiling the selection itself sets: a rejection fails the gate even when it fails no applicable validation,
     // and a selection whose checks could not run (an opted-in result that did not pass) never passes it.
     let selectionCeiling = null;
+    // The coverage check this run made, when it was checked: the record of the gate keeps its coverage (#778).
+    let checkedCoverage = null;
     // A required result that is not yet passing defers the project providers. One left for verify is not a failure to wait on.
     const unfinished = (entry) => entry.effectiveStatus !== "passed" && entry.effectiveStatus !== LEFT_FOR_VERIFY;
     // A log an earlier failed coverage command left belongs to that run, whether or not this run reaches the coverage
     // command: drop it before this run records anything (#759).
-    if (!previewing && !selectOnly) removeCoverageLog(root, `.nmg-sdlc/verification/${key}`);
+    // The record of the last passed gate is removed here too: only a passing, checked run writes a new one (#778).
+    if (!previewing && !selectOnly) { removeCoverageLog(root, `.nmg-sdlc/verification/${key}`); removeTestReuse(root, key); }
     for (const validation of runtime.validations) {
       if (!applies(validation)) {
         resultById.set(validation.id, { ...base(validation), applicable: false, effectiveStatus: "skipped", result: null });
@@ -953,8 +1073,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       let checked = null;
       if (checks && (ran.length || (waiting.length && selection.tests.length))) {
         const envKeys = [...new Set([...opted, ...waiting].flatMap((validation) => validation.config?.env ?? []))];
-        checked = await coverageCheck({ projectRoot: root, logDir: `.nmg-sdlc/verification/${key}`, issue, baseRef: diffBase, paths, tests: selection.tests,
-          envKeys, runCoverage, acquireSlot, signal, limits: limits.coverage });
+        checked = await coverageCheck({ projectRoot: root, logDir: `.nmg-sdlc/verification/${key}`, issue, baseRef: diffBase, paths,
+          tests: reusePlan ? reusePlan.run : selection.tests, envKeys, runCoverage, acquireSlot, signal, limits: limits.coverage, reused: reuseInput });
         if (checked.status === "failed" || checked.status === "incomplete") {
           checks = false;
           for (const entry of ran) {
@@ -968,6 +1088,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         } else {
           reportPaths = checked.reported;
           reportTestFiles = checked.testFiles;
+          checkedCoverage = checked;
           for (const entry of ran) entry.coverage = checked.coverage;
           if (checked.uncovered.length) rejection = rejectionOf("selection_uncovered", { uncovered: checked.uncovered });
         }
@@ -1047,12 +1168,30 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         reason: docsOnly ? "selection_empty" : selection.reason, fallbackPath: selection.fallbackPath, fallbackPaths: selection.fallbackPaths ?? [],
         attempts: selection.attempts ?? null, tests: selection.tests, surfaces: selectedSurfaces,
         requiredSurfaces: selection.requiredSurfaces, guidanceSupplied: selection.guidanceSupplied, reused: selection.reused, detail: selection.detail, rejection,
-        ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}) } } : {}),
+        ...(versionOnly.length ? { versionOnlyPaths: versionOnly } : {}), ...(reusePlan ? { reuse: reusePlan } : {}) } } : {}),
       results };
+    // The record for the next run (#778): a passing, checked gate of selected tests on a clean tree keeps its per-test coverage.
+    // A reused test keeps the head it passed at; a test this run executed passed at this head. A record that cannot be
+    // built or written is removed (writeTestReuse never throws), so it never turns a passing gate into a runtime error.
+    if (checkedCoverage && selection?.mode === "selected" && !rejection && !docsOnly && selectionCeiling === null
+      && runtime.validations.filter((validation) => optedIn(validation) && resultById.get(validation.id)?.applicable)
+        .every((validation) => resultById.get(validation.id).effectiveStatus === "passed")
+      && dirtyIdentity(root).treeState === "clean") {
+      try {
+        const passedAt = (test) => reusePlan?.reused.find((entry) => entry.test === test)?.fromHeadSha ?? artifact.identity.headSha;
+        const tests = Object.fromEntries(selection.tests.map((test) => {
+          const file = testIdPath(test);
+          return [test, { passedAt: passedAt(test), report: file === null ? [] : checkedCoverage.reportTests.filter((item) => item.file === file) }];
+        }));
+        writeTestReuse(root, key, { schemaVersion: 1, headSha: artifact.identity.headSha, steeringHash: artifact.identity.steeringHash,
+          specHash: artifact.identity.specHash, tests, executableLines: checkedCoverage.executableLines ?? null });
+      } catch { removeTestReuse(root, key); }
+    }
     writeVerificationArtifact(root, key, artifact);
     return artifact;
   } catch (error) {
     if (selectOnly || previewing) throw error;
+    removeTestReuse(root, key);
     const artifact = {
       schemaVersion: 1,
       issue: whole ? null : Number(issue),

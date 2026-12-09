@@ -29,14 +29,14 @@ The validations themselves are not reduced. What changes is when they first run 
 ### AC2: A validation is carried when its declared paths did not change
 
 **Given** other paths changed between A and B
-**When** a validation's `changed_paths` condition and the `sources` of its surfaces match none of them, and none matches a fallback path
+**When** a validation's `changed_paths` condition and the `sources` of its surfaces match none of them (a changed fallback path outside them no longer stops the carry, #778)
 **Then** its passed result is carried and the other validations run
 **And** a validation that declares neither a `changed_paths` condition nor a surface runs
 
 ### AC3: A result is never carried when it may no longer hold
 
 **Given** a prior record
-**When** the tree is dirty, the earlier head is not an ancestor, the spec, steering or validation configuration differs, the earlier result did not pass, a fallback path changed, or the run is `--fresh true`
+**When** the tree is dirty, the earlier head is not an ancestor, the spec, steering or validation configuration differs, the earlier result did not pass, a fallback path the validation depends on changed (#778: only a validation that declares neither a `changed_paths` condition nor surface sources depends on every path), or the run is `--fresh true`
 **Then** nothing is carried from it
 **And** an opted-in validation of a `selected` run is carried only when the earlier run ran every test now selected inside the validation's paths
 
