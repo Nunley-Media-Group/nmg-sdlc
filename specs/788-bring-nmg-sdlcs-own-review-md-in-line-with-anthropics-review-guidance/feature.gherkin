@@ -1,0 +1,17 @@
+**Issue**: #788
+**Date**: 2026-12-09
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/752-add-a-correctness-review-lens-that-uses-code-review/
+
+# File: scripts/__tests__/repository-review-md.test.mjs
+# Generated from: specs/788-bring-nmg-sdlcs-own-review-md-in-line-with-anthropics-review-guidance/requirements.md
+Feature: Bring nmg-sdlc's own REVIEW.md in line with Anthropic's review guidance
+
+  @SCN001 @regression
+  Scenario: REVIEW.md asks for every instance and evidence
+    Given the root REVIEW.md
+    When a reviewer reads it
+    Then it has the documented sections
+    And it asks for every instance of a defect with a file:line citation
+    And it does not say "plus N similar"

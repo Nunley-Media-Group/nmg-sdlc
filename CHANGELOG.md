@@ -16,6 +16,16 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 - After a passed pre-merge gate, a later gate reruns only the checks a small fix can affect: a passed result is carried per validation from what that validation declares (its `changed_paths` condition and its surfaces' `sources`), a changed `fallbackPaths` file stops only the carries that depend on it, and each selected test is reused at the head it passed at unless the change touches its file or a file it covered, with the report naming every rerun's reason, and any doubt reruns every selected test (only a test whose coverage report acknowledges the dependency contract with `dependenciesKnown: true` is reused, so a test that starts a child process, worker thread or cluster worker, or whose coverage command predates the key, is never reused, a test reruns when a path it read as text, checked, listed or resolved changed, a changed configuration file, lockfile or coverage command file reruns every selected test, and the coverage probe fails closed when it cannot record a dependency); the README and `references/steering-schema.md` state these rules and what a project declares to benefit (#778)
 
+### Fixed
+
+- nmg-sdlc's own `REVIEW.md` follows Anthropic's documented structure (what Important means, cap the nits, do not report, always check), asks a review to report every instance of a defect instead of "plus N similar", and requires a `file:line` citation for behavior claims (#788)
+
+## [4.59.1] - 2026-12-09
+
+### Fixed
+
+- A write-spec run with decision-card gates no longer gets a plan-mode Continue prompt after a spec merge, and `publish-approved-spec.mjs merge` retries a merge that GitHub refused because the base branch was modified, checking readiness and the exact head again before each of up to three retries, and otherwise fails with `pr_merge_failed` as before (#784)
+
 ## [4.59.0] - 2026-12-09
 
 ### Changed
