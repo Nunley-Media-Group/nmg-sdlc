@@ -2751,8 +2751,10 @@ describe('delivery status line (#686)', () => {
     { elapsed: '3780 seconds', seconds: 3780, queued: false, text: 'nmg-sdlc #686 verify · 1h 03m' },
     { elapsed: '65 seconds', seconds: 65, queued: true, text: 'nmg-sdlc #686 verify · 1m 05s · queue 2' },
   ]
+  // Each simulated second of the status clock runs one bridge tick, so an hour of simulated time needs more than the
+  // runner's default five-second budget. The long cases time out at that budget on the unchanged base as well.
   SHOWN.forEach(({ elapsed, seconds, queued, text }) => {
-    test(`@SCN001 #686 a verify worker started ${elapsed} ago reads "${text}" on the bridge tick`, async ($, on) => {
+    test(`@SCN001 #686 a verify worker started ${elapsed} ago reads "${text}" on the bridge tick`, { timeoutMs: 60_000 }, async ($, on) => {
       const world = engine(on)
       const session = uuid(61)
       const started = await bridgedRun($, world, session)
@@ -2804,7 +2806,7 @@ describe('delivery status line (#686)', () => {
     expect(world.statuses.at(-1)).toBeUndefined()
   })
 
-  test('@SCN004 #686 an unchanged status text is not set again', async ($, on) => {
+  test('@SCN004 #686 an unchanged status text is not set again', { timeoutMs: 60_000 }, async ($, on) => {
     const world = engine(on)
     const session = uuid(65)
     const started = await bridgedRun($, world, session)
