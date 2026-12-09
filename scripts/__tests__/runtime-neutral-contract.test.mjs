@@ -52,18 +52,6 @@ const safeActions = section('Safe actions');
 const runtimeExample = safeActions.split('\n').find((line) => line.startsWith('- start or restart the local container'));
 
 describe('runtime-neutral /sdlc-execute contract (SCN001–SCN003)', () => {
-  it('@SCN001: the safe-action runtime example defers to the runtime the project steering names', () => {
-    expect(runtimeExample).toBeDefined();
-    expect(runtimeExample).toContain("start or restart the local container or Kubernetes runtime that the project's steering names");
-    expect(runtimeExample).toContain('with the start command it gives');
-    expect(runtimeExample).not.toMatch(guardPattern);
-  });
-
-  it('@SCN002: without steering the runtime example finds the runtime from project files or context and never switches', () => {
-    expect(runtimeExample).toBeDefined();
-    expect(runtimeExample).toContain("when steering names none, find the runtime from the project's own files or the active context");
-    expect(runtimeExample).toContain('never start or switch to a different runtime');
-  });
 
   it('@SCN003: no shipped file under the runtime sources names a guarded runtime product or command', () => {
     const offenders = [];

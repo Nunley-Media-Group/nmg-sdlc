@@ -2,7 +2,7 @@
 
 **Consumed by**: every interactive and automated workflow.
 
-nmg-sdlc runs as a Claude Code plugin. Its hooks module (`hooks/register.ts`) registers the interactive `/sdlc-*` commands, enters native plan mode for them (in any session with an attached surface or the `AskUserQuestion` tool, such as the TUI, Claude Desktop, and remote-attached sessions; a session with neither gets the `Run /<command> in the TUI.` refusal instead), entering it through builtin `/plan` or, where the session has no `/plan` command, through the `EnterPlanMode` tool, registers `/sdlc-execute` outside plan mode, and materializes `<plugin-root>` in Bash commands (unquoted, double-quoted, single-quoted, and glob operands alike), Read paths, and the `path` of Glob and Grep calls. The other automated commands are plugin command files under `commands/`. `/sdlc-execute` runs in the TUI or headless under `claude -p`, and starts each delivery stage as a background subagent (`nmg-sdlc:execute-<entry>`) that runs with the supervising session's plugins.
+nmg-sdlc runs as a Claude Code plugin. Its hooks module (`hooks/register.ts`) registers the interactive `/sdlc-*` commands, enters native plan mode for them (in any session with an attached surface or the `AskUserQuestion` tool, such as the TUI, Claude Desktop, and remote-attached sessions; a session with neither gets the `Run /<command> in the TUI.` refusal instead), entering it through builtin `/plan` or, where the session has no `/plan` command, through the `EnterPlanMode` tool, registers `/sdlc-execute` outside plan mode, and materializes `<plugin-root>` in Bash commands (unquoted, double-quoted, single-quoted, and glob operands alike), Read paths, and the `path` of Glob and Grep calls. The other automated commands are plugin command files under `commands/`. `/sdlc-execute` starts the headless controller, `scripts/sdlc-execute.mjs`, whose implement and review workers are `claude -p` sessions; the controller needs no hooks module and runs from any session or a plain terminal.
 
 | Need | Tool |
 |------|------|
@@ -14,7 +14,7 @@ nmg-sdlc runs as a Claude Code plugin. Its hooks module (`hooks/register.ts`) re
 | Persist a plan | the plan-mode plan file (its path is in plan mode's system reminder) |
 | Finish a plan | `ExitPlanMode` |
 | Load a skill | `Skill` (for example `skill-creator`) |
-| Deliver | Stage subagent `nmg-sdlc:execute-<entry>`, started by the `/sdlc-execute` hooks module; no external CLI is required |
+| Deliver | The headless controller `scripts/sdlc-execute.mjs`; its workers are `claude -p` sessions |
 
 ## Interview rules
 

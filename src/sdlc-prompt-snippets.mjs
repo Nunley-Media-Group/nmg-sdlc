@@ -35,20 +35,20 @@ export const COMMAND_CONSUMERS = Object.freeze([
   "sdlc-run",
 ]);
 
+/** The headless workers the execute controller starts with `claude -p` (#823). */
 export const WORKER_CONSUMERS = Object.freeze([
-  "worker:start",
   "worker:implement",
   "worker:verify",
-  "worker:deliver",
 ]);
 
-/** Prompts the pre-merge gate itself sends to headless Claude, outside any command or worker. */
-export const GATE_CONSUMERS = Object.freeze(["gate:selection"]);
+/** Consumers a project manifest may still name from before 5.0.0: start and deliver are scripts now (#817) and test
+ * selection is deterministic (#820). They are accepted and never rendered. */
+export const LEGACY_CONSUMERS = Object.freeze(["worker:start", "worker:deliver", "gate:selection"]);
 
 export const ALLOWED_CONSUMERS = Object.freeze([
   ...COMMAND_CONSUMERS,
   ...WORKER_CONSUMERS,
-  ...GATE_CONSUMERS,
+  ...LEGACY_CONSUMERS,
 ]);
 
 const FRAGMENT_KEYS = new Set([
@@ -200,19 +200,11 @@ export function writePromptProvenance(projectRoot, provenance) {
 }
 
 const WORKER_HEADER = [
-  "nmg-sdlc {{step}} worker for #{{issue}}: a stage subagent started by /sdlc-execute.",
-  "Execute this inlined workflow for #{{issue}} without questions: never call AskUserQuestion, EnterPlanMode, or ExitPlanMode.",
-  "Write and validate the handoff, then stop.",
-  "",
-  "$ARGUMENTS: #{{issue}}",
-  "Controller run id: {{controllerRunId}}",
-  "Handoff path: {{handoffPath}}",
-  "Before printing the marker, run: node " + "<plugin-root>" + "/scripts/sdlc-execute.mjs validate-handoff --file {{handoffPath}}",
-  "Only after validation succeeds print exactly: NMG_SDLC_HANDOFF: {{handoffPath}}",
-  "Before ending any turn while a background command for this step is still running, write {{handoffPath}}.waiting naming that command on the first line, with a line `expected-minutes: N` for how long it should still take; the controller keeps this session open and you are resumed when it finishes. The file covers one wait: the controller removes it when your next turn starts, whatever resumed you, so a file you wrote earlier being gone is expected. If a command is still running when that turn ends, write the file again first. Ending a turn with neither the handoff nor that file means the step stopped.",
-  "Before you write that file, and each time you write it again to wait longer, confirm the command is making progress, not only that its process is alive: its output or log is growing, per-case results are appearing, and it is not queued behind a lock that no live process holds. When it is not progressing, stop it, find the cause, and rerun it instead of waiting. A wait older than its expected duration is reported to the supervising session as overdue, and you are told to diagnose it.",
-  "Before you start a single command you expect to run longer than 30 minutes, make sure the change needs it to work properly and that no faster command proves the same thing; then run it, with a waiting file that gives its expected minutes. The supervising session is told about it every hour. Never start one that builds for or publishes to a shared or production system, or spends money, unless the spec's tasks name it: report it in the handoff as needing a decision, with what it is for and how long it takes. The registered pre-merge validation runner (sdlc-verify-steering.mjs) is the project's own gate, so run it when the workflow says to.",
-  "This checkout is shared with the controller, which depends on its current branch and HEAD. Never switch its branch or move HEAD to read another ref, such as the default branch: read other refs with `git show <ref>:<path>`, `git diff <ref>...HEAD`, or a separate `git worktree`. Only the start stage checks out the issue branch it creates.",
+  "nmg-sdlc {{step}} worker for #{{issue}}, started headless by the execute controller (`claude -p`).",
+  "Work through this inlined workflow for #{{issue}} without questions: never call AskUserQuestion, EnterPlanMode, or ExitPlanMode. No person is watching this session.",
+  "Write the handoff to {{handoffPath}} as the workflow describes, then stop. The controller decides the next step from the handoff and the recorded evidence; it may resume this same session with findings to repair.",
+  "This checkout is the issue's own worktree. Never switch its branch or move HEAD to read another ref: read other refs with `git show <ref>:<path>` or `git diff <ref>...HEAD`.",
+  "Never start a command that builds for or publishes to a shared or production system, or spends money, unless the spec names it: report it in the handoff instead.",
   "",
 ].join("\n");
 
@@ -227,13 +219,11 @@ const CATALOG = [
   ["plugin.workflow.execute", "workflows/execute/WORKFLOW.md", ["sdlc-execute"], "body", 100],
   ["plugin.workflow.status", "workflows/status/WORKFLOW.md", ["sdlc-status"], "body", 100],
   ["plugin.workflow.verify-code", "workflows/verify-code/WORKFLOW.md", ["sdlc-verify-code", "worker:verify"], "body", 100],
-  ["plugin.workflow.open-pr", "workflows/open-pr/WORKFLOW.md", ["sdlc-open-pr", "worker:deliver"], "body", 100],
+  ["plugin.workflow.open-pr", "workflows/open-pr/WORKFLOW.md", ["sdlc-open-pr"], "body", 100],
   ["plugin.workflow.verify-full", "workflows/verify-full/WORKFLOW.md", ["sdlc-verify-full"], "body", 100],
   ["plugin.workflow.run", "workflows/run/WORKFLOW.md", ["sdlc-run"], "body", 100],
-  ["plugin.workflow.start-issue", "workflows/start-issue/WORKFLOW.md", ["worker:start"], "body", 100],
   ["plugin.workflow.write-code", "workflows/write-code/WORKFLOW.md", ["worker:implement"], "body", 100],
   ["plugin.workflow.simplify", "workflows/simplify/WORKFLOW.md", ["worker:implement"], "extra", 200],
-  ["plugin.gate.selection", "workflows/verify-code/references/selection-prompt.md", ["gate:selection"], "body", 100],
 ].map(([id, source, consumers, slot, order]) => Object.freeze({
   id,
   provider: "plugin",

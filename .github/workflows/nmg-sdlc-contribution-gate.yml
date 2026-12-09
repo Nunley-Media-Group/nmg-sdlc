@@ -1,5 +1,5 @@
 # nmg-sdlc-managed: contribution-gate
-# nmg-sdlc-managed-version: 8
+# nmg-sdlc-managed-version: 9
 name: nmg-sdlc contribution gate
 
 on:
@@ -25,7 +25,8 @@ jobs:
             const ref = pr.head.sha;
             const prText = `${pr.title || ''}\n${pr.body || ''}`;
             const MAX_SPEC_DIRECTORIES = 5;
-            const SPEC_ARTIFACTS = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
+            // Both spec shapes (#824): one file, spec.md, or the feature files.
+            const SPEC_ARTIFACTS = ['spec.md', 'requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
             const MAX_VERIFICATION_REPORTS = 10;
             const MAX_DIAGNOSTIC_PATHS = 20;
             const failures = [];
@@ -97,7 +98,7 @@ jobs:
             function resolveSpecDirectories(value, paths) {
               const directories = new Set();
               for (const path of paths) {
-                const match = path.match(/^specs\/(\d+)-[^/]+\/(?:requirements|design|tasks)\.md$/)
+                const match = path.match(/^specs\/(\d+)-[^/]+\/(?:spec|requirements|design|tasks)\.md$/)
                   || path.match(/^specs\/(\d+)-[^/]+\/(?:feature\.gherkin|verification-report\.md)$/);
                 if (match) directories.add(path.slice(0, path.lastIndexOf('/')));
               }
@@ -203,7 +204,8 @@ jobs:
             const specRecords = await Promise.all(specDirectories.map(async (directory) => {
               const artifacts = await Promise.all(SPEC_ARTIFACTS.map((artifact) => readText(`${directory}/${artifact}`)));
               const text = artifacts.join('\n');
-              return { directory, text, tasksText: artifacts[2], issueNumbers: extractIssueNumbers(text) };
+              const shape = artifacts[0] ? 'one-file' : artifacts[1] && artifacts[4] ? 'feature' : 'unknown';
+              return { directory, text, shape, tasksText: `${artifacts[0]}\n${artifacts[3]}`, issueNumbers: extractIssueNumbers(text) };
             }));
             const specText = specRecords.map((record) => record.text).join('\n');
             const mismatchedSpecs = specRecords.filter((record) => {
@@ -217,7 +219,14 @@ jobs:
               return dirN !== null && (prIssueNumbers.has(dirN) || extractSingularIssue(record.text) === dirN) ? [dirN] : [];
             }));
 
-            const pathClasses = new Map(changedPaths.map((path) => [path, classifyChangedPath(path)]));
+            // The changelog fragment directory (#822): a fragment is documentation, never a path tasks must map.
+            let fragmentsDir = 'changes';
+            try {
+              const manifest = JSON.parse(await readText('steering/manifest.json') || '{}');
+              if (typeof manifest?.changelog?.fragments?.dir === 'string') fragmentsDir = normalizePath(manifest.changelog.fragments.dir);
+            } catch { /* the default directory */ }
+            const isFragment = (path) => path.startsWith(`${fragmentsDir}/`) && /^\d+\.md$/.test(path.slice(fragmentsDir.length + 1));
+            const pathClasses = new Map(changedPaths.map((path) => [path, isFragment(path) ? 'documentation' : classifyChangedPath(path)]));
             const relevantPaths = changedPaths.filter((path) => pathClasses.get(path) === 'relevant');
             const verificationPaths = changedPaths
               .filter((path) => /(^|\/)(?:verification-report|verification)\.md$/i.test(path))
@@ -326,6 +335,17 @@ jobs:
             if (reducedMode !== 'docs-only' && reducedMode !== 'spec-only' && !hasSpecificVerification(verificationEvidence, verificationReports, relevantPaths)) {
               failures.push('Missing specific verification: provide a command with its outcome, a non-empty report, an AC result, or a changed-path-specific result.');
             }
+
+            // Version and changelog stay off issue branches (#822): an issue adds one changelog fragment, and only a
+            // release (`chore: release vX.Y.Z`) changes VERSION or CHANGELOG.md.
+            const releasePr = /^chore: release v\d+\.\d+\.\d+$/.test(String(pr.title || '').trim());
+            if (!releasePr) {
+              const versionPaths = changedPaths.filter((path) => path === 'VERSION' || path === 'CHANGELOG.md');
+              if (versionPaths.length && !rewriteEligible) failures.push(`Version artifacts change only at release: ${versionPaths.join(', ')}. Add a changelog fragment \`${fragmentsDir}/<N>.md\` instead.`);
+              const fragment = changedPaths.some((path) => [...prIssueNumbers].some((number) => path === `${fragmentsDir}/${number}.md`));
+              if (!reducedMode && relevantPaths.length > 0 && !fragment) failures.push(`Missing changelog fragment: add \`${fragmentsDir}/<N>.md\` for the issue this pull request closes.`);
+            }
+            for (const record of specRecords) core.info(`Spec ${record.directory}: ${record.shape} shape.`);
 
             if (!(await pathExists('CONTRIBUTING.md'))) {
               failures.push('Missing `CONTRIBUTING.md`: run /sdlc-onboard-project or /sdlc-upgrade-project so contributors can remediate this gate.');

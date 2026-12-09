@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-08T20:45:02.778Z",
+  "generated_at": "2026-12-09T21:25:51.424Z",
   "generator": "skill-inventory-audit@1",
   "items": [
     {
-      "id": "bb7b8d0fa8af",
+      "id": "90657c63ebc6",
       "source_before": "agents/architecture-reviewer.md:8",
-      "normalized": "you are the nmg-sdlc verify worker.",
+      "normalized": "you are the nmg-sdlc review worker, started headless by the execute controller w",
       "destination": "agents/architecture-reviewer.md:8"
     },
     {
@@ -15,15 +15,15 @@
       "destination": "agents/architecture-reviewer.md:10"
     },
     {
-      "id": "eed1be2c45f6",
+      "id": "4c714b4ccfd5",
       "source_before": "agents/architecture-reviewer.md:11",
-      "normalized": "do the phase the worker header names. in the review phase, complete the review c",
+      "normalized": "read code and recorded evidence; start no test, build, project script or steerin",
       "destination": "agents/architecture-reviewer.md:11"
     },
     {
-      "id": "dd4278d4177e",
+      "id": "bce0414acb05",
       "source_before": "agents/architecture-reviewer.md:12",
-      "normalized": "in the gate phase, write specs/{n}-{slug}/verification-report.md and comment on ",
+      "normalized": "judge every checklist row and lens, and record every finding. only a finding wit",
       "destination": "agents/architecture-reviewer.md:12"
     },
     {
@@ -32,103 +32,37 @@
       "normalized": "never call askuserquestion, enterplanmode, or exitplanmode.",
       "destination": "agents/architecture-reviewer.md:13",
       "additional_destinations": [
-        "agents/deliverer.md:13",
-        "agents/spec-implementer.md:12",
-        "agents/starter.md:11"
+        "agents/spec-implementer.md:12"
       ]
     },
     {
-      "id": "64169f4428c5",
+      "id": "2b734e8b09df",
       "source_before": "agents/architecture-reviewer.md:14",
-      "normalized": "let the phase's finalizer write .nmg-sdlc/handoffs/<n>-verify.json.",
+      "normalized": "finalize with sdlc-review.mjs finalize, which writes .nmg-sdlc/handoffs/<n>-veri",
       "destination": "agents/architecture-reviewer.md:14"
     },
     {
-      "id": "e2dad704f26c",
+      "id": "d98af16e9a2b",
       "source_before": "agents/architecture-reviewer.md:15",
-      "normalized": "on success print exactly: nmgsdlchandoff: .nmg-sdlc/handoffs/<n>-verify.json",
+      "normalized": "when the controller resumes this session for the re-check, review only the repai",
       "destination": "agents/architecture-reviewer.md:15"
     },
     {
-      "id": "81436d8b192b",
-      "source_before": "agents/architecture-reviewer.md:16",
-      "normalized": "stop.",
-      "destination": "agents/architecture-reviewer.md:16",
-      "additional_destinations": [
-        "agents/deliverer.md:18",
-        "agents/spec-implementer.md:16",
-        "agents/starter.md:14"
-      ]
+      "id": "d0e5ae9a7c74",
+      "source_before": "agents/architecture-reviewer.md:17",
+      "normalized": "the model and effort come from steering/sdlc-models.json (verify).",
+      "destination": "agents/architecture-reviewer.md:17"
     },
     {
-      "id": "a8b608be3e2d",
-      "source_before": "agents/architecture-reviewer.md:18",
-      "normalized": "/sdlc-execute registers this body as the system prompt of its stage subagent, an",
-      "destination": "agents/architecture-reviewer.md:18",
-      "additional_destinations": [
-        "agents/deliverer.md:20",
-        "agents/spec-implementer.md:18",
-        "agents/starter.md:16"
-      ]
-    },
-    {
-      "id": "ee9ee8e5d3d5",
-      "source_before": "agents/deliverer.md:8",
-      "normalized": "you are the nmg-sdlc deliver worker.",
-      "destination": "agents/deliverer.md:8"
-    },
-    {
-      "id": "fe6dfb2ad8cb",
-      "source_before": "agents/deliverer.md:10",
-      "normalized": "follow the inlined open-pr workflow for the given #n.",
-      "destination": "agents/deliverer.md:10"
-    },
-    {
-      "id": "f19f8ba8a528",
-      "source_before": "agents/deliverer.md:11",
-      "normalized": "bot review threads (__typename: bot or login coderabbitai) are fixed in this sam",
-      "destination": "agents/deliverer.md:11"
-    },
-    {
-      "id": "644e40a64928",
-      "source_before": "agents/deliverer.md:12",
-      "normalized": "human-reviewer threads fail the handoff with intervention: true and reasoncode: ",
-      "destination": "agents/deliverer.md:12"
-    },
-    {
-      "id": "e2016f4e94d2",
-      "source_before": "agents/deliverer.md:14",
-      "normalized": "only you push in this stage. nothing else pushes to a delivery branch except the",
-      "destination": "agents/deliverer.md:14"
-    },
-    {
-      "id": "a5aa20218845",
-      "source_before": "agents/deliverer.md:15",
-      "normalized": "write .nmg-sdlc/handoffs/<n>-deliver.json.",
-      "destination": "agents/deliverer.md:15"
-    },
-    {
-      "id": "7d0fa4396201",
-      "source_before": "agents/deliverer.md:16",
-      "normalized": "success handoff only after merged + issue closed.",
-      "destination": "agents/deliverer.md:16"
-    },
-    {
-      "id": "6a9999428371",
-      "source_before": "agents/deliverer.md:17",
-      "normalized": "on success print exactly: nmgsdlchandoff: .nmg-sdlc/handoffs/<n>-deliver.json",
-      "destination": "agents/deliverer.md:17"
-    },
-    {
-      "id": "a1cb491cbd52",
+      "id": "bbda4021256b",
       "source_before": "agents/spec-implementer.md:8",
-      "normalized": "you are the nmg-sdlc implement worker.",
+      "normalized": "you are the nmg-sdlc implement worker, started headless by the execute controlle",
       "destination": "agents/spec-implementer.md:8"
     },
     {
-      "id": "a2b664fc7793",
+      "id": "b1f0ba57fdad",
       "source_before": "agents/spec-implementer.md:10",
-      "normalized": "follow the inlined write-code workflow for the given #n, including repair and re",
+      "normalized": "follow the inlined write-code workflow for the given #n: tests first, then the c",
       "destination": "agents/spec-implementer.md:10"
     },
     {
@@ -138,112 +72,88 @@
       "destination": "agents/spec-implementer.md:11"
     },
     {
-      "id": "f93407c05c24",
+      "id": "5bf10e86cefd",
       "source_before": "agents/spec-implementer.md:13",
-      "normalized": "commit all non-runtime implementation changes with a conventional subject contai",
+      "normalized": "answer every review-checklist row in .nmg-sdlc/handoffs/<n>-implement.json, then",
       "destination": "agents/spec-implementer.md:13"
     },
     {
-      "id": "bb8e06831a61",
+      "id": "d35432fe612c",
       "source_before": "agents/spec-implementer.md:14",
-      "normalized": "write .nmg-sdlc/handoffs/<n>-implement.json with \"next\": \"verify\".",
+      "normalized": "when the controller resumes this session with findings or failing results, fix o",
       "destination": "agents/spec-implementer.md:14"
     },
     {
-      "id": "1ca60dbfa976",
-      "source_before": "agents/spec-implementer.md:15",
-      "normalized": "on success print exactly: nmgsdlchandoff: .nmg-sdlc/handoffs/<n>-implement.json",
-      "destination": "agents/spec-implementer.md:15"
-    },
-    {
-      "id": "04683d5d6833",
-      "source_before": "agents/starter.md:8",
-      "normalized": "you are the nmg-sdlc start worker.",
-      "destination": "agents/starter.md:8"
-    },
-    {
-      "id": "04fafb79ed75",
-      "source_before": "agents/starter.md:10",
-      "normalized": "follow the inlined start-issue workflow for the given #n. it gives the issue its",
-      "destination": "agents/starter.md:10"
-    },
-    {
-      "id": "7ae5e0aed670",
-      "source_before": "agents/starter.md:12",
-      "normalized": "write .nmg-sdlc/handoffs/<n>-start.json.",
-      "destination": "agents/starter.md:12"
-    },
-    {
-      "id": "204db169eeae",
-      "source_before": "agents/starter.md:13",
-      "normalized": "on success print exactly: nmgsdlchandoff: .nmg-sdlc/handoffs/<n>-start.json",
-      "destination": "agents/starter.md:13"
+      "id": "71994f172a03",
+      "source_before": "agents/spec-implementer.md:16",
+      "normalized": "the model and effort come from steering/sdlc-models.json (implement; repair only",
+      "destination": "agents/spec-implementer.md:16"
     },
     {
       "id": "cbc05ff950ed",
-      "source_before": "references/contribution-gate.md:407",
+      "source_before": "references/contribution-gate.md:427",
       "normalized": "classify the approved workflow path before writing:",
-      "destination": "references/contribution-gate.md:407"
+      "destination": "references/contribution-gate.md:427"
     },
     {
       "id": "5170ccb2e3ab",
-      "source_before": "references/contribution-gate.md:409",
+      "source_before": "references/contribution-gate.md:429",
       "normalized": "| state | detection | action | status |",
-      "destination": "references/contribution-gate.md:409",
+      "destination": "references/contribution-gate.md:429",
       "additional_destinations": [
         "references/issue-form.md:21"
       ]
     },
     {
       "id": "77e0eb1f3c00",
-      "source_before": "references/contribution-gate.md:411",
+      "source_before": "references/contribution-gate.md:431",
       "normalized": "| missing workflow | approved path absent | create .github/workflows/ and write ",
-      "destination": "references/contribution-gate.md:411"
+      "destination": "references/contribution-gate.md:431"
     },
     {
       "id": "315a64db3b91",
-      "source_before": "references/contribution-gate.md:412",
+      "source_before": "references/contribution-gate.md:432",
       "normalized": "| current managed workflow | marker present and version equals current | leave u",
-      "destination": "references/contribution-gate.md:412"
+      "destination": "references/contribution-gate.md:432"
     },
     {
       "id": "2192e94d4b53",
-      "source_before": "references/contribution-gate.md:413",
+      "source_before": "references/contribution-gate.md:433",
       "normalized": "| outdated managed workflow | marker present and numeric version lower than curr",
-      "destination": "references/contribution-gate.md:413"
+      "destination": "references/contribution-gate.md:433"
     },
     {
       "id": "995606a2fd61",
-      "source_before": "references/contribution-gate.md:414",
+      "source_before": "references/contribution-gate.md:434",
       "normalized": "| future managed workflow | marker present and numeric version higher than curre",
-      "destination": "references/contribution-gate.md:414"
+      "destination": "references/contribution-gate.md:434"
     },
     {
       "id": "f54c5e1e9959",
-      "source_before": "references/contribution-gate.md:415",
+      "source_before": "references/contribution-gate.md:435",
       "normalized": "| unmanaged path collision | approved path exists without marker | leave unchang",
-      "destination": "references/contribution-gate.md:415"
+      "destination": "references/contribution-gate.md:435"
     },
     {
       "id": "fc2fa1c0b2ca",
-      "source_before": "references/contribution-gate.md:417",
+      "source_before": "references/contribution-gate.md:437",
       "normalized": "preserve every unrelated workflow under .github/workflows/ byte-for-byte. do not",
-      "destination": "references/contribution-gate.md:417"
+      "destination": "references/contribution-gate.md:437"
     },
     {
       "id": "44f16e69f709",
-      "source_before": "references/contribution-gate.md:428",
+      "source_before": "references/contribution-gate.md:448",
       "normalized": "return this stable result shape to the calling skill:",
-      "destination": "references/contribution-gate.md:428",
+      "destination": "references/contribution-gate.md:448",
       "additional_destinations": [
         "references/issue-form.md:73"
       ]
     },
     {
       "id": "40a524f34bf4",
-      "source_before": "references/contribution-gate.md:437",
+      "source_before": "references/contribution-gate.md:457",
       "normalized": "use these exact status words so summaries and tests can compare results consiste",
-      "destination": "references/contribution-gate.md:437",
+      "destination": "references/contribution-gate.md:457",
       "additional_destinations": [
         "references/issue-form.md:82"
       ]

@@ -13,7 +13,6 @@ import { isCliEntry } from './plugin-controller-path.mjs';
 import { untrackNmgSdlcRuntime } from './nmg-sdlc-ignore.mjs';
 import { ensureWorktree } from './sdlc-worktree.mjs';
 import { withRestFallback } from '../src/gh-rest.mjs';
-import { conflictedPaths, resolveVersionConflicts, revertPreparedVersionLocally } from './version-conflicts.mjs';
 
 const USAGE = 'Usage: node scripts/start-issue.mjs --issue N';
 
@@ -130,128 +129,19 @@ function integrateDefaultHistory({ run, cwd, expectedBranch, issue }) {
     return { status: 0, head: branchHead, sourceHead: branchHead };
   }
   if (defaultAnc?.status !== 1) return defaultAnc;
-  // divergent: neither ancestor. Proven when the branch was forked from a default commit that already held this
-  // issue's approved spec (the spec merged from spec/<branch>, then default moved on), or when the approved spec was
-  // squash-merged from the issue branch itself.
-  const specDir = `specs/${issue}-`;
-  const approvedSpecFile = (ref, path) => {
-    const shown = run('git', ['show', `${ref}:${path}`], { cwd });
-    if (shown?.status !== 0) return null;
-    const content = String(shown.stdout || '');
-    const issues = [...content.matchAll(/^\*\*Issue\*\*:\s*#(\d+)\s*$/gm)];
-    const statuses = [...content.matchAll(/^\*\*Status\*\*:\s*(\S+)\s*$/gm)];
-    return issues.length === 1 && Number(issues[0][1]) === issue && statuses.length === 1 && statuses[0][1] === 'Approved' ? content : null;
-  };
-  const expectedFiles = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
-  const forkPointSpec = () => {
-    const base = run('git', ['merge-base', issueRef, defaultHead], { cwd });
-    const forkPoint = String(base?.stdout || '').trim();
-    if (base?.status !== 0 || !/^[0-9a-f]{40}$/i.test(forkPoint)) return null;
-    const listed = run('git', ['ls-tree', '-d', '--name-only', forkPoint, 'specs/'], { cwd });
-    if (listed?.status !== 0) return null;
-    const dirs = String(listed.stdout || '').split('\n').map((line) => line.trim()).filter((dir) => dir.startsWith(specDir));
-    if (dirs.length !== 1) return null;
-    const unchanged = expectedFiles.every((file) => {
-      const path = `${dirs[0]}/${file}`;
-      const atFork = approvedSpecFile(forkPoint, path);
-      return atFork !== null && approvedSpecFile(branchHead, path) === atFork && approvedSpecFile(defaultHead, path) === atFork;
-    });
-    return unchanged ? dirs[0] : null;
-  };
-  const mergedSpecPr = () => {
-    const listed = run('gh', [
-      'pr', 'list', '--head', expectedBranch, '--base', defaultBranch, '--state', 'all',
-      '--json', 'number,headRefOid,state', '--limit', '100',
-    ], { cwd });
-    const rows = parseJson(listed);
-    if (!Array.isArray(rows)) return null;
-    const matching = rows.filter((row) =>
-      row?.state === 'MERGED' && row.headRefOid === branchHead
-      && Number.isSafeInteger(row.number) && row.number > 0);
-    if (matching.length !== 1) return null;
-    const pr = parseJson(run('gh', [
-      'pr', 'view', String(matching[0].number),
-      '--json', 'number,state,headRefName,headRefOid,baseRefName,headRepository,headRepositoryOwner,mergeCommit,files',
-    ], { cwd }));
-    const repository = parseJson(run('gh', ['repo', 'view', '--json', 'owner,name'], { cwd }));
-    const paths = pr?.files?.map((file) => file?.path);
-    const expectedFiles = ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin'];
-    const approvedSpec = typeof paths?.[0] === 'string'
-      ? paths[0].slice(0, paths[0].lastIndexOf('/'))
-      : '';
-    if (pr?.number !== matching[0].number || pr.state !== 'MERGED'
-      || pr.headRefName !== expectedBranch || pr.headRefOid !== branchHead
-      || pr.baseRefName !== defaultBranch
-      || typeof repository?.owner?.login !== 'string'
-      || pr.headRepositoryOwner?.login !== repository.owner.login
-      || pr.headRepository?.name !== repository.name
-      || !/^[0-9a-f]{40}$/i.test(pr.mergeCommit?.oid || '')
-      || !approvedSpec.startsWith(specDir)
-      || !Array.isArray(paths) || paths.length !== expectedFiles.length
-      || new Set(paths).size !== expectedFiles.length
-      || expectedFiles.some((file) => !paths.includes(`${approvedSpec}/${file}`))
-      || run('git', ['merge-base', '--is-ancestor', pr.mergeCommit.oid, defaultHead], { cwd })?.status !== 0
-      || expectedFiles.some((file) => {
-        const path = `${approvedSpec}/${file}`;
-        const old = run('git', ['show', `${branchHead}:${path}`], { cwd });
-        const current = run('git', ['show', `${defaultHead}:${path}`], { cwd });
-        const content = String(current?.stdout || '');
-        const issues = [...content.matchAll(/^\*\*Issue\*\*:\s*#(\d+)\s*$/gm)];
-        const statuses = [...content.matchAll(/^\*\*Status\*\*:\s*(\S+)\s*$/gm)];
-        return old?.status !== 0 || current?.status !== 0 || old.stdout !== current.stdout
-          || issues.length !== 1 || Number(issues[0][1]) !== issue
-          || statuses.length !== 1 || statuses[0][1] !== 'Approved';
-      })) {
-      return null;
-    }
-    return approvedSpec;
-};
-  const approvedSpec = forkPointSpec() ?? mergedSpecPr();
-  if (!approvedSpec) return { status: 1, reasonCode: 'divergent_unproven' };
+  // Divergent: the branch has its own commits and the default branch moved on. Merge it in; a conflict is not start's
+  // to resolve, so the branch starts at its own head and implement resolves it against every relevant spec (#772).
   const clean = run('git', ['status', '--porcelain', '-z'], { cwd });
-  if (clean?.status !== 0 || String(clean.stdout || '').length) {
-    return { status: 1, reasonCode: 'dirty_tree' };
-  }
-  // A branch that already prepared its version (it reached the merge queue head before) gives that version up: the
-  // default branch has moved on, and execute prepares the version again at the queue head (#767).
-  const reverted = revertPreparedVersionLocally(cwd, run, issue, defaultHead);
-  if (reverted === 'failed') return { status: 1, reasonCode: 'branch_reconcile_failed' };
-  const preMergeRes = run('git', ['rev-parse', 'HEAD'], { cwd });
-  const preMergeHead = String(preMergeRes?.stdout || '').trim();
-  if (!/^[0-9a-f]{40}$/i.test(preMergeHead)) return { status: 1, reasonCode: 'branch_reconcile_failed' };
+  if (clean?.status !== 0 || String(clean.stdout || '').length) return { status: 1, reasonCode: 'dirty_tree' };
   const mergeRes = run('git', ['merge', '--no-edit', defaultHead], { cwd });
   if (mergeRes?.status !== 0) {
-    // Conflicts confined to the version artifacts take the default branch's side, keeping the branch's changelog
-    // bullets; any other conflict is a real reconcile failure.
-    const conflicted = conflictedPaths(cwd, run);
-    const resolution = resolveVersionConflicts(cwd, run, conflicted);
-    if (!resolution.resolved || run('git', ['commit', '--no-edit'], { cwd })?.status !== 0) {
-      run('git', ['merge', '--abort'], { cwd });
-      // A content conflict is not start's to resolve: the branch starts at its own head (with its prepared version
-      // given up), and implement merges the default branch and resolves the conflict against every relevant spec
-      // before it hands off (#772). Any other merge failure leaves the branch at its published head.
-      const after = run('git', ['status', '--porcelain', '-z'], { cwd });
-      if (conflicted.length && after?.status === 0 && !String(after.stdout || '').length) {
-        return { status: 0, head: preMergeHead, sourceHead: branchHead, deferredConflicts: conflicted };
-      }
-      if (reverted === 'reverted') run('git', ['reset', '--quiet', '--hard', branchHead], { cwd });
-      return { status: 1, reasonCode: 'branch_reconcile_failed' };
-    }
+    const conflicted = String(run('git', ['diff', '--name-only', '--diff-filter=U'], { cwd })?.stdout || '').split('\n').filter(Boolean);
+    run('git', ['merge', '--abort'], { cwd });
+    return conflicted.length ? { status: 0, head: branchHead, sourceHead: branchHead, deferredConflicts: conflicted }
+      : { status: 1, reasonCode: 'branch_reconcile_failed' };
   }
-  const localNowRes = run('git', ['rev-parse', 'HEAD'], { cwd });
-  const localNow = String(localNowRes?.stdout || '').trim();
-  const parents = run('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], { cwd });
-  const parentHeads = String(parents?.stdout || '').trim().split(/\s+/);
-  const postStatus = run('git', ['status', '--porcelain', '-z'], { cwd });
-  const specDiff = run('git', ['diff', '--quiet', defaultHead, 'HEAD', '--', approvedSpec], { cwd });
-  if (!/^[0-9a-f]{40}$/i.test(localNow)
-    || parents?.status !== 0 || parentHeads.length !== 3
-    || parentHeads[0] !== localNow || parentHeads[1] !== preMergeHead
-    || parentHeads[2] !== defaultHead
-    || postStatus?.status !== 0 || String(postStatus.stdout || '').length
-    || specDiff?.status !== 0) {
-    return { status: 1, reasonCode: 'branch_reconcile_failed' };
-  }
+  const localNow = String(run('git', ['rev-parse', 'HEAD'], { cwd })?.stdout || '').trim();
+  if (!/^[0-9a-f]{40}$/i.test(localNow)) return { status: 1, reasonCode: 'branch_reconcile_failed' };
   return { status: 0, head: localNow, sourceHead: branchHead };
 }
 

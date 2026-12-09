@@ -6,7 +6,6 @@ import { spawnSync } from 'node:child_process';
 import { applySteeringPlan, createInitializePlan } from '../sdlc-steering.mjs';
 import { loadSteeringRuntime, readManifestOptions, validationTier } from '../../src/sdlc-steering-runtime.mjs';
 import { runSteeringValidations } from '../../src/sdlc-verification-runtime.mjs';
-import { matchesRegisteredResults } from '../sdlc-finalize-verification.mjs';
 import { fileURLToPath } from 'node:url';
 import { acquireHeavySlot, heavyPoolConfig, heavyPoolHolders, HOST_STATE_ENV } from '../../src/heavy-pool.mjs';
 
@@ -105,7 +104,7 @@ describe('steering manifest tiers, heavy marker and optional settings (#551 FR15
     expect(runtime.validations[0]).toMatchObject({ tier: 'change', heavy: true, fallbackPaths: FALLBACK_PATHS, selection: true });
     expect(runtime.validations[2]).toMatchObject({ tier: 'full', heavy: false });
     expect(Object.hasOwn(runtime.validations[3], 'tier')).toBe(false);
-    expect(runtime).toMatchObject({ worktree: null, changelogFragments: null, fullGreenActions: [] });
+    expect(runtime).toMatchObject({ worktree: null, changelogFragments: { directory: 'changes' }, fullGreenActions: [] });
   });
 
   it('keeps a manifest without tiers untiered, with every validation in the change tier', async () => {
@@ -140,18 +139,6 @@ describe('steering manifest tiers, heavy marker and optional settings (#551 FR15
     await expect(loadSteeringRuntime(root)).rejects.toMatchObject({ reasonCode: 'steering_manifest_unknown_key' });
   });
 
-  it.each([
-    ['on a validation', (manifest) => { manifest.selection = SELECTION; Object.assign(manifest.validations[0], { tier: 'change', selection: { program: 'node', args: ['select.js'] } }); }],
-    ['at the top level', (manifest) => { manifest.selection = { program: 'node', args: ['select.js'] }; }],
-    ['at the top level without args', (manifest) => { manifest.selection = { program: 'node' }; }],
-  ])('@SCN003 rejects the command form of selection %s, saying selection takes a prompt (#584 AC3)', async (_name, edit) => {
-    const root = await fixture([node('unit.tests', 'process.exit(0)')]);
-    editManifest(root, edit);
-    const error = await loadSteeringRuntime(root).catch((caught) => caught);
-    expect(error.reasonCode).toBe('steering_validation_invalid');
-    expect(error.message).toContain('selection takes a prompt');
-  });
-
   it('accepts worktree commands and full-green actions, and rejects malformed ones', async () => {
     const options = {
       worktree: { setup: { program: 'npm', args: ['ci'], cwd: 'scripts' }, teardown: { program: 'node', args: ['-e', '0'] } },
@@ -161,7 +148,7 @@ describe('steering manifest tiers, heavy marker and optional settings (#551 FR15
     const runtime = await loadSteeringRuntime(root);
     expect(runtime.worktree).toEqual({ setup: options.worktree.setup, teardown: options.worktree.teardown });
     expect(runtime.fullGreenActions).toEqual(['deploy', 'release.publish']);
-    expect(readManifestOptions(root)).toMatchObject({ worktree: { setup: options.worktree.setup }, changelogFragments: null,
+    expect(readManifestOptions(root)).toMatchObject({ worktree: { setup: options.worktree.setup }, changelogFragments: { directory: 'changes' },
       fullGreenActions: ['deploy', 'release.publish'] });
     editManifest(root, (manifest) => { manifest.worktree = { setup: options.worktree.setup }; });
     expect((await loadSteeringRuntime(root)).worktree).toEqual({ setup: options.worktree.setup, teardown: null });
@@ -199,123 +186,6 @@ describe('steering manifest tiers, heavy marker and optional settings (#551 FR15
   });
 });
 
-describe('change-tier selection (#551 AC9, AC10, FR16-FR18)', () => {
-  const tiered = () => [selecting(), node('full.suite', 'process.exit(1)', { tier: 'full' })];
-  const selected = (extra = {}) => ({ mode: 'selected', tests: ['tests/app.test.js', 'tests/util.test.js'], surfaces: ['app'], ...extra });
-
-  it('@SCN001 runs the command with the selected tests appended and records the selection (#584 AC1)', async () => {
-    const root = await fixture(tiered());
-    change(root, 'src/app.js');
-    claudeAnswer = selected();
-    const artifact = await verify(root);
-    expect(artifact.tier).toBe('pre-merge');
-    // `node -e <code> <tests...>`: the declared args stay, the tests follow them.
-    expect(ranWith(root)).toEqual(['tests/app.test.js', 'tests/util.test.js']);
-    expect(claudeCalls).toHaveLength(1);
-    expect(claudeCalls[0].input).toContain('Base ref: main');
-    expect(claudeCalls[0].input).toContain('- src/app.js');
-    expect(artifact.ceiling).toBeNull();
-    const [unit, full] = artifact.results;
-    expect(unit).toMatchObject({ id: 'unit.tests', tier: 'change', applicable: true, effectiveStatus: 'passed' });
-    expect(unit.selection).toEqual({ provider: 'claude:opus', reason: 'selected', fallbackPath: null, selectedCount: 2 });
-    expect(unit.request.config.args).toEqual(['-e', RECORD_ARGS]);
-    expect(unit.request.command).toEqual({ args: ['-e', RECORD_ARGS, 'tests/app.test.js', 'tests/util.test.js'] });
-    expect(unit.result.evidence[0].summary).toContain('tests/app.test.js tests/util.test.js exited 0');
-    expect(artifact.selection).toMatchObject({ model: 'opus', effort: 'medium', mode: 'selected', reason: 'selected',
-      tests: ['tests/app.test.js', 'tests/util.test.js'], surfaces: ['app'], requiredSurfaces: ['app'], guidanceSupplied: false, rejection: null });
-    expect(artifact.selection.prompt.consumer).toBe('gate:selection');
-    expect(artifact.selection.prompt.fragments.map(({ id }) => id)).toEqual(['plugin.gate.selection']);
-    // The full tier is recorded but never runs before merge.
-    expect(full).toMatchObject({ id: 'full.suite', tier: 'full', selection: null, applicable: false, effectiveStatus: 'skipped', result: null });
-    const written = JSON.parse(fs.readFileSync(path.join(root, '.nmg-sdlc/verification/42.json'), 'utf8'));
-    expect(written.results[0]).toMatchObject({ tier: 'change', selection: unit.selection });
-  });
-
-  it('@SCN001 runs each selected test once (#584 AC1)', async () => {
-    const root = await fixture(tiered());
-    change(root, 'src/app.js');
-    claudeAnswer = selected({ tests: ['a.test.js', 'a.test.js', 'b.test.js'] });
-    const artifact = await verify(root);
-    expect(ranWith(root)).toEqual(['a.test.js', 'b.test.js']);
-    expect(artifact.results[0].selection).toMatchObject({ reason: 'selected', selectedCount: 2 });
-  });
-
-  it('@SCN010 asks Claude about a change that touches a fallback path and runs only the tests it names, naming the first fallback path (#584 AC9)', async () => {
-    const root = await fixture(tiered());
-    change(root, 'src/app.js');
-    change(root, 'package.json');
-    change(root, 'config/app.json');
-    claudeAnswer = selected();
-    const artifact = await verify(root);
-    expect(artifact.ceiling).toBeNull();
-    expect(claudeCalls).toHaveLength(1);
-    expect(claudeCalls[0].input).toContain('Fallback paths:');
-    expect(ranWith(root)).toEqual(['tests/app.test.js', 'tests/util.test.js']);
-    expect(artifact.results[0]).toMatchObject({ effectiveStatus: 'passed', tier: 'change' });
-    expect(artifact.results[0].selection).toEqual({ provider: 'claude:opus', reason: 'selected', fallbackPath: 'config/app.json', selectedCount: 2 });
-  });
-
-  it.each([
-    ['Claude asking for everything', { mode: 'all', tests: [], surfaces: [] }],
-    ['Claude exiting non-zero', null],
-  ])('@SCN010 runs no test and fails the selection as selection_failed for %s (#584 AC9)', async (_name, output) => {
-    const root = await fixture(tiered());
-    change(root, 'src/app.js');
-    claudeAnswer = output;
-    const artifact = await verify(root);
-    expect(artifact.ceiling).not.toBeNull();
-    expect(ranWith(root)).toBeNull();
-    expect(artifact.selection).toMatchObject({ mode: 'failed', reason: 'selection_failed', tests: [], rejection: { reasonCode: 'selection_failed' } });
-    expect(artifact.results[0]).toMatchObject({ effectiveStatus: 'failed', tier: 'change' });
-    expect(artifact.results[0].selection).toMatchObject({ provider: 'claude:opus', reason: 'selection_failed', fallbackPath: null });
-  });
-
-  it('@SCN001 gives the selected tests only to the opted-in validation, whose own fallback paths alone force a full run (#584 AC1)', async () => {
-    const root = await fixture([selecting(), node('other.tests', 'process.exit(0)', { tier: 'change', fallbackPaths: ['src/**'] })]);
-    change(root, 'src/app.js');
-    claudeAnswer = selected();
-    const artifact = await verify(root);
-    expect(claudeCalls).toHaveLength(1);
-    expect(artifact.selection).toMatchObject({ mode: 'selected', reason: 'selected', fallbackPath: null });
-    expect(ranWith(root)).toEqual(['tests/app.test.js', 'tests/util.test.js']);
-    const other = artifact.results.find((result) => result.id === 'other.tests');
-    expect(other).toMatchObject({ tier: 'change', selection: null, effectiveStatus: 'passed' });
-    expect(other.request.command).toBeUndefined();
-  });
-
-  it('runs the full tier, and only it, in a full run', async () => {
-    const root = await fixture([node('unit.tests', 'process.exit(1)', { tier: 'change' }), node('untiered', 'process.exit(1)'),
-      node('full.suite', 'process.exit(0)', { tier: 'full' })]);
-    const artifact = await verify(root, { tier: 'full' });
-    expect(artifact).toMatchObject({ tier: 'full', ceiling: null });
-    expect(artifact.results.map(({ id, tier, applicable, effectiveStatus }) => ({ id, tier, applicable, effectiveStatus }))).toEqual([
-      { id: 'unit.tests', tier: 'change', applicable: false, effectiveStatus: 'skipped' },
-      { id: 'untiered', tier: null, applicable: false, effectiveStatus: 'skipped' },
-      { id: 'full.suite', tier: 'full', applicable: true, effectiveStatus: 'passed' },
-    ]);
-    expect(await verify(root)).toMatchObject({ tier: 'pre-merge', ceiling: 'Fail' });
-  });
-
-  it('takes the tier from the verify-steering command line', async () => {
-    const root = await fixture([node('unit.tests', 'process.exit(1)', { tier: 'change' }), node('full.suite', 'process.exit(0)', { tier: 'full' })]);
-    const cli = (...extra) => spawnSync(process.execPath, [VERIFY_STEERING, '--project', root, '--issue', '42', '--spec', 'specs/42-test', ...extra], { encoding: 'utf8' });
-    const record = () => JSON.parse(fs.readFileSync(path.join(root, '.nmg-sdlc/verification/42.json'), 'utf8'));
-    const full = cli('--tier', 'full');
-    expect(full.status).toBe(0);
-    expect(JSON.parse(full.stdout)).toMatchObject({ ok: true, ceiling: null });
-    expect(record().tier).toBe('full');
-    for (const extra of [[], ['--tier', 'pre-merge']]) {
-      const gate = cli(...extra);
-      expect(gate.status).toBe(1);
-      expect(JSON.parse(gate.stdout)).toMatchObject({ ok: false, ceiling: 'Fail' });
-      expect(record().tier).toBe('pre-merge');
-    }
-    const invalid = cli('--tier', 'change');
-    expect(invalid.status).toBe(1);
-    expect(JSON.parse(invalid.stdout)).toMatchObject({ ok: false, reasonCode: 'invalid_arguments' });
-  });
-});
-
 describe('projects without tiers (#551 AC13, FR21)', () => {
   it('runs every required validation with its full command and records tier and selection as null', async () => {
     const root = await fixture([node('unit.tests', RECORD_ARGS), node('lint', 'process.exit(0)'),
@@ -336,37 +206,7 @@ describe('projects without tiers (#551 AC13, FR21)', () => {
   });
 });
 
-describe('registered gate with tiers (#551)', () => {
-  const gate = (root, artifact) => matchesRegisteredResults(root, artifact, { issue: 42, specPath: 'specs/42-test',
-    gateHead: git(root, 'rev-parse', 'HEAD'), reportPath: 'specs/42-test/verification-report.md',
-    run: () => ({ status: 0, stdout: 'main\n' }) });
-
-  it('accepts a pre-merge gate whose full-tier validation is a skip, and rejects a full-tier artifact as the gate', async () => {
-    const root = await fixture([selecting(), node('full.suite', 'process.exit(1)', { tier: 'full' })]);
-    change(root, 'src/app.js');
-    claudeAnswer = { mode: 'selected', tests: ['a.test.js'], surfaces: ['app'] };
-    const artifact = await verify(root);
-    expect(artifact).toMatchObject({ ceiling: null, tier: 'pre-merge', results: [{ selection: { reason: 'selected' } }, { applicable: false }] });
-    expect(gate(root, artifact)).toBe(true);
-    expect(gate(root, { ...artifact, results: artifact.results.map((result) => (result.id === 'full.suite'
-      ? { ...result, applicable: true } : result)) })).toBe(false);
-    const { tier: _tier, ...untiered } = artifact;
-    expect(gate(root, untiered)).toBe(false);
-    expect(gate(root, { ...artifact, tier: 'change' })).toBe(false);
-    const full = await verify(root, { tier: 'full' });
-    expect(full.tier).toBe('full');
-    expect(gate(root, full)).toBe(false);
-  });
-
-  it('accepts an untiered project\'s gate artifact, which names no tier', async () => {
-    const root = await fixture([node('unit.tests', 'process.exit(0)')]);
-    const artifact = await verify(root);
-    expect(Object.hasOwn(artifact, 'tier')).toBe(false);
-    expect(gate(root, artifact)).toBe(true);
-  });
-});
-
-describe('concurrent Phase 2 validations (#580)', () => {
+describe('@SCN001 concurrent Phase 2 validations (#580)', () => {
   // A project provider that hands each request to the test's recorder, so a test controls its timing and outcome.
   const EXTENSION = `export const extension = Object.freeze({ schemaVersion: 1, id: 'test.concurrent',
   providers: Object.freeze({ 'project.timed': (request) => globalThis.__nmg580Provider(request) }) });\n`;
@@ -472,7 +312,6 @@ describe('concurrent Phase 2 validations (#580)', () => {
     expect(spans.fast.end).toBeLessThan(spans.slow.end);
     expect(concurrent.results.map(({ id }) => id)).toEqual(['slow', 'fast', 'unit.tests']);
     expect(concurrent.results[0].heavy).toEqual({ slot: 1, waitedMs: 0 });
-    expect(concurrent.results[2].selection).toMatchObject({ reason: 'selected', selectedCount: 1 });
 
     editManifest(root, (manifest) => { for (const validation of manifest.validations) delete validation.concurrent; });
     recorder();

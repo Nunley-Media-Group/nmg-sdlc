@@ -33,4 +33,4 @@ node <plugin-root>/scripts/sdlc-render-prompt.mjs --consumer sdlc-<workflow> --p
 
 For a `--hands-off` `write-spec`, add `--hands-off` to that command, which puts the hands-off planning rules after the gate rules. Quote `<arguments>` as one shell word. On a non-zero exit, print the `reasonCode` from its stderr JSON and stop. Otherwise its stdout is the workflow, with the decision-card gate rules ahead of it: follow it from the top as this turn's instructions. The gate rules replace the workflow's plan-mode, `AskUserQuestion` and `ExitPlanMode` steps; every other rule, including what may not change before approval, stays.
 
-`execute` supervises from an Opus or Fable model only. On any other model, print `/sdlc-execute needs an Opus or Fable session model.` and stop.
+`execute` starts the headless controller, which needs no particular session model.

@@ -76,14 +76,14 @@ scripts/
 | Layer | Does | Does Not Do |
 |-------|------|-------------|
 | Plugin manifest | Declares identity and version | Define workflow logic |
-| Hooks module | Registers interactive `/sdlc-*` commands and `/sdlc-execute`, enters native plan mode for the interactive ones, materializes `<plugin-root>`, drives write-spec Continue/Finished, and starts execute stage subagents | Interview users, import Node built-ins, or run execute stages outside their subagents |
+| Hooks module | Registers interactive `/sdlc-*` commands, `/sdlc-execute` and `/sdlc-board`, enters native plan mode for the interactive ones, materializes `<plugin-root>`, and drives write-spec Continue/Finished | Interview users, import Node built-ins, or make a delivery decision |
 | Command files | Expand `/sdlc-status`, `/sdlc-verify-code`, `/sdlc-open-pr`, and `/sdlc-verify-full` into their workflows | Hold hand-edited logic; they are generated |
 | Runtime libraries | Load steering, render prompts, run deterministic validations | Own lifecycle decisions that belong in workflows |
 | Workflow entrypoints | Define triggers and concise workflow skeletons | Inline all variants or duplicate shared contracts |
 | Shared references | Hold rules consumed by two or more workflows | Hold one-workflow-only details |
 | Per-workflow references | Hold variants, algorithms, and extended examples for one workflow | Become public command entrypoints |
 | Templates | Define generated artifact structure | Contain mutable project state |
-| Agents | Define Claude Code plugin subagent contracts | Bypass the stage subagent isolation boundary for pipeline steps |
+| Agents | Define the system prompts of the controller's implement and review workers | Hold model or effort settings |
 | Scripts | Validate, classify, or inspect contracts deterministically | Own lifecycle decisions that belong in workflows |
 | Specs | Record approved requirements/design/tasks and historical behavior | Serve as active plugin loader content |
 | Steering | Define stable product and engineering decisions | Replace feature-specific specs |
@@ -232,5 +232,5 @@ The implement stage follows these conventions and, before it hands off, checks e
 
 | Files | Convention |
 |-------|------------|
-| `scripts/__tests__/sdlc-execute.test.mjs`, `scripts/__tests__/sdlc-execute-dispatch.test.mjs`, `scripts/__tests__/sdlc-execute-supervision.test.mjs`, `scripts/__tests__/sdlc-execute-queue.test.mjs` | The four `/sdlc-execute` controller test files stay under 900 lines each, so Jest runs them in parallel. A new controller scenario goes in the file whose subject it shares; when that file would reach 900 lines, move a whole `describe` block to the controller test file with the most room. All four import their helpers from `scripts/__fixtures__/sdlc-execute-fixture.mjs` and define none of their own. |
+| `scripts/__tests__/headless-controller.test.mjs`, `scripts/__tests__/headless-review.test.mjs` | The headless controller and its review record. A new controller scenario goes in the file whose subject it shares; keep each under 900 lines so Jest runs them in parallel, and move a whole `describe` block to a new `headless-*.test.mjs` file when one would grow past that. |
 | `workflows/*/WORKFLOW.md` | Under 500 lines. Move variants, algorithms and extended examples to the workflow's on-demand `references/`. |

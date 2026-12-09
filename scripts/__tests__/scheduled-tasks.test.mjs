@@ -14,7 +14,7 @@ describe('@SCN001 Every task has a template with a trigger and a prompt', () => 
   it.each([
     ['Execute an issue when its spec is approved', '/sdlc-run execute #N'],
     ['Write the spec for a new issue', '/sdlc-run write-spec #N'],
-    ['Resume stalled deliveries', 'sdlc-stalled.mjs --project .'],
+    ['Resume stopped deliveries', 'sdlc-status.mjs --project . --json'],
     ['Full verification of the default branch', '/sdlc-verify-full'],
     ['Retrospective', '/sdlc-run run-retro'],
   ])('%s', (title, command) => {
@@ -32,11 +32,11 @@ describe('@SCN002 No template approves anything and every event template guards 
   });
 
   it('applies the in-flight guard', () => {
-    expect(templates).toContain('If issue #N is listed under `active`, reply "#N is already in flight (<reason>)" and stop.');
+    expect(templates).toContain('If its `runs` list issue #N with `running: true`, reply "#N is already being delivered" and stop.');
     for (const title of ['Execute an issue when its spec is approved', 'Write the spec for a new issue']) {
       expect(sections[title]).toContain('Apply the in-flight guard.');
     }
-    expect(sections['Resume stalled deliveries']).toContain('Never resume an issue listed under `active`.');
+    expect(sections['Resume stopped deliveries']).toContain('Never resume an issue whose stop needs the person');
   });
 });
 

@@ -146,47 +146,6 @@ describe('@SCN003 No test ids and no signal is still a usage error', () => {
     expect(run.stdout).toBe('');
   });
 
-  it("never passes the signal to the pre-merge gate's coverage command, even when the validation forwards it", async () => {
-    const root = tempRoot('nmg-712-gate-');
-    for (const name of ['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin']) write(root, `specs/42-test/${name}`, `${name}\n`);
-    write(root, '.gitignore', '.nmg-sdlc/\n');
-    await applySteeringPlan(root, createInitializePlan(root, { validations: [] }));
-    write(root, 'steering/test-coverage.json', `${JSON.stringify({ version: 1,
-      suite: { program: process.execPath, args: ['-e', '0'] }, coverage: { program: process.execPath, args: ['-e', '0'] } }, null, 2)}\n`);
-    const manifestFile = path.join(root, 'steering/manifest.json');
-    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-    manifest.validations = [{ id: 'unit.tests', provider: 'builtin.command', required: true, when: { kind: 'always' }, tier: 'change',
-      selection: true, config: { program: process.execPath, args: ['-e', 'process.exitCode = 0'], cwd: '.', env: [COVERAGE_ALL_ENV] } }];
-    manifest.selection = { docPaths: ['docs/**'], fallbackPaths: ['package.json'] };
-    manifest.surfaces = [{ id: 'app', sources: ['src/**'] }];
-    fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
-    write(root, 'tests/app.test.js', '// app test\n');
-    git(root, 'init', '-b', 'main');
-    git(root, 'config', 'user.email', 'test@example.com');
-    git(root, 'config', 'user.name', 'Test');
-    git(root, 'add', '.');
-    git(root, 'commit', '-m', 'baseline');
-    git(root, 'checkout', '-b', 'work');
-    write(root, 'src/app.js', 'a();\n');
-    git(root, 'add', '.');
-    git(root, 'commit', '-m', 'change src/app.js');
-
-    process.env[COVERAGE_ALL_ENV] = '1';
-    const seen = [];
-    const runCoverage = async (program, args, { env }) => {
-      seen.push({ args, signal: Object.hasOwn(env, COVERAGE_ALL_ENV) });
-      return { status: 0, stdout: JSON.stringify({ version: 1, tests: [{ id: 'tests/app.test.js', file: 'tests/app.test.js',
-        lines: ['src/app.js:1'], branches: [], outcomes: [] }] }) };
-    };
-    const artifact = await runSteeringValidations({ projectRoot: root, issue: 42, specDir: path.join(root, 'specs/42-test'),
-      baseRef: 'main', verificationRunId: 'run-1', models: {}, runCoverage,
-      runSelection: () => ({ status: 0, stdout: JSON.stringify({ type: 'result',
-        structured_output: { mode: 'selected', tests: ['tests/app.test.js'], surfaces: ['app'] } }) }),
-      acquireSlot: async () => ({ slot: 1, waitedMs: 0, release: () => {} }) });
-
-    expect(seen).toEqual([{ args: ['-e', '0', 'tests/app.test.js'], signal: false }]);
-    expect(artifact.results.find((result) => result.id === 'unit.tests')).toMatchObject({ effectiveStatus: 'passed' });
-  });
 });
 
 describe('@SCN004 Named tests win over the signal', () => {

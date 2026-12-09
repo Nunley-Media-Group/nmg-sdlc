@@ -6,7 +6,7 @@ import {
 } from '../contribution-evidence.mjs';
 
 const REPORT_HEADING = '### Review Findings (all `info`, carried from the passed review)';
-const CHANGED_PATHS = ['scripts/sdlc-deliver.mjs', 'VERSION', 'package.json', '.claude-plugin/plugin.json'];
+const CHANGED_PATHS = ['scripts/sdlc-deliver.mjs', 'changes/42.md', 'package.json', '.claude-plugin/plugin.json'];
 const HEADING_LINE = /^ {0,3}#{1,6}(?:\s|$)/;
 
 function reportWithHeading() {

@@ -51,10 +51,10 @@ describe('@SCN003 A session without gate tools is refused, and execute never run
     expect(workflow).toContain('tell the person to type `/sdlc-<workflow> <arguments>` in this session');
   });
 
-  it('reports stage workers that could not start', () => {
+  it('starts the headless controller instead of running a stage itself (#816)', () => {
     const gates = read('references/projects-gates.md');
-    expect(gates).toContain('If `supervise` stops with `supervising_session_lost` before any worker has started');
-    expect(gates).toContain('Never run a stage yourself.');
+    expect(gates).toContain('The controller needs no hooks module and no supervising session');
+    expect(gates).toContain('with `run_in_background: true`');
   });
 });
 

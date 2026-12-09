@@ -1,9 +1,5 @@
 {
   "version": 1,
-  "start": {
-    "model": "haiku",
-    "effort": "default"
-  },
   "implement": {
     "model": "sonnet",
     "effort": "high"
@@ -11,10 +7,6 @@
   "verify": {
     "model": "opus",
     "effort": "medium"
-  },
-  "deliver": {
-    "model": "haiku",
-    "effort": "xhigh"
   },
   "repair": {
     "model": "opus",

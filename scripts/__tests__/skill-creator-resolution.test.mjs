@@ -9,10 +9,6 @@ const contractPaths = [
   'steering/snippets/project-product.md',
   'steering/snippets/project-structure.md',
   'steering/snippets/project-tech.md',
-  'workflows/write-code/WORKFLOW.md',
-  'workflows/write-code/references/plan-mode.md',
-  'workflows/verify-code/WORKFLOW.md',
-  'workflows/verify-code/references/autofix-loop.md',
 ];
 
 function read(relativePath) {
@@ -27,10 +23,4 @@ describe('@SCN035 skill creator resolution contract', () => {
     expect(source).not.toContain('skills/skill-creator/SKILL.md');
   });
 
-  test('write-code no longer fails solely because a repository-local creator is absent', () => {
-    const source = read('workflows/write-code/WORKFLOW.md');
-    expect(source).not.toContain('skill_creator_missing');
-    expect(source).not.toContain('Check if the skill-creator file is present on disk');
-    expect(source).toContain('Invoke the `skill-creator` skill with the `Skill` tool');
-  });
 });

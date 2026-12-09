@@ -65,8 +65,8 @@ describe('@SCN003 An unavailable validation is never passed, and full verificati
   it('records it incomplete with unavailableHere before running it', () => {
     const source = read('src/sdlc-verification-runtime.mjs');
     expect(source).toContain('const missing = missingCapabilities(runtime, validation.requires);');
-    expect(source).toContain('effectiveStatus: "incomplete", ...recorded, unavailableHere: { missing }');
-    expect(source.indexOf('const missing = missingCapabilities(')).toBeLessThan(source.indexOf('held = await acquireSlot({ label: whole'));
+    expect(source).toContain('effectiveStatus: "incomplete", unavailableHere: { missing }');
+    expect(source.indexOf('const missing = missingCapabilities(')).toBeLessThan(source.indexOf('held = await heavyFor(validation'));
   });
 
   it('lists it apart in full verification', () => {
@@ -78,12 +78,12 @@ describe('@SCN003 An unavailable validation is never passed, and full verificati
 });
 
 describe('@SCN004 This repository declares its requirements and the docs describe them', () => {
-  it('declares hooks and tmux', () => {
+  it('declares hooks and the smoke repository', () => {
     const manifest = JSON.parse(read('steering/manifest.json'));
     const requires = Object.fromEntries(manifest.validations.filter((v) => v.requires).map((v) => [v.id, v.requires]));
     expect(requires).toEqual({
       'repository.plugin-tests': ['hooks'], 'repository.plugin-tests.full': ['hooks'],
-      'repository.nmg-sdlc-smoke': ['tmux', 'smoke-repository'], 'repository.nmg-sdlc-smoke.full': ['tmux', 'smoke-repository'],
+      'repository.headless-smoke.full': ['smoke-repository'],
     });
   });
 

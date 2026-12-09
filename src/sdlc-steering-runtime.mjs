@@ -6,13 +6,20 @@ import { ALLOWED_CONSUMERS, ALLOWED_SLOTS } from "./sdlc-prompt-snippets.mjs";
 
 const TOP_KEYS = ["schemaVersion", "runtimeVersion", "managedFiles", "modules", "snippets", "extensions", "validations"];
 // Optional manifest keys: absent ones change nothing.
+export const DEFAULT_FRAGMENTS_DIR = "changes";
 export const OPTIONAL_TOP_KEYS = Object.freeze(["worktree", "changelog", "fullGreen", "selection", "surfaces", "cloud", "capabilities"]);
 /** Host capabilities a validation may require without a steering probe (#746). */
 export const BUILTIN_CAPABILITIES = Object.freeze(["hooks", "tmux", "docker"]);
-const SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coveragePaths"]);
+const SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coveragePaths", "rules"]);
+const GLOB_SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coveragePaths"]);
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9.-]*$/;
-export const SELECTION_TAKES_A_PROMPT = "selection takes a prompt: declare the top-level selection object and set selection: true on change-tier builtin.command validations";
-const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "afterCoverage", "fallbackPaths", "preparedBy", "requires"];
+export const SELECTION_TAKES_A_PROMPT = "selection is declared, not a command: declare the top-level selection object and set selection: true on change-tier builtin.command validations";
+const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "afterCoverage", "fallbackPaths", "preparedBy", "requires",
+  "after", "preflight", "remediate", "environmentExitCodes", "environmentRetries"];
+/** The exit status a validation command uses to say the machine, not the change, failed (`EX_TEMPFAIL`) (#797). */
+export const DEFAULT_ENVIRONMENT_EXIT_CODES = Object.freeze([75]);
+/** How many times an environment failure is remediated and retried before the gate stops with `environment_failed`. */
+export const DEFAULT_ENVIRONMENT_RETRIES = 2;
 /** The only `preparedBy` value: the validation needs preparation only the verify worker performs, so implement leaves it. */
 export const PREPARED_BY_VERIFY = "verify";
 export const VALIDATION_TIERS = Object.freeze(["change", "full"]);
@@ -120,7 +127,8 @@ function optionalManifest(manifest) {
     for (const key of ["setup", "teardown"]) if (Object.hasOwn(value, key) && !validCommand(value[key])) fail("steering_manifest_invalid", `worktree.${key}`);
     worktree = Object.freeze({ setup: value.setup ?? null, teardown: value.teardown ?? null });
   }
-  let changelogFragments = null;
+  // Changelog fragments are the only mode (#822): a project that declares no directory keeps them in `changes/`.
+  let changelogFragments = Object.freeze({ directory: DEFAULT_FRAGMENTS_DIR });
   if (Object.hasOwn(manifest, "changelog")) {
     const value = manifest.changelog;
     const directory = value?.fragments?.dir;
@@ -141,8 +149,19 @@ function optionalManifest(manifest) {
     const value = manifest.selection;
     if (commandForm(value)) fail("steering_validation_invalid", SELECTION_TAKES_A_PROMPT);
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !SELECTION_KEYS.includes(key))
-      || SELECTION_KEYS.some((key) => Object.hasOwn(value, key) && !safeGlobs(value[key]))) fail("steering_manifest_invalid", "selection");
-    selection = Object.freeze(Object.fromEntries(SELECTION_KEYS.map((key) => [key, Object.hasOwn(value, key) ? Object.freeze([...value[key]]) : null])));
+      || GLOB_SELECTION_KEYS.some((key) => Object.hasOwn(value, key) && !safeGlobs(value[key]))) fail("steering_manifest_invalid", "selection");
+    // `rules`: path globs mapped to the tests a change to them must run, for what coverage cannot see (#820).
+    const validRule = (rule) => rule && typeof rule === "object" && !Array.isArray(rule)
+      && Object.keys(rule).every((key) => ["paths", "tests", "validation"].includes(key))
+      && safeGlobs(rule.paths) && rule.paths.length > 0
+      && Array.isArray(rule.tests) && rule.tests.length > 0 && rule.tests.every((test) => typeof test === "string" && test && !test.startsWith("-") && !test.startsWith("/"))
+      && (!Object.hasOwn(rule, "validation") || (typeof rule.validation === "string" && ID_RE.test(rule.validation)));
+    if (Object.hasOwn(value, "rules") && (!Array.isArray(value.rules) || !value.rules.every(validRule))) fail("steering_manifest_invalid", "selection.rules");
+    selection = Object.freeze({
+      ...Object.fromEntries(GLOB_SELECTION_KEYS.map((key) => [key, Object.hasOwn(value, key) ? Object.freeze([...value[key]]) : null])),
+      rules: Object.freeze((value.rules ?? []).map((rule) => Object.freeze({ paths: Object.freeze([...rule.paths]), tests: Object.freeze([...rule.tests]),
+        ...(rule.validation ? { validation: rule.validation } : {}) }))),
+    });
   }
   let surfaces = [];
   if (Object.hasOwn(manifest, "surfaces")) {
@@ -308,11 +327,33 @@ export async function loadSteeringRuntime(projectRoot, { manifestPath = "steerin
       || new Set(record.requires).size !== record.requires.length
       || !record.requires.every((name) => BUILTIN_CAPABILITIES.includes(name) || Object.hasOwn(optional.capabilities, name)))) fail("steering_validation_invalid", "requires");
     validateSelection(record, optional.selection);
+    // `after`: validation ids this one starts after (#801). `preflight` and `remediate`: commands run before the
+    // validation and before a retry after an environment failure (#797).
+    if (Object.hasOwn(record, "after") && (!Array.isArray(record.after) || record.after.length === 0 || !record.after.every((id) => typeof id === "string" && ID_RE.test(id) && id !== record.id)
+      || new Set(record.after).size !== record.after.length)) fail("steering_validation_invalid", "after");
+    for (const key of ["preflight", "remediate"]) if (Object.hasOwn(record, key) && !validCommand(record[key])) fail("steering_validation_invalid", key);
+    if (Object.hasOwn(record, "environmentExitCodes") && (!Array.isArray(record.environmentExitCodes) || !record.environmentExitCodes.every((code) => Number.isSafeInteger(code) && code > 0 && code < 256))) fail("steering_validation_invalid", "environmentExitCodes");
+    if (Object.hasOwn(record, "environmentRetries") && !(Number.isSafeInteger(record.environmentRetries) && record.environmentRetries >= 0 && record.environmentRetries <= 5)) fail("steering_validation_invalid", "environmentRetries");
     const { timeoutMs: _legacyTimeoutMs, ...validation } = record;
     validations.push(Object.freeze(validation));
   }
 
   const validationIds = new Set(validations.map((validation) => validation.id));
+  if (validations.some((validation) => (validation.after ?? []).some((id) => !validationIds.has(id)))) fail("steering_validation_invalid", "after");
+  {
+    const afterOf = new Map(validations.map((validation) => [validation.id, validation.after ?? []]));
+    const state = new Map();
+    const cyclic = (id) => {
+      if (state.get(id) === 1) return true;
+      if (state.get(id) === 2) return false;
+      state.set(id, 1);
+      const found = afterOf.get(id).some(cyclic);
+      state.set(id, 2);
+      return found;
+    };
+    if ([...afterOf.keys()].some(cyclic)) fail("steering_validation_invalid", "after: cycle");
+  }
+  if ((optional.selection?.rules ?? []).some((rule) => rule.validation && !validationIds.has(rule.validation))) fail("steering_manifest_invalid", "selection.rules");
   if (optional.surfaces.some((surface) => surface.validations.some((id) => !validationIds.has(id)))) fail("steering_manifest_invalid", "surfaces");
   // An opted-in validation runs the selected tests; binding it to a surface too would let an unselected surface pass
   // it without running them.
@@ -335,7 +376,7 @@ export function validationTier(validation) {
 /** Reads only the optional manifest settings (worktree commands, changelog fragments, full-green actions), validated. */
 export function readManifestOptions(projectRoot) {
   const path = resolve(projectRoot, "steering/manifest.json");
-  if (!existsSync(path)) return { worktree: null, changelogFragments: null, fullGreenActions: Object.freeze([]), selection: null, surfaces: Object.freeze([]), cloud: null, capabilities: Object.freeze({}) };
+  if (!existsSync(path)) return { worktree: null, changelogFragments: Object.freeze({ directory: DEFAULT_FRAGMENTS_DIR }), fullGreenActions: Object.freeze([]), selection: null, surfaces: Object.freeze([]), cloud: null, capabilities: Object.freeze({}) };
   let manifest;
   try { manifest = JSON.parse(readFileSync(path, "utf8")); } catch { fail("steering_manifest_invalid"); }
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) fail("steering_manifest_invalid");

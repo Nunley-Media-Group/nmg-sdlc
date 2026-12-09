@@ -6,7 +6,6 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadSteeringRuntime } from '../../src/sdlc-steering-runtime.mjs';
 import { matches } from '../../src/sdlc-glob.mjs';
-import { requiredSurfaces } from '../../src/sdlc-test-selection.mjs';
 import { expandEntries, loadTestCoverageConfig, validateCoverageReport } from '../test-coverage.mjs';
 import { detectVerificationScope } from '../verification-scope.mjs';
 import { detectTrustedGate } from '../trusted-gate.mjs';
@@ -30,43 +29,6 @@ describe('@SCN013 This repository adopts scoped verification', () => {
     expect(pluginFiles.length).toBeGreaterThan(50);
     const unmapped = pluginFiles.filter((file) => !runtime.surfaces.some((surface) => matches(file, surface.sources)));
     expect(unmapped).toEqual([]);
-  });
-
-  it('opts repository.tests into the selection and binds the smoke to its seven surfaces', async () => {
-    const runtime = await loadSteeringRuntime(repoRoot, { metadataOnly: true });
-    expect(runtime.validations.find((validation) => validation.id === 'repository.tests')).toMatchObject({ tier: 'change', selection: true });
-    expect(runtime.selection.docPaths).toEqual(expect.arrayContaining(['README.md', 'CHANGELOG.md', 'specs/**']));
-    expect(runtime.selection.fallbackPaths).toEqual(['hooks/**', 'tsconfig.json', '.gitignore', 'scripts/package.json', 'scripts/package-lock.json',
-      'steering/manifest.json', 'steering/extensions/**', 'src/*.d.mts', 'scripts/jest-child-process-probe.cjs',
-      'scripts/jest-resolve-probe.cjs']);
-    // Delivery's version commit changes only doc paths, so it forces no full run and requires no surface.
-    expect(runtime.selection.docPaths).toEqual(expect.arrayContaining(['VERSION', 'CHANGELOG.md', 'package.json', '.claude-plugin/plugin.json']));
-    expect(requiredSurfaces(runtime.surfaces, ['VERSION', 'CHANGELOG.md', 'package.json', '.claude-plugin/plugin.json'], runtime.selection.docPaths)).toEqual([]);
-    expect(runtime.selection.coveragePaths).toEqual(expect.arrayContaining(['src/**/*.mjs', 'scripts/*.mjs']));
-    expect(runtime.surfaces.filter((surface) => surface.validations.includes('repository.nmg-sdlc-smoke')).map(({ id }) => id))
-      .toEqual(['draft-issue', 'write-spec', 'onboard-project', 'upgrade-project', 'steering', 'run-retro', 'execute']);
-  });
-
-  it.each(['references/steering-schema.md', 'README.md', 'steering/snippets/project-tech.md'])('documents the selection, its escalation and surface skips in %s', (rel) => {
-    const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    for (const term of ['gate:selection', 'selection_escalation', 'surface_not_selected']) expect(text).toContain(term);
-  });
-
-  it('directs the verify worker to select, exercise only the selected surfaces and provision only for execute, draft-issue or write-spec', () => {
-    const snippet = fs.readFileSync(path.join(repoRoot, 'steering/snippets/project-smoke.md'), 'utf8');
-    for (const required of [
-      'scripts/sdlc-verify-steering.mjs --project . --issue N --spec specs/N-SLUG --base main --mode select',
-      'When no smoke surface is selected, do nothing more here: the gate records `surface_not_selected`.',
-      'Provision (steps 2–5) only when `execute`, `draft-issue` or `write-spec` is selected.',
-      'When `draft-issue` or `write-spec` is selected, provision a fresh smoke issue',
-      '.nmg-sdlc/smoke/surfaces/<surface>.json',
-      'Surface records are bound to the head they were made at.',
-    ]) {
-      expect(snippet).toContain(required);
-    }
-    for (const heading of ['Select', 'Exercise surfaces']) {
-      expect(snippet).toMatch(new RegExp(`^## \\d\\. ${heading}$`, 'm'));
-    }
   });
 
   it('leaves nothing for verification-scope detection to propose', () => {
@@ -148,42 +110,6 @@ describe('this repository scopes fallback surfaces and keeps its suite parallel 
   const INTERACTIVE = ['draft-issue', 'write-spec', 'onboard-project', 'upgrade-project', 'steering', 'run-retro'];
   const SMOKE = [...INTERACTIVE, 'execute'];
 
-  it('@SCN006 a change to the hooks module or the smoke provider requires every surface it serves', async () => {
-    const runtime = await loadSteeringRuntime(repoRoot, { metadataOnly: true });
-    const docPaths = runtime.selection.docPaths;
-    const bound = (paths) => requiredSurfaces(runtime.surfaces, paths, docPaths).filter((id) => SMOKE.includes(id));
-    expect(bound(['hooks/register.ts'])).toEqual(SMOKE);
-    expect(bound(['hooks/hooks.json'])).toEqual(SMOKE);
-    expect(bound(['steering/extensions/nmg-sdlc-smoke.mjs'])).toEqual(['execute']);
-    // Fallback paths that no live command reads require no smoke surface of their own.
-    for (const file of ['.gitignore', 'tsconfig.json', 'scripts/package.json', 'scripts/package-lock.json', 'steering/manifest.json',
-      'hooks/register.test.ts', 'src/host-events.d.mts']) {
-      expect(matches(file, runtime.selection.fallbackPaths)).toBe(true);
-      expect(bound([file])).toEqual([]);
-    }
-  });
-
-  it('@SCN006 smoke steering tells the verify worker which earlier surface records still count', () => {
-    const smoke = fs.readFileSync(path.join(repoRoot, 'steering', 'snippets', 'project-smoke.md'), 'utf8');
-    for (const required of ['A record made at an earlier head still proves its surface', 'git diff --name-only <record head> <head>',
-      'scripts/__tests__/', 'only its `"version"` line changed', 'do not exercise that surface again', 'Any other changed path makes the record stale']) {
-      expect(smoke).toContain(required);
-    }
-  });
-
-  it('@SCN007 the /sdlc-execute controller tests are spread over four files that share one fixture module', () => {
-    const files = ['sdlc-execute.test.mjs', 'sdlc-execute-dispatch.test.mjs', 'sdlc-execute-supervision.test.mjs', 'sdlc-execute-queue.test.mjs'];
-    let cases = 0;
-    for (const file of files) {
-      const text = fs.readFileSync(path.join(repoRoot, 'scripts', '__tests__', file), 'utf8');
-      expect(text).toContain("from '../__fixtures__/sdlc-execute-fixture.mjs'");
-      cases += (text.match(/^\s*(?:\(process\.platform[^\n]*\)|it|it\.each\([^\n]*)\(/gm) ?? []).length;
-    }
-    expect(cases).toBeGreaterThanOrEqual(120);
-    // The fixture module is no test file: Jest collects only files under a __tests__ directory or named *.test.mjs.
-    expect(fs.existsSync(path.join(repoRoot, 'scripts', '__fixtures__', 'sdlc-execute-fixture.mjs'))).toBe(true);
-  });
-
   it('@SCN007 CI runs no job that selects tests by a name no test has, and no whole-suite job', () => {
     const dir = path.join(repoRoot, '.github', 'workflows');
     for (const file of fs.readdirSync(dir)) {
@@ -204,14 +130,14 @@ describe('this repository is on the trusted-gate model (#681)', () => {
   it('@SCN014 the registered validations run what CI ran, and the repository contract tests always run beside the selection', async () => {
     const runtime = await loadSteeringRuntime(repoRoot, { metadataOnly: true });
     expect(runtime.validations.map(({ id }) => id)).toEqual(expect.arrayContaining(['repository.test-layers', 'repository.plugin-surface',
-      'repository.current-specs', 'repository.version', 'repository.contract-tests']));
+      'repository.current-specs', 'repository.contract-tests']));
+    // Versions change only at release (#822), so no gate checks a version bump.
+    expect(byId('repository.version')).toBeUndefined();
     const always = { provider: 'builtin.command', required: true, when: { kind: 'always' }, tier: 'change' };
     expect(byId('repository.test-layers')).toMatchObject({ ...always, config: { program: 'node', args: ['scripts/check-test-layers.mjs', '--root', '.'], cwd: '.' } });
     expect(byId('repository.plugin-surface')).toMatchObject({ ...always,
       config: { program: 'node', args: ['scripts/verify-plugin-surface.mjs', '--root', '.', '--label', 'repository', '--claude-validate'] } });
     expect(byId('repository.current-specs')).toMatchObject({ ...always, config: { program: 'node', args: ['scripts/verify-current-specs.mjs'] } });
-    // The version is prepared at the head of the merge queue, after implement, so only the gate runs the check.
-    expect(byId('repository.version')).toMatchObject({ ...always, preparedBy: 'verify', config: { program: 'node', args: ['scripts/check-version-bump.mjs'] } });
     const contract = byId('repository.contract-tests');
     expect(contract).toMatchObject({ ...always, config: { program: 'npm', cwd: 'scripts' } });
     expect(contract.selection).toBeUndefined();
@@ -230,7 +156,7 @@ describe('this repository is on the trusted-gate model (#681)', () => {
     const structure = fs.readFileSync(path.join(repoRoot, 'steering', 'snippets', 'project-structure.md'), 'utf8');
     const section = structure.slice(structure.indexOf('## File-Size and Code-Shape Conventions'));
     expect(section.startsWith('## File-Size and Code-Shape Conventions')).toBe(true);
-    for (const file of ['sdlc-execute.test.mjs', 'sdlc-execute-dispatch.test.mjs', 'sdlc-execute-supervision.test.mjs', 'sdlc-execute-queue.test.mjs']) {
+    for (const file of ['headless-controller.test.mjs', 'headless-review.test.mjs']) {
       expect(section).toContain(`scripts/__tests__/${file}`);
     }
     expect(section).toContain('under 900 lines');

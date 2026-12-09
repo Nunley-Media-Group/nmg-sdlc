@@ -50,12 +50,14 @@ describe('issue-owned spec discovery', () => {
   test('returns only unique complete packages with matching issue declarations', () => {
     const root = makeRoot();
     writePackage(root, 12, 'complete');
-    writePackage(root, 13, 'missing', { missing: 'tasks.md' });
+    writePackage(root, 13, 'missing', { missing: 'feature.gherkin' });
+    writePackage(root, 16, 'two-file', { missing: 'tasks.md' });
     writePackage(root, 14, 'wrong', { wrongIssue: true });
     writePackage(root, 15, 'first');
     writePackage(root, 15, 'second');
 
-    expect(listIssueOwnedSpecNumbers(root)).toEqual([12]);
+    // design.md and tasks.md are optional (#824 AC2), but name the issue when present.
+    expect(listIssueOwnedSpecNumbers(root)).toEqual([12, 16]);
   });
 });
 

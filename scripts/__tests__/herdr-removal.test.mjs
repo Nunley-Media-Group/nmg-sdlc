@@ -40,7 +40,6 @@ const RUNTIME_FILES = [
   ...filesIn('scripts', /\.mjs$/).filter((file) => !RUNTIME_EXEMPT.has(file)),
   ...filesIn('src', /\.(mjs|d\.mts)$/),
   'hooks/register.ts',
-  ...filesIn('steering/extensions', /\.mjs$/),
   'workflows/execute/WORKFLOW.md',
   ...filesIn('agents', /\.md$/),
 ];
@@ -60,7 +59,7 @@ describe('@SCN018 Herdr removal (T013, FR5, FR10)', () => {
   it('scans a real runtime set, so the no-Herdr checks cannot pass vacuously', () => {
     expect(RUNTIME_FILES.length).toBeGreaterThan(20);
     expect(RUNTIME_FILES).toEqual(expect.arrayContaining([
-      'scripts/sdlc-execute.mjs', 'scripts/sdlc-execute-host.mjs', 'src/execute-host.mjs', 'hooks/register.ts',
+      'scripts/sdlc-execute.mjs', 'src/execute-host.mjs', 'hooks/register.ts',
       'agents/spec-implementer.md', 'workflows/execute/WORKFLOW.md',
     ]));
     expect(fs.existsSync(path.join(repoRoot, 'scripts/sdlc-upgrade.mjs'))).toBe(true);
@@ -75,10 +74,9 @@ describe('@SCN018 Herdr removal (T013, FR5, FR10)', () => {
     expect(findings).toEqual([]);
   });
 
-  it('README documents the session id option and the execute result command', () => {
+  it('README documents the headless controller that replaced the stage panes (#816)', () => {
     const readme = read('README.md');
-    expect(readme).toContain('--session-id');
-    expect(readme).toContain('/sdlc-execute --result');
+    expect(readme).toContain('node <plugin-root>/scripts/sdlc-execute.mjs #N [#M ...]');
   });
 });
 
@@ -94,7 +92,6 @@ describe('@SCN018 NMG_SDLC_AUTOPILOT removal (#538)', () => {
     'hooks/register.ts',
     ...filesIn('src', /\.(mjs|d\.mts)$/),
     ...filesIn('scripts', /\.mjs$/),
-    ...filesIn('steering/extensions', /\.mjs$/),
     ...filesIn('steering/snippets', /\.md$/),
     ...workflowFiles,
     'references/interactive-gates.md',

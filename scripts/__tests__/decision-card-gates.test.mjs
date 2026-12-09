@@ -60,11 +60,11 @@ describe('@SCN003 write-spec ends after publication and execute asks before it h
     expect(gates).toContain('end with `Published specs:` and `Next step:`');
   });
 
-  it('keeps execute in its turn, asks before a halt, and keeps the checklist', () => {
-    expect(gates).toContain('run `wait --session <id> --after <seq> --hold` in the foreground');
-    expect(gates).toContain('Where the workflow would `halt`, ask one decision card first');
-    expect(gates).toContain('Every routine report is still decided without the person.');
-    expect(gates).toContain('keep one checklist line per issue stage');
+  it('starts the controller, asks before acting on a stop, and keeps the checklist (#816)', () => {
+    expect(gates).toContain('then end your turn. The controller needs no hooks module');
+    expect(gates).toContain('A stop line (`#N stopped at <stage>: <reasonCode>: <summary>`) is a real halt. Ask one decision card');
+    expect(gates).toContain("every routine decision is the controller's");
+    expect(gates).toContain('keep one line per issue');
   });
 });
 

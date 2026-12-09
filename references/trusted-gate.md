@@ -26,8 +26,8 @@ Write each row as something a reader can check in the file itself (a line limit,
 ## Registered checks instead of CI-only checks
 
 - Register each merge-blocking check as a `builtin.command` validation (`tier: "change"`, `required: true`, `when: { kind: "always" }` unless it only applies to certain paths). Add a `tier: "full"` copy when the project's manifest is tiered and `/sdlc-verify-full` should run it too.
-- A check that can only pass after the merge queue prepares the version (for example "the version moved past the base branch") is `preparedBy: "verify"`: implement leaves it for the gate, which runs after the version is prepared. Move an inline CI script into a repository script the validation runs.
-- The gate runs only the tests the selection call names, never the whole suite. Keep a small always-run validation for the cheap repository contract tests that read repository files as text (documentation, workflow and steering contracts): they are the tests a diff-based selection misses, and they take seconds. Declare the set by what the tests do, in technical steering, and keep it small.
+- Move an inline CI script into a repository script the validation runs. Issue branches never change the version: a release does (`sdlc-release.mjs`).
+- The gate runs only the tests the change reaches, through the test map (see `steering-schema.md`, Scoped Selection). Keep a small always-run validation for the cheap repository contract tests that read repository files as text (documentation, workflow and steering contracts): they are the tests a diff-based selection misses, and they take seconds. Declare the set by what the tests do, in technical steering, and keep it small.
 - Keep CI for what the gate cannot run: the contribution-evidence gate, release and publication jobs, and checks the person chose to keep there.
 
 ## The upgrade item

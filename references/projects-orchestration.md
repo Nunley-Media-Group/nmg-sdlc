@@ -79,7 +79,7 @@ Relay the decision to the person and attach their own answer when passing it bac
 Projects changes where verification runs, never what it requires. The exact-head pre-merge gate stays the merge authority, and full-green verification stays the only merge route.
 
 - **Review inside the execute thread.** The verify stage's review already runs as a separate worker with fresh context, so it is the independent reviewer. Do not start a second thread to review the same change: the handoff loses context and costs a full thread.
-- **Full tier on a schedule.** Run `/sdlc-verify-full` on the default branch as a scheduled cloud task (for example nightly; `references/scheduled-tasks.md` has the template, with the stalled-delivery sweep and the event-driven spec and execute tasks) instead of waiting for someone to ask. A run that does not pass lists `sinceLastGreen`; start a thread for the first commit it names.
+- **Full tier on a schedule.** Run `/sdlc-verify-full` on the default branch as a scheduled cloud task (for example nightly; `references/scheduled-tasks.md` has the template, with the stopped-delivery sweep and the event-driven spec and execute tasks) instead of waiting for someone to ask. A run that does not pass lists `sinceLastGreen`; start a thread for the first commit it names.
 - **Decisions as cards.** Only an execute `halt` or a selection escalation that needs a steering change reaches the person, as a decision card in the thread that raised it. Every routine report is decided automatically.
 - **CI is a backstop.** Do not move gate validations into CI to gain parallelism; the trusted gate is the evidence the merge relies on.
 

@@ -84,13 +84,13 @@ The spec branch lives in its own git worktree beside the primary checkout (`<pri
 }
 ```
 
-`prepare` creates `specDir`, so `specDir` exists after `prepare` succeeds. Write the four spec files in `specDir`. Empty default branch fails `default_branch_unreadable`; other failures are `worktree_create_failed`, `worktree_setup_failed`, and `worktree_path_occupied` (a directory that is not this branch's worktree is in the way; report it, never delete it).
+`prepare` creates `specDir`, so `specDir` exists after `prepare` succeeds. Write the package's spec files in `specDir`. Empty default branch fails `default_branch_unreadable`; other failures are `worktree_create_failed`, `worktree_setup_failed`, and `worktree_path_occupied` (a directory that is not this branch's worktree is in the way; report it, never delete it).
 
 ## Commit and push
 
 `commit-push` resolves the same worktree, requires the approved four-file package there, and stages only `specs/{N}-{slug}`. The commit subject is exactly `docs: approve spec for #N`. It runs `git push -u origin HEAD` in the worktree without force, publishing `spec/{N}-{slug}`. Non-fast-forward fails `push_rejected`. An identical tree returns `skippedCommit: true` and still pushes. The result carries `branch` and `worktree`.
 
-A package that is approved in the current checkout but absent from the spec worktree fails `spec_outside_worktree` with `worktree` and `specDir`: write the four files in `specDir` and rerun. The helper never copies or publishes files from the current checkout.
+A package that is approved in the current checkout but absent from the spec worktree fails `spec_outside_worktree` with `worktree` and `specDir`: write the package's files in `specDir` and rerun. The helper never copies or publishes files from the current checkout.
 
 ## Merge
 

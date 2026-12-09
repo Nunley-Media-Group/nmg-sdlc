@@ -19,7 +19,7 @@ It is not a Codex plugin. Users invoke `/sdlc-draft-issue`, `/sdlc-write-spec`, 
 | Characteristic | Implication |
 |----------------|-------------|
 | Uses Claude Code daily, in the CLI or Claude Desktop | Public commands are `/sdlc-*`; interactive ones enter native plan mode with `AskUserQuestion` and `ExitPlanMode` on any attached surface |
-| Runs automated delivery from Claude Code | Each delivery stage runs as a background stage subagent (`nmg-sdlc:execute-<entry>`) started by the hooks module; `/sdlc-execute` also runs headless under `claude -p` |
+| Runs automated delivery from Claude Code | `/sdlc-execute` starts the headless controller (`scripts/sdlc-execute.mjs`), one per issue, which also runs from a plain terminal, a schedule or CI |
 | Works from GitHub issues | Work is issue-driven with linked branches and traceable specs |
 | Wants structured process | BDD specs provide guardrails without excessive ceremony |
 | Values quality gates | Verification catches implementation drift before delivery |
@@ -37,7 +37,7 @@ It is not a Codex plugin. Users invoke `/sdlc-draft-issue`, `/sdlc-write-spec`, 
 ## Core Value Proposition
 
 1. **Native interactive surface** — `/sdlc-draft-issue`, `/sdlc-write-spec`, `/sdlc-onboard-project`, `/sdlc-upgrade-project`, `/sdlc-steering`, and `/sdlc-run-retro` run inside native plan mode with `AskUserQuestion` + `ExitPlanMode`.
-2. **Automated delivery** — after an approved spec, `/sdlc-execute` drives its stage subagents until merge or a failed handoff.
+2. **Automated delivery** — after an approved spec (or for a `bug`/`small` issue, with its one-file spec), the headless controller implements, reviews and gates in parallel, repairs proven defects once, and merges, or stops with one report.
 3. **Stack-agnostic BDD** — any language or framework supplies conventions through project `steering/`.
 4. **One issue, one spec** — `specs/{N}-{slug}/` is owned by a single issue. There is no epic type.
 5. **Evidence-backed delivery** — specs, verification results, Git state, and GitHub state remain distinct and auditable.
@@ -78,7 +78,7 @@ Classify failures before repair. Fix plugin defects in the plugin; preserve and 
 | Dependency integrity | Open official blockers, unreadable evidence, dangling targets, and open cycles keep an issue out of execute | Keeps sequencing fail-closed and consistent |
 | Gate integrity | Interactive skills wait in native plan mode; workers never call `AskUserQuestion` | Preserves user authority without blocking automated delivery |
 | Exercise verification | Changed skills are exercised against disposable projects | Proves behavior, not just prose |
-| Live smoke integrity | Every verify delivers fresh smoke issues against `Nunley-Media-Group/nmg-sdlc-smoke` — provisioned by the gate itself unless an explicit queue is set — and passes only with exact-head merged-PR and closed-issue evidence | Proves real consumer delivery, not status-only discovery |
+| Live smoke integrity | `/sdlc-verify-full` delivers a fresh `small` smoke issue against `Nunley-Media-Group/nmg-sdlc-smoke` with the headless controller, and passes only with merged-PR and closed-issue evidence | Proves real consumer delivery, not status-only discovery |
 | Managed-asset preservation | Unrelated project content remains byte-for-byte unchanged | Makes onboarding and upgrade safe |
 | Cleanup idempotence | Repeated upgrade produces no additional diff | Makes migration predictable |
 
@@ -90,9 +90,9 @@ Classify failures before repair. Fix plugin defects in the plugin; preserve and 
 
 - Issue grooming with BDD acceptance criteria (`/sdlc-draft-issue`)
 - Approved specs for one issue (`/sdlc-write-spec #N`)
-- Automated delivery through stage subagents (`/sdlc-execute [#N …]`)
+- Automated delivery through the headless controller (`/sdlc-execute [#N …]`)
 - Linked branch and status management (`start-issue` worker)
-- Spec-driven implementation followed by inline verification review (acceptance/task/architecture/BDD) and full-green gate (`write-code`, `verify-code`); live smoke against nmg-sdlc-smoke mandatory on every verify
+- Spec-driven implementation followed by inline verification review (acceptance/task/architecture/BDD) and full-green gate (`write-code`, `verify-code`); a headless smoke delivery against nmg-sdlc-smoke at the full tier
 - Terminal versioned PR delivery, exact-head merge, and issue closure (`open-pr`)
 - Review-thread cleanup (`address-pr-comments`)
 - Safe project adoption and managed assets (`/sdlc-onboard-project`, `/sdlc-upgrade-project`)
@@ -165,7 +165,7 @@ Classify failures before repair. Fix plugin defects in the plugin; preserve and 
 ```text
 draft-issue        → ordinary feature or bug issues
 write-spec         → approved specs/{N}-{slug}/
-execute            → stage subagent pipeline to exact-head merge
+execute            → headless controller to exact-head merge
 start-issue        → linked branch and In Progress status
 write-code         → implementation covering approved tasks
 verify-code        → acceptance/task/architecture/BDD review + full-green evidence report (smoke mandatory)

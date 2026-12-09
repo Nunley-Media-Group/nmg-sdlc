@@ -28,8 +28,8 @@ describe('@SCN001 Execute with decision-card gates asks nothing before implement
     const execute = section(render('sdlc-execute', '#12'), 'execute');
     expect(execute).toContain('**The approved spec is the go-ahead.**');
     expect(execute).toContain('Ask no Approve, Revise or Stop card, no plan review and no confirmation before any of these, including the merge.');
-    expect(execute).toContain('merging it through the exact-head gate');
-    expect(execute).toContain('**Halts become cards.**');
+    expect(execute).toContain('merging it at the exact head the gate passed');
+    expect(execute).toContain('**Stops become cards.**');
   });
 });
 

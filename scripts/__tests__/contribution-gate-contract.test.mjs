@@ -29,14 +29,14 @@ describe('@SCN002 contribution gate contract (issues #125, #143, and current rep
     expect(contract).toContain('Preserve every unrelated workflow under `.github/workflows/` byte-for-byte');
   });
 
-  test('version-7 template accepts specs/{N}-{slug} and rejects epic aggregates', () => {
+  test('version-9 template accepts specs/{N}-{slug} and rejects epic aggregates', () => {
     const template = workflowTemplate();
     const live = read('.github/workflows/nmg-sdlc-contribution-gate.yml');
 
     expect(template).toContain('const MAX_SPEC_DIRECTORIES = 5');
     expect(template).toContain('const MAX_DIAGNOSTIC_PATHS = 20');
     expect(template).toContain('const SPEC_ARTIFACTS =');
-    expect(template).toContain("['requirements.md', 'design.md', 'tasks.md', 'feature.gherkin']");
+    expect(template).toContain("['spec.md', 'requirements.md', 'design.md', 'tasks.md', 'feature.gherkin']");
     expect(template).toContain('resolveSpecDirectories');
     expect(template).toContain('specs/{N}-{slug}');
     expect(template).toContain('/sdlc-onboard-project');
