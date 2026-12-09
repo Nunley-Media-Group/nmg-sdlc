@@ -1,6 +1,6 @@
 {
   "name": "nmg-sdlc",
-  "version": "4.62.0",
+  "version": "5.0.0",
   "description": "Spec-driven delivery for Claude Code",
   "license": "MIT",
   "type": "module",
