@@ -1,0 +1,57 @@
+**Issue**: #778
+**Date**: 2026-12-09
+**Status**: Approved
+**Author**: Claude Code
+**Related Spec**: specs/650-make-delivery-fast-validate-in-implement-carry-passed-results-forward-and-show-where-the-time-went/
+
+# File: scripts/__tests__/gate-test-reuse.test.mjs
+# Generated from: specs/778-rerun-only-the-checks-a-small-fix-can-affect-after-a-passed-gate/requirements.md
+Feature: Rerun only the checks a small fix can affect after a passed gate
+
+  @SCN001
+  Scenario: A changed fallback path outside a validation's declared paths carries its result
+    Given a validation with a changed_paths condition that passed at a clean ancestor head
+    When the only later changes are outside its condition and one matches selection.fallbackPaths
+    Then its result is carried with carried.fromHeadSha naming that head, and the explanation names it
+
+  @SCN002
+  Scenario: A validation that declares nothing runs again
+    Given a validation with no changed_paths condition and no surface sources that passed at an ancestor head
+    When a path that is not documentation or the version step changed
+    Then it runs again
+
+  @SCN003
+  Scenario: Only the affected selected tests run again, in the validation and the coverage command
+    Given a passed gate whose coverage report shows test A hit src/a.mjs and test B hit only src/b.mjs
+    When a later head changes only src/a.mjs and the selection names A and B
+    Then the validation and the coverage command run only A, and B's earlier result and coverage are reused
+
+  @SCN004
+  Scenario: Doubt runs the test
+    Given a passed gate with a reuse record
+    When a selected test file changed, a test has no recorded coverage, or a changed file is unknown to the report
+    Then the changed or unknown test runs again, and an unknown changed file runs every selected test
+
+  @SCN005
+  Scenario: Changed lines are checked as strictly as a full run
+    Given reused coverage that hit lines of a file which changed since the earlier head
+    When the gate checks the changed lines
+    Then those hits are not used, and a changed executable line that no rerun test hits fails as selection_uncovered
+
+  @SCN006
+  Scenario: Failed, incomplete, rejected or dirty results are never reused
+    Given an earlier gate whose opted-in result failed, whose coverage failed, whose selection was rejected, or that ran on a dirty tree
+    When the gate runs again
+    Then every selected test runs and no reuse record is read
+
+  @SCN007
+  Scenario: A fresh run reuses nothing
+    Given a passed gate with a reuse record
+    When the gate runs with --fresh true
+    Then every selected test runs and nothing is carried
+
+  @SCN008
+  Scenario: The preview and the artifact list the reuse
+    Given a gate that will reuse some tests
+    When --mode preview runs and when the gate writes its artifact
+    Then both list the tests that run, the reused tests with their head, and each rerun reason
