@@ -12,6 +12,10 @@ The only other major bumps are owner-approved repository rewrites (3.1.0 and 4.0
 
 ## [Unreleased]
 
+### Changed
+
+- The execute `implement` stage now defaults to `sonnet` at `high` effort, so the first implement run gets more of the work right and fewer deliveries need a second implement run after review; `/sdlc-upgrade-project` offers to move an `implement` entry still holding `haiku`/`xhigh` or `opus`/`medium` to the new default, and a project keeps its own value by declining (#810)
+
 ## [4.61.1] - 2026-12-09
 
 ### Changed

@@ -45,17 +45,18 @@ const modelsFile = (root) => path.join(root, STAGE_MODELS_PATH);
 const noNetworkRun = () => ({ status: 1, stdout: '', stderr: 'network disabled for this test' });
 const ABSENT_WARNING = 'Warning: steering/sdlc-models.json is missing; using plugin default stage models and efforts. Run /sdlc-upgrade-project to create it.';
 
-describe('@SCN001 New defaults apply when the file is absent: plugin defaults (#568 AC1, FR1)', () => {
-  it('@SCN001 implement runs on haiku at xhigh and verify on opus at medium, with default meaning no --effort flag', () => {
+describe('@SCN001 The new default applies when the file is absent: plugin defaults (#810 AC1, FR1)', () => {
+  it('@SCN001 implement runs on sonnet at high and verify on opus at medium, with default meaning no --effort flag', () => {
     expect(STAGE_MODEL_DEFAULTS).toEqual({
       version: 1,
       start: { model: 'haiku', effort: 'default' },
-      implement: { model: 'haiku', effort: 'xhigh' },
+      implement: { model: 'sonnet', effort: 'high' },
       verify: { model: 'opus', effort: 'medium' },
       deliver: { model: 'haiku', effort: 'xhigh' },
       repair: { model: 'opus', effort: 'default' },
     });
     expect(Object.isFrozen(STAGE_MODEL_DEFAULTS)).toBe(true);
+    expect(stageModelsModule.SELECTION_MODEL_DEFAULT).toEqual({ model: 'opus', effort: 'medium' });
   });
 });
 
@@ -217,14 +218,15 @@ describe('sdlc-models upgrade item (AC3)', () => {
   });
 });
 
-describe('superseded defaults refresh (#568 AC1-AC4, FR2, FR3)', () => {
+describe('superseded defaults refresh (#568 AC1-AC4, #810 AC1-AC4, FR2, FR3)', () => {
   const OLD_IMPLEMENT = { model: 'opus', effort: 'medium' };
+  const OLD_IMPLEMENT_HAIKU = { model: 'haiku', effort: 'xhigh' };
   const OLD_VERIFY = { model: 'opus', effort: 'high' };
   const OLD = { ...STAGE_MODEL_DEFAULTS, implement: OLD_IMPLEMENT, verify: OLD_VERIFY };
   const items = (root) => detectUpgrade(root, { run: noNetworkRun }).items;
 
-  it('@SCN003 records the earlier implement and verify defaults as superseded, and never a current default', () => {
-    expect(SUPERSEDED_STAGE_MODEL_DEFAULTS).toEqual({ implement: [OLD_IMPLEMENT], verify: [OLD_VERIFY] });
+  it('@SCN003 records the earlier implement and verify defaults as superseded, and never a current default (#810 FR2)', () => {
+    expect(SUPERSEDED_STAGE_MODEL_DEFAULTS).toEqual({ implement: [OLD_IMPLEMENT, OLD_IMPLEMENT_HAIKU], verify: [OLD_VERIFY] });
     for (const [name, olds] of Object.entries(SUPERSEDED_STAGE_MODEL_DEFAULTS)) {
       expect(olds).not.toContainEqual(STAGE_MODEL_DEFAULTS[name]);
     }
@@ -239,7 +241,7 @@ describe('superseded defaults refresh (#568 AC1-AC4, FR2, FR3)', () => {
     expect(JSON.parse(fs.readFileSync(modelsFile(root), 'utf8'))).toEqual({
       version: 1,
       start: { model: 'haiku', effort: 'default' },
-      implement: { model: 'haiku', effort: 'xhigh' },
+      implement: { model: 'sonnet', effort: 'high' },
       verify: { model: 'opus', effort: 'medium' },
       deliver: { model: 'haiku', effort: 'xhigh' },
       repair: { model: 'opus', effort: 'default' },
@@ -251,7 +253,7 @@ describe('superseded defaults refresh (#568 AC1-AC4, FR2, FR3)', () => {
     const partial = project({ [STAGE_MODELS_PATH]: json({ version: 1, start, verify: OLD_VERIFY }) });
     completeStageModels(partial);
     const completed = JSON.parse(fs.readFileSync(modelsFile(partial), 'utf8'));
-    expect(completed.implement).toEqual({ model: 'haiku', effort: 'xhigh' });
+    expect(completed.implement).toEqual({ model: 'sonnet', effort: 'high' });
     expect(completed.start).toEqual(start);
     expect(completed.verify).toEqual(OLD_VERIFY);
     const noVerify = project({ [STAGE_MODELS_PATH]: json({ version: 1, start, implement: OLD_IMPLEMENT }) });
@@ -270,7 +272,7 @@ describe('superseded defaults refresh (#568 AC1-AC4, FR2, FR3)', () => {
     const applied = applyUpgrade(root, [item.id], noNetworkRun).results.find((result) => result.id === item.id);
     expect(applied).toEqual({ id: item.id, status: 'applied', updated: [STAGE_MODELS_PATH], refreshed: ['implement', 'verify'] });
     const after = JSON.parse(fs.readFileSync(modelsFile(root), 'utf8'));
-    expect(after).toEqual({ ...custom, implement: { model: 'haiku', effort: 'xhigh' }, verify: { model: 'opus', effort: 'medium' } });
+    expect(after).toEqual({ ...custom, implement: { model: 'sonnet', effort: 'high' }, verify: { model: 'opus', effort: 'medium' } });
     expect(Object.keys(after)).toEqual(Object.keys(custom));
   });
 
@@ -283,15 +285,28 @@ describe('superseded defaults refresh (#568 AC1-AC4, FR2, FR3)', () => {
     const applied = applyUpgrade(root, [item.id], noNetworkRun).results.find((result) => result.id === item.id);
     expect(applied).toEqual({ id: item.id, status: 'applied', updated: [STAGE_MODELS_PATH], refreshed: ['implement'] });
     const after = JSON.parse(fs.readFileSync(modelsFile(root), 'utf8'));
-    expect(after).toEqual({ ...custom, implement: { model: 'haiku', effort: 'xhigh' } });
+    expect(after).toEqual({ ...custom, implement: { model: 'sonnet', effort: 'high' } });
     expect(Object.keys(after)).toEqual(Object.keys(custom));
     expect(items(root).some((candidate) => candidate.id === 'sdlc-models-defaults')).toBe(false);
+  });
+
+  it('@SCN003 offers an implement entry holding haiku/xhigh, names it, and refreshes it to sonnet/high keeping other values and key order (#810)', () => {
+    const custom = { ...STAGE_MODEL_DEFAULTS, implement: OLD_IMPLEMENT_HAIKU, deliver: { model: 'sonnet', effort: 'low' } };
+    const root = project({ 'VERSION': '0.1.0\n', [STAGE_MODELS_PATH]: json(custom) });
+    const item = items(root).find((candidate) => candidate.id === 'sdlc-models-defaults');
+    expect(item).toMatchObject({ kind: 'sdlc-models-defaults', action: 'refresh', entries: ['implement'], actionable: true });
+    expect(item.description).toContain('implement from haiku/xhigh to sonnet/high');
+    const applied = applyUpgrade(root, [item.id], noNetworkRun).results.find((result) => result.id === item.id);
+    expect(applied).toEqual({ id: item.id, status: 'applied', updated: [STAGE_MODELS_PATH], refreshed: ['implement'] });
+    const after = JSON.parse(fs.readFileSync(modelsFile(root), 'utf8'));
+    expect(after).toEqual({ ...custom, implement: { model: 'sonnet', effort: 'high' } });
+    expect(Object.keys(after)).toEqual(Object.keys(custom));
   });
 
   it('names each offered entry\'s current value and the new default in the item description', () => {
     const root = project({ 'VERSION': '0.1.0\n', [STAGE_MODELS_PATH]: json(OLD) });
     const item = items(root).find((candidate) => candidate.id === 'sdlc-models-defaults');
-    expect(item.description).toContain('implement from opus/medium to haiku/xhigh');
+    expect(item.description).toContain('implement from opus/medium to sonnet/high');
     expect(item.description).toContain('verify from opus/high to opus/medium');
   });
 
@@ -340,26 +355,26 @@ describe('superseded defaults refresh (#568 AC1-AC4, FR2, FR3)', () => {
   });
 });
 
-describe('@SCN005 Repository configuration and documentation state the new defaults (#568 AC5, FR4, FR5)', () => {
+describe('@SCN006 Repository configuration and documentation state the new default (#810 AC6, FR4, FR5)', () => {
   const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
-  it('@SCN005 the checked-in file holds implement haiku/xhigh and verify opus/medium', () => {
+  it('@SCN006 the checked-in file holds implement sonnet/high and verify opus/medium', () => {
     const checkedIn = JSON.parse(read(STAGE_MODELS_PATH));
-    expect(checkedIn.implement).toEqual({ model: 'haiku', effort: 'xhigh' });
+    expect(checkedIn.implement).toEqual({ model: 'sonnet', effort: 'high' });
     expect(checkedIn.verify).toEqual({ model: 'opus', effort: 'medium' });
     expect(validateStageModels(checkedIn).missing).toEqual([]);
   });
 
-  it('@SCN005 README, onboarding, and upgrade detection state the new defaults and the earlier-default examples', () => {
+  it('@SCN006 README, onboarding, and upgrade detection state the new defaults and the earlier-default examples', () => {
     const readme = read('README.md');
-    expect(readme).toContain('`implement.model` in `steering/sdlc-models.json` (default `haiku`) | `implement.effort` (default `xhigh`)');
+    expect(readme).toContain('`implement.model` in `steering/sdlc-models.json` (default `sonnet`) | `implement.effort` (default `high`)');
     expect(readme).toContain('`verify.model` in `steering/sdlc-models.json` (default `opus`) | `verify.effort` (default `medium`)');
-    expect(readme).toContain('"implement": { "model": "haiku", "effort": "xhigh" }');
+    expect(readme).toContain('"implement": { "model": "sonnet", "effort": "high" }');
     expect(readme).toContain('"verify": { "model": "opus", "effort": "medium" }');
-    expect(readme).toContain('earlier plugin default (such as `implement` `opus`/`medium` or `verify` `opus`/`high`)');
-    expect(read('workflows/onboard-project/WORKFLOW.md')).toContain('(`implement` `haiku`/`xhigh`, `verify` `opus`/`medium`)');
+    expect(readme).toContain('earlier plugin default (such as `implement` `haiku`/`xhigh` or `opus`/`medium`, or `verify` `opus`/`high`)');
+    expect(read('workflows/onboard-project/WORKFLOW.md')).toContain('(`implement` `sonnet`/`high`, `verify` `opus`/`medium`)');
     expect(read('workflows/upgrade-project/references/detection.md'))
-      .toContain('earlier plugin default (`implement` `opus`/`medium`, `verify` `opus`/`high`)');
+      .toContain('earlier plugin default (`implement` `haiku`/`xhigh` or `opus`/`medium`, `verify` `opus`/`high`)');
   });
 });
 
