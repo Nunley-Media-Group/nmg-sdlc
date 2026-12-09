@@ -561,12 +561,9 @@ export function runCli(argv = process.argv.slice(2)) {
         ...(record.scopeEscape?.length ? { fullReviewBecause: record.scopeEscape } : {}) }, null, 2)}\n`);
       return 0;
     }
-    if (options.command === 'reset-rounds') {
-      const entry = resetReviewRounds(options);
-      process.stdout.write(`${JSON.stringify({ ok: true, ledger: reviewRoundsPath(options.issue), reset: entry })}\n`);
-      return 0;
-    }
-    const outcome = finalizeReview(options);
+    const outcome = options.command === 'reset-rounds'
+      ? { status: 0, stdout: `${JSON.stringify({ ok: true, ledger: reviewRoundsPath(options.issue), reset: resetReviewRounds(options) })}\n` }
+      : finalizeReview(options);
     process.stdout.write(outcome.stdout);
     return outcome.status;
   } catch (error) {
