@@ -218,7 +218,7 @@ describe('sdlc-models upgrade item (AC3)', () => {
   });
 });
 
-describe('superseded defaults refresh (#568 AC1-AC4, #810 AC1-AC4, FR2, FR3)', () => {
+describe('superseded defaults refresh (#810 AC1-AC4, FR2, FR3; #568 AC1-AC4 for the verify defaults)', () => {
   const OLD_IMPLEMENT = { model: 'opus', effort: 'medium' };
   const OLD_IMPLEMENT_HAIKU = { model: 'haiku', effort: 'xhigh' };
   const OLD_VERIFY = { model: 'opus', effort: 'high' };

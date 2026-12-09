@@ -188,7 +188,7 @@ describe('stage subagent dispatch (#538)', () => {
     expect(() => stageModel('rem', null)).toThrow('unknown stage: rem');
   });
 
-  it('@SCN005 starts verify at medium, implement at high, deliver at xhigh, and every repair re-dispatch at the default effort', () => {
+  it('@SCN005 starts verify at medium, implement at high, deliver at xhigh, and every repair re-dispatch at the default effort (#810)', () => {
     expect(VALID_STEPS.map((step) => stageEffort(step, null))).toEqual([undefined, 'high', 'medium', 'xhigh']);
     for (const step of ['implement', 'verify', 'deliver']) {
       expect(stageEffort(step, { reasonCode: 'verification_not_green' })).toBeUndefined();
