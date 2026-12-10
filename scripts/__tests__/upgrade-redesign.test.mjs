@@ -1,9 +1,11 @@
 // The 5.0 redesign's upgrade items (#815, #801 AC4, #808 AC4): each is offered only when it applies, and its applier
 // changes only what it names.
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   applyChangelogFragments, applyConcurrentValidations, applyImplementModel, applyLegacyStageEntries,
   detectChangelogFragments, detectConcurrentValidations, detectImplementModel, detectLegacyStageEntries,
@@ -118,5 +120,52 @@ describe('@SCN004 implement-model (#808 AC4)', () => {
     expect(detectImplementModel(root, { ledgers: ledgers(10, 9, 'opus') })).toBeNull();
     write('steering/sdlc-models.json', { version: 1, implement: { model: 'fable', effort: 'high' } });
     expect(detectImplementModel(root, { ledgers: ledgers(10, 9, 'fable') })).toBeNull();
+  });
+});
+
+describe('apply --approve with an id that contains commas (#828)', () => {
+  const upgradeScript = fileURLToPath(new URL('../sdlc-upgrade.mjs', import.meta.url));
+  const validation = (id) => ({ id, provider: 'builtin.command', required: true, tier: 'change', when: { kind: 'always' }, config: { program: 'true', args: [] } });
+  const apply = (...approveArgs) => {
+    const result = spawnSync(process.execPath, [upgradeScript, 'apply', '--root', root, ...approveArgs], {
+      encoding: 'utf8',
+      shell: false,
+      env: { ...process.env, PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}` },
+    });
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
+    const statuses = Object.fromEntries(JSON.parse(result.stdout).results
+      .filter((entry) => entry.id !== 'spec-created-backfill').map((entry) => [entry.id, entry.status]));
+    return { statuses, concurrent: JSON.parse(read('steering/manifest.json')).validations.map((entry) => entry.concurrent === true) };
+  };
+
+  beforeEach(() => {
+    write('steering/manifest.json', { validations: [validation('a'), validation('b')] });
+    write('steering/sdlc-models.json', { version: 1, start: { model: 'haiku', effort: 'default' }, implement: { model: 'sonnet', effort: 'high' } });
+    // No GitHub: the fake gh names a repository and returns no issues.
+    write('bin/gh', '#!/bin/sh\nif [ "$1" = "repo" ]; then\n  printf \'{"nameWithOwner":"owner/repository"}\\n\'\nelse\n  printf "[[]]\\n"\nfi\n');
+    fs.chmodSync(path.join(root, 'bin', 'gh'), 0o755);
+  });
+
+  it('@SCN001 applies the item when its exact id is the --approve value', () => {
+    expect(apply('--approve', 'concurrent-validations:a,b')).toEqual({ statuses: { 'concurrent-validations:a,b': 'applied' }, concurrent: [true, true] });
+  });
+
+  it('@SCN002 applies the item when its exact id is listed with other ids', () => {
+    expect(apply('--approve', 'sdlc-models-legacy,concurrent-validations:a,b')).toEqual({
+      statuses: { 'sdlc-models-legacy': 'applied', 'concurrent-validations:a,b': 'applied' },
+      concurrent: [true, true],
+    });
+  });
+
+  it('@SCN003 accumulates repeated --approve flags', () => {
+    expect(apply('--approve', 'sdlc-models-legacy', '--approve=concurrent-validations:a,b')).toEqual({
+      statuses: { 'sdlc-models-legacy': 'applied', 'concurrent-validations:a,b': 'applied' },
+      concurrent: [true, true],
+    });
+  });
+
+  it('@SCN004 does not apply the item for a part of its id, in one flag or across two', () => {
+    expect(apply('--approve', 'concurrent-validations:a')).toEqual({ statuses: {}, concurrent: [false, false] });
+    expect(apply('--approve', 'concurrent-validations:a', '--approve', 'b')).toEqual({ statuses: {}, concurrent: [false, false] });
   });
 });
