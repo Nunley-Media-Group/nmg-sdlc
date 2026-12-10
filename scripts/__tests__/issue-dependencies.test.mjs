@@ -280,6 +280,9 @@ describe('official blocked-by adapter', () => {
         'This no longer depends on #5',
         'It isn\'t blocked by #5',
         'This never requires #5',
+        'After discussion, this is not blocked by #5',
+        'This requires care but no longer depends on #5',
+        'After triage: not blocked by #5',
       ]) expect(parseLegacyDependencyEvidence(body)).toEqual(none);
     });
 

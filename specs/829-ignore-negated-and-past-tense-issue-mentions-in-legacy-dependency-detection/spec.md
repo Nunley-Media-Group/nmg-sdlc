@@ -33,6 +33,7 @@ Scenario: "#N did not change X" is not dependency evidence
 @SCN002
 Scenario: "Not blocked by #N" is not dependency evidence
   Given issue bodies "Not blocked by #5", "This no longer depends on #5" and "It isn't blocked by #5"
+  And bodies where another sequencing word comes earlier on the line, such as "After discussion, this is not blocked by #5"
   When legacy dependency evidence is parsed from each body
   Then no edge is returned
   And no finding is returned
