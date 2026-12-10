@@ -497,6 +497,21 @@ describe('startIssue worktrees', () => {
     expect(snapshot(repo.cwd)).toEqual(before);
   });
 
+  it('sets the upstream of an issue branch that has none (#831)', () => {
+    const repo = seedRemote();
+    const specHead = pushIssueBranch(repo);
+    cloneRepo(repo);
+    git(repo.cwd, 'branch', '--no-track', '42-ship-it', 'origin/42-ship-it');
+    expect(runGit(repo.cwd, ['config', '--get-regexp', '^branch\\.42-ship-it\\.']).status).not.toBe(0);
+    const { run } = realRun(repo);
+
+    const result = startIssue({ issue: 42, cwd: repo.cwd, run });
+
+    expect(result.handoff).toMatchObject({ status: 'passed', head: specHead, worktree: worktreeOf(repo) });
+    expect(git(repo.cwd, 'config', '--get', 'branch.42-ship-it.remote')).toBe('origin');
+    expect(git(repo.cwd, 'config', '--get', 'branch.42-ship-it.merge')).toBe('refs/heads/42-ship-it');
+  });
+
   it('publishes an issue branch that exists only locally', () => {
     const repo = cloneRepo(seedRemote());
     git(repo.cwd, 'branch', '--no-track', '42-ship-it', 'origin/main');
