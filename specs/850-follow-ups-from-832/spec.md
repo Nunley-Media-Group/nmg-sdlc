@@ -26,8 +26,6 @@ repairs them:
   the controller records or waits.
 - A failure to write the per-test results after the map was written stopped the holder with `test_map_failed`, while
   every waiter carried on. The map now stands and the holder carries on.
-- `recordingPlan` counted every validation with `selection: true`. It now counts only those that run at the `change`
-  tier, as the gate does.
 - The `execute` surface of `steering/manifest.json` did not list `src/sdlc-test-map-bootstrap.mjs`.
 - The documentation said only the test-layer migration sets `NMG_SDLC_COVERAGE_ALL` and that the coverage command
   always has a one-hour timeout.
@@ -38,7 +36,11 @@ repairs them:
 - Stopping an implement or review worker, or the gate, when the controller gets a signal: outside the first
   recording a signal ends the controller as before.
 - Forwarding a signal from the multi-issue parent or from the process that starts the plugin snapshot's controller.
-- Evaluating a validation's `when` condition in `recordingPlan`: the map serves later changes too.
+- Narrowing the validations `recordingPlan` counts. The finding named a project whose only selecting validation never
+  applies at the change tier; steering refuses `selection: true` on any validation but a change-tier
+  `builtin.command` (`validateSelection` in `src/sdlc-steering-runtime.mjs`), so no such project loads. A validation
+  with `preparedBy: verify` or a `when` condition that this change does not meet is still selected for by a later
+  gate, which reads the same map.
 - Listing every module the controller imports in the `execute` surface.
 - Changing a statement in the spec of #712 that an earlier change (the gate's whole-suite run) made false.
 
@@ -119,16 +121,7 @@ Scenario: The map is written and the per-test results cannot be
   And the implement worker starts
 ```
 
-### AC8: Only a selecting validation of the change tier asks for a recording
-
-```gherkin
-Scenario: The only selecting validation runs at the full tier
-  Given a project whose only validation with selection: true has tier full, beside a change-tier validation
-  When a controller reaches its implement stage
-  Then no coverage run happens
-```
-
-### AC9: The execute surface and the documentation name the first recording
+### AC8: The execute surface and the documentation name the first recording
 
 ```gherkin
 Scenario: Reading the manifest and the documents
@@ -140,7 +133,7 @@ Scenario: Reading the manifest and the documents
   And README.md and workflows/execute/WORKFLOW.md say the test_map_failed evidence is the log of the controller that ran the suite
 ```
 
-### AC10: The first recording takes heavy-job capacity, and a dead holder's lock is taken over
+### AC9: The first recording takes heavy-job capacity, and a dead holder's lock is taken over
 
 ```gherkin
 Scenario: A heavy coverage command and a lock left by a dead controller
@@ -153,4 +146,4 @@ Scenario: A heavy coverage command and a lock left by a dead controller
 
 ## Tests
 
-- AC1 to AC10: `scripts/__tests__/headless-test-map-followups.test.mjs` (`follow-ups to the first test-map recording (#850)`)
+- AC1 to AC9: `scripts/__tests__/headless-test-map-followups.test.mjs` (`follow-ups to the first test-map recording (#850)`)

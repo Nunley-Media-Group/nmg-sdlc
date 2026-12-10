@@ -41,7 +41,7 @@
  *   to run reports `(suite):failed`.
  *
  * Arguments are the selected test ids: each is read as a path with any `::` suffix, a leading `./`, `.` segments and a
- * trailing `/` removed. With no arguments and NMG_SDLC_COVERAGE_ALL=1, which the test-layer migration sets, every Jest
+ * trailing `/` removed. With no arguments and NMG_SDLC_COVERAGE_ALL=1, which every whole-suite run sets, every Jest
  * test file under scripts/ is reported; named ids always win over that signal. Exit status: 2 for a usage error (no
  * arguments without that signal, or a path that is not repository-relative); 1 when Jest produced no
  * results or coverage for a file, or when any test failed (the report is still printed when it can be built); 0

@@ -23,7 +23,7 @@ import { acquire, release, tryAcquire } from '../src/sdlc-merge-lock.mjs';
 import { RUN_SCHEMA, pluginVersion, snapshotUsable, takeSnapshot } from '../src/sdlc-plugin-snapshot.mjs';
 import { openLedger } from '../src/sdlc-ledger.mjs';
 import { implementHandoffPath } from '../src/sdlc-handoff-tests.mjs';
-import { TEST_MAP_RECORD_LOG, ensureTestMap } from '../src/sdlc-test-map-bootstrap.mjs';
+import { ensureTestMap } from '../src/sdlc-test-map-bootstrap.mjs';
 import { createIssueDependencyClient, issueDependencyStatus, readDependencyGraph } from './issue-dependencies.mjs';
 import { isSpecApproved } from './issue-spec-scope.mjs';
 import { SMALL_LABELS, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
@@ -41,6 +41,7 @@ export const IMPLEMENT_CHECK_ATTEMPTS = 3;
 /** Repairs from outside implement (review, gate, CI, bot threads, merge conflicts) before the run stops. */
 export const MAX_REPAIRS = 4;
 export { SMALL_LABELS };
+const STOP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM']);
 const CHECK_POLL_MS = 20_000;
 const CHECK_WAIT_MS = 60 * 60 * 1000;
 // How long after the wait starts checks may still appear: no head merges sooner (#837).
@@ -288,8 +289,10 @@ export function implementProblems({ cwd, issue, rows, head, run }) {
 export class Controller {
   constructor({ issue, root, env = process.env, run = defaultRun, worker = runWorker, gate = runGate, log = (line) => process.stderr.write(`${line}\n`),
     now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)), start = startIssue, pluginRoot = packageRoot, from = null, until = null,
-    testMap = ensureTestMap }) {
-    Object.assign(this, { issue, root, env, run, worker, gate, log, now, sleep, start, pluginRoot, from, until, testMap });
+    testMap = ensureTestMap, signal = null }) {
+    Object.assign(this, { issue, root, env, run, worker, gate, log, now, sleep, start, pluginRoot, from, until, testMap, signal });
+    /** True while the first test-map recording runs or is waited for: work that `signal` ends before the process may. */
+    this.draining = false;
   }
 
   save() { saveRun(this.root, this.state); }
@@ -339,18 +342,28 @@ export class Controller {
   }
 
   /** Records the repository's test map when it has none (#832): one whole-suite coverage run, shared by every
-   * controller that starts while it runs, so no implement worker selects tests without a map. */
-  async recordTestMap() {
-    this.state.stage = 'implement';
+   * controller that starts while it runs, so no gate of this delivery selects tests without a map. `stage` is the
+   * stage the delivery is about to run. The ledger gets a `test-map` run only when this call records or waits. */
+  async recordTestMap(stage = 'implement') {
+    this.state.stage = stage;
     this.save();
-    this.ledger?.startRun?.({ label: 'test-map', reason: 'first' });
+    let timed = false;
     let outcome;
+    this.draining = true;
     try {
-      outcome = await this.testMap({ projectRoot: this.state.worktree, issue: this.issue, onNote: (line) => this.note(line) });
-    } finally { this.ledger?.endRun?.(); }
-    if (outcome.status === 'failed') throw new Stop('implement', 'test_map_failed', outcome.summary, TEST_MAP_RECORD_LOG);
+      outcome = await this.testMap({ projectRoot: this.state.worktree, issue: this.issue, signal: this.signal, onNote: (line) => this.note(line),
+        onWork: () => { timed = true; this.ledger?.startRun?.({ label: 'test-map', reason: 'first' }); } });
+    } finally {
+      this.draining = false;
+      if (timed) this.ledger?.endRun?.();
+    }
+    if (outcome.status === 'cancelled' || this.signal?.aborted) {
+      throw new Stop(stage, 'test_map_failed', `The controller was stopped by a signal before it could use the test map: ${outcome.summary}`, outcome.log ?? null);
+    }
+    if (outcome.status === 'failed') throw new Stop(stage, 'test_map_failed', outcome.summary, outcome.log ?? null);
     if (outcome.status === 'recorded') this.note(`test map recorded: ${outcome.summary}`);
-    else if (outcome.waited) this.note(`test map ${outcome.status === 'present' ? 'recorded by another controller' : `not recorded: ${outcome.summary}`}`);
+    else if (outcome.status === 'empty') this.note(`test map not recorded: ${outcome.summary}`);
+    else if (outcome.waited) this.note('test map recorded by another controller');
   }
 
   async implement(message = null) {
@@ -678,7 +691,9 @@ export class Controller {
       }
 
       if (this.from && !this.state.implementedHead) {
-        // A branch implemented outside the controller: its head is the implemented head.
+        // A branch implemented outside the controller: its head is the implemented head. Its first gate selects tests
+        // too, so the map is recorded before it (#850).
+        await this.recordTestMap(this.from);
         this.state.implementedHead = headOf(this.state.worktree, run);
         if (this.from === 'deliver') this.state.verified = true;
         this.save();
@@ -733,7 +748,22 @@ export async function runIssue(issue, { root = process.cwd(), env = process.env,
       return child.status ?? 1;
     }
   }
-  const controller = new Controller({ issue, root, env, log, ...options, run });
+  // SIGINT and SIGTERM end the controller as they would with no handler, except while it records the test map or waits
+  // for it: then they abort that work first, so its process group stops and its lock is released, the stop report is
+  // written, and the signal is raised again (#850).
+  const stopper = options.signal ? null : new AbortController();
+  const controller = new Controller({ issue, root, env, log, ...options, run, signal: options.signal ?? stopper.signal });
+  let received = null;
+  const raise = (name) => {
+    for (const signal of STOP_SIGNALS) process.removeListener(signal, onSignal);
+    process.kill(process.pid, name);
+  };
+  function onSignal(name) {
+    received ??= name;
+    stopper.abort();
+    if (!controller.draining) raise(received);
+  }
+  if (stopper) for (const signal of STOP_SIGNALS) process.on(signal, onSignal);
   try {
     await controller.execute();
     try { writeFileSync(stopReportPath(root, issue), ''); } catch { /* none */ }
@@ -746,6 +776,9 @@ export async function runIssue(issue, { root = process.cwd(), env = process.env,
     writeStop(root, issue, report);
     log(stopLine(report));
     return 1;
+  } finally {
+    if (stopper) for (const signal of STOP_SIGNALS) process.removeListener(signal, onSignal);
+    if (received) process.kill(process.pid, received);
   }
 }
 

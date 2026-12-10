@@ -649,7 +649,8 @@
         "src/sdlc-claude-worker.mjs",
         "src/sdlc-merge-lock.mjs",
         "src/sdlc-plugin-snapshot.mjs",
-        "src/sdlc-ledger.mjs"
+        "src/sdlc-ledger.mjs",
+        "src/sdlc-test-map-bootstrap.mjs"
       ],
       "validations": [
         "repository.headless-smoke.full"

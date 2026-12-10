@@ -822,8 +822,9 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         const log = writeCommandLog({ projectRoot: root, logDir, validationId: COVERAGE_LOG_ID }, tailBounded(ran.stdout), ran.stderr, `== status ==\n${ran.status}\n`);
         const status = ran.cancelled ? "incomplete" : ran.status === 0 && report ? "passed" : report || typeof ran.status === "number" ? "failed" : "incomplete";
         const ranIds = report ? report.tests.map((test) => test.id) : [];
-        // The map and the per-test results learn from this run, whatever its outcome.
-        if (report) {
+        // The map and the per-test results learn from this run, whatever its exit status. A run that a signal ended
+        // may have reported only some of its tests, so nothing is recorded from it (#850).
+        if (report && !ran.signal) {
           try { recordCoverageReport(root, report, { salt, failedTests, headSha }); }
           catch { /* the map is an optimisation: a write failure never changes the gate */ }
         }
