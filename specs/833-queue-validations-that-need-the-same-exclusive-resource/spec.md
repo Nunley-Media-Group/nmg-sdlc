@@ -1,0 +1,77 @@
+# Parallel controllers start device validations they cannot get devices for, and the implement gate times out at 60 min
+
+**Issue**: #833
+**Status**: Approved
+
+## Goal
+
+Five controllers ran their implement gates at once in one project. Each gate's device validation (about an hour) started at once and queued, inside its own command, for the project's two device pairs. One run held both pairs; the others waited in their commands until a 60-minute limit cancelled them, and a gate ended Incomplete although nothing in its own change had failed. The heavy-job pool counts machine capacity, not devices, so it let all five start.
+
+Reproduction: two gates on one machine run a validation that needs the same devices. Both commands start at the same time.
+
+A validation can now declare `"exclusive": "<name>"` in `steering/manifest.json`. Before its command starts, the gate waits for the machine-wide resource of that name: one holder at a time, across every project, worktree and session on the machine, first come first served. The command starts only once the gate holds the resource, so no limit that the command or the coverage run carries counts the wait, and the wait itself has no deadline. The gate takes the resource before heavy-job capacity, so a gate that waits for a device holds no pool capacity. A holder whose process is dead loses the resource to the next waiter; a live holder never does.
+
+## Non-goals
+
+- Counting devices: a resource has one holder. A project with two independent device sets declares two names.
+- Per-project names: a name is machine-wide, so two projects that declare the same name share the resource.
+- A new ledger category, a board row or a `sdlc-heavy-pool.mjs` option for exclusive resources.
+- Any change to the heavy-job pool or to a validation that declares no `exclusive`.
+
+## Acceptance Criteria
+
+### AC1: Two gates that need the same exclusive validation run it one after the other
+
+```gherkin
+@SCN833-1
+Scenario: Gates that declare the same exclusive resource never overlap
+  Given two worktrees of projects whose validation declares "exclusive": "devices"
+  When both gates reach that validation at the same time
+  Then the second command starts only after the first has ended
+  And both gates pass
+  And the result that waited records exclusive.name "devices" and a waitedMs above zero
+  And the resource has no holder and no waiter afterwards
+```
+
+### AC2: A gate that waits for the resource is not ended by the wait and holds no heavy capacity
+
+```gherkin
+@SCN833-2
+Scenario: The wait for an exclusive resource is outside the command and the heavy-job pool
+  Given another process holds the exclusive resource "devices"
+  And a gate whose validation declares "exclusive": "devices" and "heavy": true
+  When the gate reaches that validation
+  Then the command has not started and no heavy-job capacity is taken while the resource is held
+  And the gate explains which holder it waits for
+  And once the holder releases the resource the command runs and the gate passes
+```
+
+### AC3: A dead holder loses the resource; cancelling a wait leaves it with its holder
+
+```gherkin
+@SCN833-3
+Scenario: A dead holder is reclaimed and a cancelled waiter leaves no ticket
+  Given the exclusive resource "devices" is on record for a process that is no longer running
+  When a gate needs "devices"
+  Then it takes the resource without waiting for a person
+  Given a live holder of "devices"
+  When a waiting gate is cancelled
+  Then its validation is recorded incomplete, the live holder still holds the resource and no ticket is left
+```
+
+### AC4: An invalid `exclusive` value is refused
+
+```gherkin
+@SCN833-4
+Scenario: The manifest accepts a resource name and refuses anything else
+  Given a validation with "exclusive": "devices"
+  When steering loads
+  Then the runtime exposes the name
+  Given a validation whose "exclusive" is true, empty, a path or a list
+  When steering loads
+  Then it fails with steering_validation_invalid
+```
+
+## Tests
+
+- `scripts/__tests__/exclusive-resource.test.mjs`: `@SCN833-1`, `@SCN833-2`, `@SCN833-3` and `@SCN833-4`.
