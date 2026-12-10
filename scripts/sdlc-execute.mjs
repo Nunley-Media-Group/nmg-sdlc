@@ -42,7 +42,7 @@ export const MAX_REPAIRS = 4;
 export { SMALL_LABELS };
 const CHECK_POLL_MS = 20_000;
 const CHECK_WAIT_MS = 60 * 60 * 1000;
-// How long a head with no check run and no status is waited on before the repository counts as having no checks (#837).
+// How long after the wait starts checks may still appear: no head merges sooner (#837).
 const CHECK_GRACE_MS = 2 * 60 * 1000;
 export const STOP_REASONS = Object.freeze(['start_failed', 'spec_missing', 'spec_not_approved', 'implement_failed', 'implement_checklist_incomplete',
   'implement_gate_missing', 'review_failed', 'review_not_converged', 'gate_failed', 'repairs_exhausted', 'foreign_unmerged_work',
@@ -560,14 +560,14 @@ export class Controller {
           const failing = [...runs.filter((check) => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion)).map((check) => `${check.name}: ${check.conclusion}`),
             ...statuses.filter((status) => ['failure', 'error'].includes(status.state)).map((status) => `${status.context}: ${status.state}`)];
           if (failing.length) return { repair: failing.map((line) => `CI ${line} (read its log with gh api)`) };
-          // GitHub creates check runs some seconds after a push, so an empty head is not green until the grace
-          // period ends. A suite with no check run may belong to an app that never reports: it holds the merge
-          // only that long too (#837).
+          // GitHub creates check runs some seconds after a push, one workflow or app at a time, so no head is green
+          // until the grace period ends. A suite with no check run may belong to an app that never reports, so
+          // only a suite that has check runs holds the merge after it (#837).
           const inGrace = this.now() - begun < CHECK_GRACE_MS;
           const appeared = runs.length + statuses.length > 0;
           const pending = runs.some((check) => check.status !== 'completed') || statuses.some((status) => status.state === 'pending')
-            || suites.some((suite) => suite.status !== 'completed' && (suite.latest_check_runs_count > 0 || inGrace));
-          if (!pending && (appeared || !inGrace)) {
+            || suites.some((suite) => suite.status !== 'completed' && suite.latest_check_runs_count > 0);
+          if (!pending && !inGrace) {
             if (!appeared) this.note(`no checks ran on ${head.slice(0, 12)} within ${CHECK_GRACE_MS / 60_000} minutes; merging without CI`);
             return { merge: true };
           }

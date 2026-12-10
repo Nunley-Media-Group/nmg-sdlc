@@ -221,9 +221,17 @@ describe('the controller merges only on checks it has read (#837)', () => {
   }
 
   it('@SCN837-1 waits for checks that have not appeared yet', async () => {
-    const { controller, polls } = waiting([{}, { runs: [run('queued')] }, { runs: [run('completed')] }]);
-    await expect(controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
-    expect(polls()).toBe(3);
+    const late = waiting([{}, { runs: [run('queued')] }, { runs: [run('completed')] }]);
+    await expect(late.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
+    expect(late.elapsed()).toBe(120_000);
+    // One check completes before the other has appeared: the first is not the whole evidence.
+    const lint = run('completed', 'lint');
+    const second = waiting([{}, { runs: [lint] }, { runs: [lint] }, { runs: [lint, run('queued', 'build')] },
+      ...Array(6).fill({ runs: [lint, run('in_progress', 'build')] }), { runs: [lint, run('completed', 'build')] }]);
+    await expect(second.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
+    expect(second.polls()).toBe(11);
+    const failed = waiting([{}, { runs: [lint] }, { runs: [lint, { name: 'build', status: 'completed', conclusion: 'failure' }] }]);
+    await expect(failed.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ repair: ['CI build: failure (read its log with gh api)'] });
   });
 
   it('@SCN837-2 merges after the grace period when no check appears, and says so', async () => {
@@ -239,7 +247,11 @@ describe('the controller merges only on checks it has read (#837)', () => {
       { statuses, runs: [run('completed', 'build')], suites: [{ status: 'in_progress', latest_check_runs_count: 2 }] },
       { statuses, runs: [run('completed', 'build'), run('completed', 'test')], suites: [{ status: 'completed', latest_check_runs_count: 2 }] }]);
     await expect(queued.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
-    expect(queued.polls()).toBe(3);
+    expect(queued.elapsed()).toBe(120_000);
+    const slow = waiting([...Array(9).fill({ statuses, runs: [run('completed', 'build')], suites: [{ status: 'in_progress', latest_check_runs_count: 2 }] }),
+      { statuses, runs: [run('completed', 'build'), run('completed', 'test')], suites: [{ status: 'completed', latest_check_runs_count: 2 }] }]);
+    await expect(slow.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
+    expect(slow.polls()).toBe(10);
     const started = waiting([{ statuses, runs: [run('completed')], suites: [{ status: 'queued', latest_check_runs_count: 1 }] }]);
     await expect(started.controller.awaitChecks('o/r', 1, head)).rejects.toMatchObject({ reasonCode: 'checks_failed' });
     const silent = waiting([{ statuses, suites: [{ status: 'queued', latest_check_runs_count: 0 }] }]);
@@ -251,7 +263,7 @@ describe('the controller merges only on checks it has read (#837)', () => {
   it('@SCN837-4 never merges on checks it could not read', async () => {
     const recovered = waiting([null, { runs: [run('completed')] }]);
     await expect(recovered.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
-    expect(recovered.polls()).toBe(2);
+    expect(recovered.elapsed()).toBe(120_000);
     const unreadable = waiting([null]);
     await expect(unreadable.controller.awaitChecks('o/r', 1, head)).rejects.toMatchObject({ reasonCode: 'github_unreadable' });
     expect(unreadable.elapsed()).toBeGreaterThan(60 * 60 * 1000);

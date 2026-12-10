@@ -11,8 +11,9 @@ Reproduction: deliver an issue in a repository whose pull-request workflow takes
 
 The controller must merge only on check evidence it has read:
 
-- A head with no check run and no status is not green. The controller keeps polling for a grace period of 2 minutes, counted from the start of the wait. When the grace period ends and the head still has no check run and no status, the repository runs no checks on pull requests: the controller merges and logs that no checks ran.
-- A check suite that is not completed counts as pending, read from `commits/<head>/check-suites`. This covers a suite GitHub has queued but not started, and a suite whose later check runs do not exist yet while its earlier ones are complete. GitHub also creates a suite for an installed app that never reports a check run, and such a suite stays queued for ever, so a suite that is not completed and has no check run (`latest_check_runs_count` of 0) counts as pending only during the grace period.
+- No head is green during a grace period of 2 minutes, counted from the start of the wait. GitHub creates check runs and statuses some seconds after a push, one workflow or app at a time, so an empty head, or a head whose first check has completed, is not yet the whole evidence: the controller keeps polling and does not merge before the grace period ends, whatever it reads. A failing check, a bot's review thread or a person's review is acted on at once, as before.
+- When the grace period ends and the head still has no check run and no status, the repository runs no checks on pull requests: the controller merges and logs that no checks ran.
+- A check suite that is not completed counts as pending, read from `commits/<head>/check-suites`. This covers a suite GitHub has queued but not started, and a suite whose later check runs do not exist yet while its earlier ones are complete. GitHub also creates a suite for an installed app that never reports a check run, and such a suite stays queued for ever, so a suite that is not completed and has no check run (`latest_check_runs_count` of 0) holds the merge only during the grace period.
 - A read that fails is not an empty result. When the check runs, check suites, statuses, reviews or review comments cannot be read, the controller does not merge on that read; it polls again, and stops with `github_unreadable` when they are still unreadable after the hour the wait allows.
 
 ## Non-goals
@@ -34,6 +35,7 @@ Scenario: The controller waits for checks that have not appeared yet
   When the controller waits for the head's checks
   Then it does not merge on the empty read
   And it merges only after the checks have appeared and completed
+  And a check that completes before another has appeared does not permit the merge
 ```
 
 ### AC2: A repository with no pull-request checks merges after the grace period
