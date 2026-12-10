@@ -400,7 +400,7 @@ const MAX_COVERAGE_OUTPUT = 256 * 1024 * 1024;
  * error?, cancelled?, timedOut?, overflow? }`, where `stderr` is the last COVERAGE_STDERR_TAIL bytes and
  * `stderrTruncated` counts the bytes dropped before them.
  */
-function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_COVERAGE_OUTPUT, signal }) {
+export function runCoverageCommand(program, args, { cwd, env, timeout, maxOutput = MAX_COVERAGE_OUTPUT, signal }) {
   return new Promise((resolvePromise) => {
     if (signal?.aborted) { resolvePromise({ status: null, signal: null, stdout: "", stderr: "", cancelled: true }); return; }
     let child;
@@ -508,13 +508,26 @@ function dependsOnPath(runtime, validation, path) {
     || matches(path, sources);
 }
 /** The tests of a coverage report that failed: any outcome ending `:failed`, or a suite that did not run. */
-function failedReportTests(report) {
+export function failedReportTests(report) {
   return report.tests.filter((test) => test.outcomes.some((outcome) => /:(failed|error)$/.test(outcome))).map((test) => test.id);
 }
-function runCoverageEnv(envKeys, extra) {
+export function runCoverageEnv(envKeys, extra) {
   const env = Object.fromEntries(SAFE_ENV.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
   for (const key of envKeys) if (process.env[key] !== undefined) env[key] = process.env[key];
   return { ...env, ...extra };
+}
+/** The salt of every per-test result digest: the steering and the coverage configuration the test ran under. */
+export function coverageSalt(runtime, coverageConfig) {
+  return `${runtime.steeringHash}\0${coverageConfig ? canonicalJson(coverageConfig) : ""}`;
+}
+/** Records what one coverage report says: each test's place in the map, and the result of every test whose
+ * dependencies are known, with the digest of those dependencies at the working tree. */
+export function recordCoverageReport(root, report, { salt, failedTests = [], headSha = null }) {
+  recordTestMap(root, report.tests);
+  const deps = report.tests.map((test) => ({ test, deps: testDependencies(test) }));
+  const ids = contentIds(root, deps.flatMap((item) => item.deps));
+  recordTestResults(root, deps.filter(({ test }) => test.dependenciesKnown === true).map(({ test, deps: list }) => ({ id: test.id,
+    digest: dependencyDigest(list, ids, salt), status: failedTests.includes(test.id) ? "failed" : "passed", headSha })));
 }
 
 /**
@@ -584,7 +597,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       }
     }
     // Per-test reuse: a selected test whose dependencies have the content they had when it passed is not run again.
-    const salt = `${runtime.steeringHash}\0${coverageConfig ? canonicalJson(coverageConfig) : ""}`;
+    const salt = coverageSalt(runtime, coverageConfig);
     const reusedTests = [];
     let toRun = selection && !selection.whole ? [...selection.tests] : [];
     if (selection && !selection.whole && reuse && coverageConfig && toRun.length) {
@@ -792,13 +805,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         const ranIds = report ? report.tests.map((test) => test.id) : [];
         // The map and the per-test results learn from this run, whatever its outcome.
         if (report) {
-          try {
-            recordTestMap(root, report.tests);
-            const deps = report.tests.map((test) => ({ test, deps: testDependencies(test) }));
-            const ids = contentIds(root, deps.flatMap((item) => item.deps));
-            recordTestResults(root, deps.filter(({ test }) => test.dependenciesKnown === true).map(({ test, deps: list }) => ({ id: test.id,
-              digest: dependencyDigest(list, ids, salt), status: failedTests.includes(test.id) ? "failed" : "passed", headSha })));
-          } catch { /* the map is an optimisation: a write failure never changes the gate */ }
+          try { recordCoverageReport(root, report, { salt, failedTests, headSha }); }
+          catch { /* the map is an optimisation: a write failure never changes the gate */ }
         }
         const failures = extractFailures(`${tailBounded(ran.stdout)}\n${ran.stderr}`.replace(TERMINAL_CODE, ""));
         const summary = status === "passed" ? `ran ${ranIds.length} test${ranIds.length === 1 ? "" : "s"}${reusedTests.length ? `, reused ${reusedTests.length}` : ""}${flaky.length ? `; flaky: ${flaky.join(", ")}` : ""}`

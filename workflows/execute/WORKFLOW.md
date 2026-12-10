@@ -38,6 +38,7 @@ Do not repair, rerun or work around a stop in this session. A stop is a real hal
 |--------|---------------|
 | `spec_missing`, `spec_not_approved` | A feature issue has no approved spec: run `/sdlc-write-spec #N`. A `bug`, `small` or `size:small` issue needs none; implement writes a one-file `spec.md`. |
 | `implement_failed`, `implement_checklist_incomplete`, `implement_gate_missing` | The implement worker did not hand off a complete checklist with a passing gate at its head after three tries. |
+| `test_map_failed` | The repository had no test map and the one whole-suite coverage run that records it, made before the implement worker starts, gave no readable report. The evidence is `.nmg-sdlc/verification/test-map.log` in the issue's worktree. |
 | `gate_failed`, `repairs_exhausted` | The pre-merge gate stayed red through the repairs the controller allows. |
 | `review_not_converged` | A proven defect was still there after the one review and its one re-check. |
 | `merge_conflict`, `foreign_unmerged_work`, `dependency_blocked` | Integration needs a person: a conflict the repair could not resolve, commits on the branch from someone else, or an open blocking issue. |

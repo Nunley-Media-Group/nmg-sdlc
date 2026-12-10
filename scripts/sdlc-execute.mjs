@@ -23,6 +23,7 @@ import { acquire, release, tryAcquire } from '../src/sdlc-merge-lock.mjs';
 import { RUN_SCHEMA, pluginVersion, snapshotUsable, takeSnapshot } from '../src/sdlc-plugin-snapshot.mjs';
 import { openLedger } from '../src/sdlc-ledger.mjs';
 import { implementHandoffPath } from '../src/sdlc-handoff-tests.mjs';
+import { TEST_MAP_RECORD_LOG, ensureTestMap } from '../src/sdlc-test-map-bootstrap.mjs';
 import { createIssueDependencyClient, issueDependencyStatus, readDependencyGraph } from './issue-dependencies.mjs';
 import { isSpecApproved } from './issue-spec-scope.mjs';
 import { SMALL_LABELS, SPEC_CREATED_LABEL } from './spec-created-label.mjs';
@@ -45,7 +46,7 @@ const CHECK_WAIT_MS = 60 * 60 * 1000;
 export const STOP_REASONS = Object.freeze(['start_failed', 'spec_missing', 'spec_not_approved', 'implement_failed', 'implement_checklist_incomplete',
   'implement_gate_missing', 'review_failed', 'review_not_converged', 'gate_failed', 'repairs_exhausted', 'foreign_unmerged_work',
   'dependency_blocked', 'merge_conflict', 'checks_failed', 'human_review', 'merge_refused', 'plugin_version_changed', 'issue_running',
-  'github_unreadable']);
+  'github_unreadable', 'test_map_failed']);
 
 function spawnRun(command, args, options = {}) { return spawnSync(command, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options }); }
 const defaultRun = withRestFallback(spawnRun);
@@ -284,8 +285,9 @@ export function implementProblems({ cwd, issue, rows, head, run }) {
 
 export class Controller {
   constructor({ issue, root, env = process.env, run = defaultRun, worker = runWorker, gate = runGate, log = (line) => process.stderr.write(`${line}\n`),
-    now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)), start = startIssue, pluginRoot = packageRoot, from = null, until = null }) {
-    Object.assign(this, { issue, root, env, run, worker, gate, log, now, sleep, start, pluginRoot, from, until });
+    now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)), start = startIssue, pluginRoot = packageRoot, from = null, until = null,
+    testMap = ensureTestMap }) {
+    Object.assign(this, { issue, root, env, run, worker, gate, log, now, sleep, start, pluginRoot, from, until, testMap });
   }
 
   save() { saveRun(this.root, this.state); }
@@ -334,8 +336,24 @@ export class Controller {
     return result;
   }
 
+  /** Records the repository's test map when it has none (#832): one whole-suite coverage run, shared by every
+   * controller that starts while it runs, so no implement worker selects tests without a map. */
+  async recordTestMap() {
+    this.state.stage = 'implement';
+    this.save();
+    this.ledger?.startRun?.({ label: 'test-map', reason: 'first' });
+    let outcome;
+    try {
+      outcome = await this.testMap({ projectRoot: this.state.worktree, issue: this.issue, onNote: (line) => this.note(line) });
+    } finally { this.ledger?.endRun?.(); }
+    if (outcome.status === 'failed') throw new Stop('implement', 'test_map_failed', outcome.summary, TEST_MAP_RECORD_LOG);
+    if (outcome.status === 'recorded') this.note(`test map recorded: ${outcome.summary}`);
+    else if (outcome.waited) this.note(`test map ${outcome.status === 'present' ? 'recorded by another controller' : `not recorded: ${outcome.summary}`}`);
+  }
+
   async implement(message = null) {
     const { issue, issueData, base, spec, oneFile } = this.context;
+    if (message === null) await this.recordTestMap();
     // A repair resumes the session that produced the head; with no such session (a branch implemented by hand) a new
     // session gets the whole implement prompt and the repair.
     const hasSession = Boolean(this.state.sessions.implement);
