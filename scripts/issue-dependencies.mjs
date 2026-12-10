@@ -328,6 +328,17 @@ function qualifiedReference(prefix) {
   return !QUALIFIER_DETERMINERS.has(boundary?.toLowerCase());
 }
 
+// A prose reference belongs to the nearest sequencing word before it; when that word directly follows a negation
+// ("not blocked by", "no longer depends on"), the reference orders nothing, whatever comes earlier on the line.
+const SEQUENCING_WORD = /((?:\b(?:not|never|no longer)|n['\u2019]t)\s+)?\b(?:blocked by|depends on|requires|after|precursor)\b/gi;
+
+function negatedReference(prefix) {
+  return [...prefix.matchAll(SEQUENCING_WORD)].at(-1)?.[1] !== undefined;
+}
+
+// A prose reference directly followed by a negated or past-tense auxiliary ("#N did not change X") is the subject of a statement, not what a sequencing word points at.
+const STATEMENT_AFTER_REFERENCE = /^\s+(?:did|had|was|were|never|no longer|cannot|(?:do|does|has|have|is|are|will)\s+not|[a-z]+n['\u2019]t)\b/i;
+
 export function parseLegacyDependencyEvidence(body) {
   const edges = [];
   const findings = [];
@@ -342,6 +353,8 @@ export function parseLegacyDependencyEvidence(body) {
     const matches = [...text.matchAll(/#([1-9]\d*)/g)];
     const refs = matches
       .filter((match) => !qualifiedReference(text.slice(0, match.index)))
+      .filter((match) => field || !negatedReference(text.slice(0, match.index)))
+      .filter((match) => field || !STATEMENT_AFTER_REFERENCE.test(text.slice(match.index + match[0].length)))
       .map((match) => Number(match[1]));
     if (matches.length > 0 && refs.length === 0) continue;
     // Blanking removes only code spans, so a #N left in the original line but not in the copy sat inside a span.

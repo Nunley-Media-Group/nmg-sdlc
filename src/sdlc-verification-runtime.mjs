@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { canonicalJson, DEFAULT_ENVIRONMENT_EXIT_CODES, DEFAULT_ENVIRONMENT_RETRIES, loadSteeringRuntime, PREPARED_BY_VERIFY, SteeringError, validationTier } from "./sdlc-steering-runtime.mjs";
 import { acquireHeavySlot } from "./heavy-pool.mjs";
+import { acquireExclusiveResource } from "./exclusive-resource.mjs";
 import { globRegex, matches } from "./sdlc-glob.mjs";
 import { fallbackPathsOf, rebaseTestId, selectionLines, selectTests, testIdPath } from "./sdlc-test-selection.mjs";
 import { contentIds, dependencyDigest, readTestMap, readTestResults, recordTestMap, recordTestResults, testDependencies } from "./sdlc-test-map.mjs";
@@ -540,7 +541,7 @@ export function recordCoverageReport(root, report, { salt, failedTests = [], hea
  * that report cases rerun only failed and affected cases, retrying a failed case once (#799).
  */
 export async function runSteeringValidations({ projectRoot, issue, specDir, baseRef = "main", verificationRunId = null, signal, spawnCommand,
-  tier: requestedTier = "pre-merge", acquireSlot = acquireHeavySlot, runCoverage = runCoverageCommand, reuse = true, stage = null,
+  tier: requestedTier = "pre-merge", acquireSlot = acquireHeavySlot, acquireExclusive = acquireExclusiveResource, runCoverage = runCoverageCommand, reuse = true, stage = null,
   namedTests = {}, onExplain = () => {}, limits = {}, sleep = pause } = {}) {
   const root = resolve(projectRoot);
   const implementStage = stage === "implement";
@@ -649,6 +650,16 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       return acquireSlot({ label: whole ? `${label} (full)` : `${label} (#${issue})`, projectRoot: root, issue: whole ? null : Number(issue),
         cost: cost === true ? null : cost, signal });
     };
+    /** Waits for the validation's exclusive resource (#833). The wait is before the command and before heavy-job
+     * capacity, so no limit of the command counts it and a gate that waits for a device holds no pool capacity.
+     * The implement-stage run is inside a worker that has a time limit, so it never waits: it resolves null when the
+     * resource is in use, and the validation is left for the gate the controller runs, whose wait has no limit. */
+    const exclusiveFor = async (validation) => {
+      if (typeof validation.exclusive !== "string") return null;
+      return acquireExclusive({ wait: !implementStage, name: validation.exclusive, label: whole ? `${validation.id} (full)` : `${validation.id} (#${issue})`, projectRoot: root,
+        issue: whole ? null : Number(issue), signal,
+        onWait: (holder) => explain(`${whole ? "full" : `#${issue}`}: ${validation.id} waits for the exclusive resource ${validation.exclusive}, held by ${holder.label} (pid ${holder.pid})`) });
+    };
     const caseFile = (validation) => resolve(root, logDir, `${validation.id}.cases.json`);
     /** Runs one ordinary validation (not the coverage run). */
     const execute = async (validation) => {
@@ -706,8 +717,14 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       const request = requestFor(validation, { args, env });
       let held = null;
       let pool = null;
+      let resource = null;
       const began = Date.now();
       try {
+        resource = await exclusiveFor(validation);
+        if (!resource && implementStage && typeof validation.exclusive === "string") {
+          explain(`#${issue}: ${validation.id} is left for the controller's gate: the exclusive resource ${validation.exclusive} is in use`);
+          return { ...base(validation), applicable: true, effectiveStatus: LEFT_FOR_VERIFY, exclusive: { name: validation.exclusive, busy: true }, request, result: null };
+        }
         held = await heavyFor(validation);
         if (held) pool = { slot: held.slot, waitedMs: held.waitedMs, ...(validation.heavy !== true && Number.isSafeInteger(held.cost) ? { cost: held.cost } : {}) };
         let { result, environment } = await attempt(validation, request);
@@ -730,7 +747,8 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         }
         const recordedCases = cases ? [...keptCases.filter((item) => !cases.some((ran) => ran.id === item.id)),
           ...cases.map((item) => ({ ...item, passedAt: item.status === "passed" ? headSha : null }))] : null;
-        return { ...base(validation), applicable: true, effectiveStatus: result.status, ...(pool ? { heavy: pool } : {}), durationMs: Date.now() - began, request, result,
+        return { ...base(validation), applicable: true, effectiveStatus: result.status, ...(pool ? { heavy: pool } : {}),
+          ...(resource ? { exclusive: { name: resource.name, waitedMs: resource.waitedMs } } : {}), durationMs: Date.now() - began, request, result,
           ...(onlyCases ? { selection: { reason: "cases", cases: onlyCases } } : ruleTests.length ? { selection: { reason: "rule", tests: ruleTests } } : {}),
           ...(recordedCases ? { cases: recordedCases } : {}), ...(flaky.length ? { flaky } : {}), ...(environment ? { environment } : {}) };
       } catch (error) {
@@ -738,6 +756,7 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         return { ...base(validation), applicable: true, effectiveStatus: "incomplete", durationMs: Date.now() - began, request, result };
       } finally {
         held?.release();
+        resource?.release();
       }
     };
 
