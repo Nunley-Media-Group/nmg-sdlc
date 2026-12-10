@@ -294,7 +294,7 @@ Interactive behavior maps one to one: OMP `ask` chips are `AskUserQuestion` ques
 | `steering/modules/{product,tech,structure,verification}.mjs` | Four plugin-managed descriptors |
 | `steering/snippets/*.md` | Project-owned guidance loaded only by registered consumers, slots, and order |
 | `steering/extensions/*.mjs` | Explicitly trusted project validation providers |
-| `validations[]` | Required/optional deterministic gates and applicability conditions, with an optional `tier`, `heavy` marker, `concurrent` marker, `selection: true` opt-in and `fallbackPaths` (see [Validation tiers](#validation-tiers)); the top-level `selection` and `surfaces` keys turn on [scoped selection](#scoped-selection) |
+| `validations[]` | Required/optional deterministic gates and applicability conditions, with an optional `tier`, `heavy` marker, `exclusive` resource name, `concurrent` marker, `selection: true` opt-in and `fallbackPaths` (see [Validation tiers](#validation-tiers)); the top-level `selection` and `surfaces` keys turn on [scoped selection](#scoped-selection) |
 | `worktree` (optional) | A `setup` command run in each new issue worktree, and again on a reused one under the conditions in [Parallel delivery](#parallel-delivery), for example to create a virtual environment and install dependencies, and a `teardown` command run before a delivered issue worktree is removed; spec worktrees run neither |
 | `changelog.fragments.dir` (optional) | Opts the project into changelog fragments: one file per issue (`<dir>/<N>.md`), assembled into `CHANGELOG.md` when that issue's version is prepared |
 | `fullGreen.actions` (optional) | Downstream actions, such as `deploy`, that require a green full-tier record at or after the commit they act on |
@@ -354,6 +354,7 @@ By default every required validation runs before merge. A project whose full sui
 | `"tier": "change"` | Required before merge. Runs in the verify gate |
 | `"tier": "full"` | Not required before merge. Recorded as skipped by the gate, and run on demand by `/sdlc-verify-full` |
 | `"heavy": true` or `"heavy": <n>` | The validation takes capacity from the machine-wide heavy-job pool before it runs: the default cost for `true`, or `n` |
+| `"exclusive": "devices"` | The validation needs a machine-wide resource that one run uses at a time, such as a set of test devices. Before its command starts, the gate waits for the resource of that name, so gates of parallel deliveries run the validation one after the other, first come first served. The wait is outside the command and the heavy-job pool and has no deadline; a dead holder is reclaimed. The lock and the waiters' tickets are in `~/.nmg-sdlc/exclusive/<name>/`. On a `selection: true` validation it needs `afterCoverage: true` |
 | `"requires": ["tmux"]` | Host capabilities the validation needs: `hooks`, `tmux`, `docker`, or a name the top-level `capabilities` map gives a probe command. On a host that lacks one, the validation runs nothing and is recorded as `unavailable_here`, which never passes: the gate stays incomplete and `/sdlc-verify-full` lists it apart from failures. In a Projects thread the session then asks whether to run it on your own computer |
 | `"concurrent": true` | Flagged validations run side by side, so a batch takes about as long as its slowest member; an unflagged validation runs alone, after every running validation has finished. A failure does not cancel the others, a heavy one still waits for pool capacity, a validation that has not started when the gate is cut off is recorded as incomplete, and results stay in manifest order |
 | `"selection": true` | On a `change`-tier `builtin.command` validation, in a manifest with a top-level `selection`: run only the tests the gate selects for the change (see [Scoped selection](#scoped-selection)) |
@@ -368,7 +369,7 @@ By default every required validation runs before merge. A project whose full sui
 }
 ```
 
-Each result in `.nmg-sdlc/verification/<N>.json` records `tier`, `selection` (`{ provider, reason, fallbackPath, selectedCount }`) and, for a heavy validation, `heavy` (`{ slot, waitedMs }`, plus `cost` when the validation declared one).
+Each result in `.nmg-sdlc/verification/<N>.json` records `tier`, `selection` (`{ provider, reason, fallbackPath, selectedCount }`) and, for a heavy validation, `heavy` (`{ slot, waitedMs }`, plus `cost` when the validation declared one), and for one that declares `exclusive`, `exclusive` (`{ name, waitedMs }`).
 
 A pre-merge gate that runs again for an unchanged tree repeats only what did not pass. A command or project-provider result that passed in the last run is reused when its request is identical (the same head, working tree, spec, steering, validation configuration, command arguments and selection), and is recorded with `reused: { generatedAt }`. At the same head the selected tests of a `selected` run always run. At a later clean head they are reused one by one, as [Reuse across heads](#scoped-selection) describes, and built-in artifact and external-evidence checks always run again. `sdlc-verify-steering.mjs --fresh true` reuses nothing. A full-tier run never reuses.
 
@@ -637,6 +638,7 @@ Status is read-only: the current branch and spec, verification, GitHub issue and
 | `<git-common-dir>/nmg-sdlc/test-map.json`, `test-results.json` | The test map and the per-test results the selection reuses |
 | `<git-common-dir>/nmg-sdlc/full-verification/<sha>.json` | Full-tier verification result per commit |
 | `~/.nmg-sdlc/heavy-jobs/`, `~/.nmg-sdlc/heavy-queue/`, `~/.nmg-sdlc/config.json` | The machine-wide heavy-job holders, the waiters' tickets, and the pool's `heavyJobCapacity`, `heavyJobDefaultCost` or legacy `heavyJobSlots` (`NMG_SDLC_HOST_STATE_DIR` relocates the directory) |
+| `~/.nmg-sdlc/exclusive/<name>/` | The holder (`holder.lock`) and the waiters' tickets of the exclusive resource `<name>` that a validation declares with `"exclusive"` |
 | `~/.nmg-sdlc/plugin-snapshots/` | The plugin versions running deliveries started on |
 | `.nmg-sdlc/handoffs/<N>-implement.json`, `<N>-review.json` | The implement and review handoffs |
 | `.nmg-sdlc/verification/<N>.json`, `<N>-review.json`, `<N>-report.md` | Gate results, the review checklist, and the verification report |

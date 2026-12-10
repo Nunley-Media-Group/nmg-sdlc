@@ -11,6 +11,8 @@ Reproduction: two gates on one machine run a validation that needs the same devi
 
 A validation can now declare `"exclusive": "<name>"` in `steering/manifest.json`. Before its command starts, the gate waits for the machine-wide resource of that name: one holder at a time, across every project, worktree and session on the machine, first come first served. The command starts only once the gate holds the resource, so no limit that the command or the coverage run carries counts the wait, and the wait itself has no deadline. The gate takes the resource before heavy-job capacity, so a gate that waits for a device holds no pool capacity. A holder whose process is dead loses the resource to the next waiter; a live holder never does.
 
+The coverage run executes the project's coverage command in place of the opted-in validations' own commands, so `exclusive` on a `selection: true` validation needs `afterCoverage: true` (the device-run form, whose own command runs); without it the manifest is refused.
+
 ## Non-goals
 
 - Counting devices: a resource has one holder. A project with two independent device sets declares two names.
@@ -68,6 +70,9 @@ Scenario: The manifest accepts a resource name and refuses anything else
   When steering loads
   Then the runtime exposes the name
   Given a validation whose "exclusive" is true, empty, a path or a list
+  When steering loads
+  Then it fails with steering_validation_invalid
+  Given a validation with "selection": true, no "afterCoverage" and an "exclusive" name
   When steering loads
   Then it fails with steering_validation_invalid
 ```

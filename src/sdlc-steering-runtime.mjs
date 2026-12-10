@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { EXCLUSIVE_NAME_RE } from "./exclusive-resource.mjs";
 import { ALLOWED_CONSUMERS, ALLOWED_SLOTS } from "./sdlc-prompt-snippets.mjs";
 
 const TOP_KEYS = ["schemaVersion", "runtimeVersion", "managedFiles", "modules", "snippets", "extensions", "validations"];
@@ -15,7 +16,7 @@ const GLOB_SELECTION_KEYS = Object.freeze(["docPaths", "fallbackPaths", "coverag
 const SURFACE_ID_RE = /^[a-z0-9][a-z0-9.-]*$/;
 export const SELECTION_TAKES_A_PROMPT = "selection is declared, not a command: declare the top-level selection object and set selection: true on change-tier builtin.command validations";
 const OPTIONAL_VALIDATION_KEYS = ["timeoutMs", "tier", "heavy", "concurrent", "selection", "afterCoverage", "fallbackPaths", "preparedBy", "requires",
-  "after", "preflight", "remediate", "environmentExitCodes", "environmentRetries"];
+  "after", "preflight", "remediate", "environmentExitCodes", "environmentRetries", "exclusive"];
 /** The exit status a validation command uses to say the machine, not the change, failed (`EX_TEMPFAIL`) (#797). */
 export const DEFAULT_ENVIRONMENT_EXIT_CODES = Object.freeze([75]);
 /** How many times an environment failure is remediated and retried before the gate stops with `environment_failed`. */
@@ -327,6 +328,10 @@ export async function loadSteeringRuntime(projectRoot, { manifestPath = "steerin
       || new Set(record.requires).size !== record.requires.length
       || !record.requires.every((name) => BUILTIN_CAPABILITIES.includes(name) || Object.hasOwn(optional.capabilities, name)))) fail("steering_validation_invalid", "requires");
     validateSelection(record, optional.selection);
+    // `exclusive`: the machine-wide resource the validation's command holds while it runs (#833). The coverage run
+    // replaces an opted-in validation's own command, so there the key needs `afterCoverage`.
+    if (Object.hasOwn(record, "exclusive") && (typeof record.exclusive !== "string" || !EXCLUSIVE_NAME_RE.test(record.exclusive)
+      || (record.selection === true && record.afterCoverage !== true))) fail("steering_validation_invalid", "exclusive");
     // `after`: validation ids this one starts after (#801). `preflight` and `remediate`: commands run before the
     // validation and before a retry after an environment failure (#797).
     if (Object.hasOwn(record, "after") && (!Array.isArray(record.after) || record.after.length === 0 || !record.after.every((id) => typeof id === "string" && ID_RE.test(id) && id !== record.id)
