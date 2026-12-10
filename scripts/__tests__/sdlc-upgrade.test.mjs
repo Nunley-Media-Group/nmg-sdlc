@@ -3346,13 +3346,19 @@ describe('agents-to-claude-md', () => {
     const root = makeRoot();
     write(root, 'CLAUDE.md', '# Claude\n');
     write(root, 'AGENTS.md', '# Agents\n');
-    fs.chmodSync(root, 0o555);
+    // The removal is failed here, not by a read-only directory, which a root user (uid 0) can still write to.
+    const removals = [];
+    const spy = jest.spyOn(fs, 'unlinkSync').mockImplementation((target) => {
+      removals.push(target);
+      throw new Error('EACCES: permission denied');
+    });
     let result;
     try {
       result = applyIds(root, ['agents-to-claude-md']);
     } finally {
-      fs.chmodSync(root, 0o755);
+      spy.mockRestore();
     }
+    expect(removals).toEqual([path.join(root, 'AGENTS.md')]);
     expect(result.results.find((entry) => entry.id === 'agents-to-claude-md').status).toMatch(/^failed:/);
     expect(fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8')).toBe('# Claude\n');
     expect(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8')).toBe('# Agents\n');
