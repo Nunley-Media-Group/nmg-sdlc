@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, resolve } from 'node:path';
 import { readManifestOptions } from '../src/sdlc-steering-runtime.mjs';
 import { isCliEntry } from './plugin-controller-path.mjs';
+import { sharedStateDir, withLock } from './sdlc-shared-state.mjs';
 import { withRestFallback } from '../src/gh-rest.mjs';
 
 export const WORKTREES_DIR_ENV = 'NMG_SDLC_WORKTREES_DIR';
@@ -24,6 +25,9 @@ export const NETWORK_ENV = Object.freeze(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY
 const RECORD = join('.nmg-sdlc', 'worktree.json');
 /** The branch namespace of spec work, so a spec branch never shares a name or pull request with the code branch `{N}-{slug}`. */
 export const SPEC_BRANCH_PREFIX = 'spec/';
+/** How often, and how long apart, a `.git/config` write is tried while another process holds the config lock: 10 seconds. */
+const CONFIG_LOCK_ATTEMPTS = 40;
+const CONFIG_LOCK_PAUSE_MS = 250;
 const SPEC_SETUP_SKIPPED = Object.freeze({ ran: false, ok: true, summary: 'spec worktree: setup not run' });
 
 function spawnDefaultRun(command, args, options = {}) {
@@ -34,6 +38,14 @@ const defaultRun = withRestFallback(spawnDefaultRun);
 function ok(result) { return result && !result.error && (result.status ?? 0) === 0; }
 function fail(reasonCode, detail = '') {
   return Object.assign(new Error(detail ? `${reasonCode}: ${detail}` : reasonCode), { reasonCode });
+}
+/** Git's diagnostics without the advice (`hint:`) lines that follow them, for a failure message. */
+function diagnostics(response) {
+  return String(response?.stderr ?? '').split(/\r?\n/).map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('hint:')).join(' | ');
+}
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 function canonical(path) {
   try { return realpathSync(path); } catch { return resolve(path); }
@@ -147,45 +159,82 @@ function setupRerunNeeded(record, path) {
 }
 
 /**
+ * Runs a Git command that writes `.git/config`. Git takes the config lock without waiting, so a write that fails while
+ * another process holds the lock is tried again for a bounded time (#831). Git runs untranslated (`LC_ALL=C`), so the
+ * lock failure is recognized by its fixed message; any other failure is returned at once.
+ */
+function writeGitConfig(args, { cwd, run, env, sleep }) {
+  for (let attempt = 1; ; attempt += 1) {
+    const response = run('git', args, { cwd, env: { ...env, LC_ALL: 'C' } });
+    if (ok(response) || attempt >= CONFIG_LOCK_ATTEMPTS || !String(response?.stderr ?? '').includes('could not lock config file')) return response;
+    sleep(CONFIG_LOCK_PAUSE_MS);
+  }
+}
+
+function fetchBranch(branch, { cwd, run }) {
+  return ok(run('git', ['fetch', '--quiet', '--no-tags', 'origin', `refs/heads/${branch}:refs/remotes/origin/${branch}`], { cwd }));
+}
+
+/**
+ * Gives `branch` the upstream `origin/<branch>` when it has no upstream configuration and exists on origin (#831).
+ * `onRemote` is whether the branch was just fetched from origin (null: not tried yet). A branch with an upstream, or
+ * one origin does not have, is left alone. Throws `worktree_create_failed` when the configuration cannot be written.
+ */
+function ensureUpstream(branch, onRemote, context) {
+  const { cwd, run } = context;
+  const configured = (key) => ok(run('git', ['config', '--get', `branch.${branch}.${key}`], { cwd }));
+  if ((configured('remote') && configured('merge')) || !(onRemote ?? fetchBranch(branch, context))) return;
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  // A single-branch clone has no fetch refspec for the branch, so Git refuses to track it until one is registered.
+  const mapped = String(run('git', ['config', '--get-all', 'remote.origin.fetch'], { cwd })?.stdout ?? '').split(/\r?\n/)
+    .some((refspec) => [remoteRef, 'refs/remotes/origin/*'].includes(refspec.slice(refspec.indexOf(':') + 1)));
+  let set = mapped ? null : writeGitConfig(['config', '--add', 'remote.origin.fetch', `refs/heads/${branch}:${remoteRef}`], context);
+  if (!set || ok(set)) set = writeGitConfig(['branch', `--set-upstream-to=${remoteRef}`, branch], context);
+  if (!ok(set)) throw fail('worktree_create_failed', `upstream of ${branch} not set: ${diagnostics(set)}`);
+}
+
+/**
  * Creates, or reuses, the worktree for `branch`. A new worktree starts from the remote branch when it exists,
- * otherwise from the freshly fetched remote default branch `base`; the invoking checkout is never switched. The
+ * otherwise from the freshly fetched remote default branch `base`; the invoking checkout is never switched. Creation is
+ * serialized per repository, so several issues started at once do not contend (#831), and a branch without upstream
+ * configuration that exists on origin gets `origin/<branch>` as its upstream. The
  * manifest's worktree setup command runs in a new issue worktree, and on reuse again when the recorded setup failed,
  * ran no command while one is now declared, or ran a different command than the one now declared. A spec worktree
  * (`spec/` branch) runs none.
  * Returns `{ path, branch, created, setup }`; throws with a `reasonCode` on failure.
  */
-export function ensureWorktree({ cwd = process.cwd(), branch, base, run = defaultRun, env = process.env, now = Date.now } = {}) {
+export function ensureWorktree({ cwd = process.cwd(), branch, base, run = defaultRun, env = process.env, now = Date.now, sleep = pause } = {}) {
   if (typeof branch !== 'string' || !branch || typeof base !== 'string' || !base) throw fail('worktree_arguments_invalid');
+  const context = { cwd, run, env, sleep };
   let worktree = findWorktree(cwd, branch, run);
   let created = false;
+  let onRemote = null;
   if (!worktree) {
-    const path = join(worktreesRoot(cwd, { run, env }), worktreeDirName(branch));
-    if (existsSync(path)) throw fail('worktree_path_occupied', path);
-    mkdirSync(dirname(path), { recursive: true });
-    const baseRef = `refs/remotes/origin/${base}`;
-    if (!ok(run('git', ['fetch', '--quiet', '--no-tags', 'origin', `refs/heads/${base}:${baseRef}`], { cwd }))) {
-      throw fail('default_branch_unreadable', base);
-    }
-    const remoteRef = `refs/remotes/origin/${branch}`;
-    let add;
-    if (ok(run('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd }))) {
-      add = run('git', ['worktree', 'add', path, branch], { cwd });
-    } else if (ok(run('git', ['fetch', '--quiet', '--no-tags', 'origin', `refs/heads/${branch}:${remoteRef}`], { cwd }))) {
-      const track = ['worktree', 'add', '--track', '-b', branch, path, `origin/${branch}`];
-      add = run('git', track, { cwd });
-      // A single-branch clone has no fetch refspec for the branch, so Git refuses to track it until one is registered.
-      const mapped = String(run('git', ['config', '--get-all', 'remote.origin.fetch'], { cwd })?.stdout ?? '').split(/\r?\n/)
-        .some((refspec) => [remoteRef, 'refs/remotes/origin/*'].includes(refspec.slice(refspec.indexOf(':') + 1)));
-      if (!ok(add) && !mapped && ok(run('git', ['config', '--add', 'remote.origin.fetch', `refs/heads/${branch}:${remoteRef}`], { cwd }))) {
-        add = run('git', track, { cwd });
+    withLock(sharedStateDir(cwd, run), 'worktree', () => {
+      // Another process may have created it while this one waited for the lock.
+      worktree = findWorktree(cwd, branch, run);
+      if (worktree) return;
+      const path = join(worktreesRoot(cwd, { run, env }), worktreeDirName(branch));
+      if (existsSync(path)) throw fail('worktree_path_occupied', path);
+      mkdirSync(dirname(path), { recursive: true });
+      const baseRef = `refs/remotes/origin/${base}`;
+      if (!ok(run('git', ['fetch', '--quiet', '--no-tags', 'origin', `refs/heads/${base}:${baseRef}`], { cwd }))) {
+        throw fail('default_branch_unreadable', base);
       }
-    } else {
-      add = run('git', ['worktree', 'add', '--no-track', '-b', branch, path, baseRef], { cwd });
-    }
-    if (!ok(add)) throw fail('worktree_create_failed', String(add?.stderr ?? '').trim().split(/\r?\n/).at(-1) ?? '');
-    worktree = { path: canonical(path), branch };
-    created = true;
+      // The worktree is added without tracking, which writes no configuration; the upstream is set afterwards.
+      let add;
+      if (ok(run('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd }))) {
+        add = run('git', ['worktree', 'add', path, branch], { cwd });
+      } else {
+        onRemote = fetchBranch(branch, context);
+        add = run('git', ['worktree', 'add', '--no-track', '-b', branch, path, onRemote ? `refs/remotes/origin/${branch}` : baseRef], { cwd });
+      }
+      if (!ok(add)) throw fail('worktree_create_failed', diagnostics(add));
+      worktree = { path: canonical(path), branch };
+      created = true;
+    }, { sleep });
   }
+  ensureUpstream(branch, onRemote, context);
   const record = readRecord(worktree.path);
   let setup = record?.setup ?? null;
   // A spec worktree holds only the spec's Markdown files, so the project's setup is not run for it.
