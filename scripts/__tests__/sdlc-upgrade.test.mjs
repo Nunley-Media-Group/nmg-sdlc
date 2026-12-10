@@ -3346,20 +3346,22 @@ describe('agents-to-claude-md', () => {
     const root = makeRoot();
     write(root, 'CLAUDE.md', '# Claude\n');
     write(root, 'AGENTS.md', '# Agents\n');
-    // #834 @SCN001 @SCN002: the unlink itself throws, since root ignores a read-only directory mode.
+    // #834 @SCN001 @SCN002: the removal is failed here, not by a read-only directory, which a root user (uid 0) can still write to.
     const agents = path.join(root, 'AGENTS.md');
+    const removals = [];
     const unlinkSync = fs.unlinkSync;
-    const unlinkSpy = jest.spyOn(fs, 'unlinkSync').mockImplementation((target, ...args) => {
+    const spy = jest.spyOn(fs, 'unlinkSync').mockImplementation((target, ...args) => {
+      removals.push(target);
       if (target === agents) throw Object.assign(new Error(`EACCES: permission denied, unlink '${agents}'`), { code: 'EACCES' });
       return unlinkSync(target, ...args);
     });
     let result;
     try {
       result = applyIds(root, ['agents-to-claude-md']);
-      expect(unlinkSpy).toHaveBeenCalledWith(agents);
     } finally {
-      unlinkSpy.mockRestore();
+      spy.mockRestore();
     }
+    expect(removals).toEqual([agents]);
     expect(result.results.find((entry) => entry.id === 'agents-to-claude-md').status).toMatch(/^failed:/);
     expect(fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8')).toBe('# Claude\n');
     expect(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8')).toBe('# Agents\n');
