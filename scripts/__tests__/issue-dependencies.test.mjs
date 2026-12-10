@@ -260,6 +260,39 @@ describe('official blocked-by adapter', () => {
     });
   });
 
+  describe('#829 negated and past-tense mentions', () => {
+    const none = { edges: [], findings: [] };
+    const edgeTo5 = (source) => ({ edges: [{ relation: 'blockedBy', issue: 5, source }], findings: [] });
+
+    it('@SCN001 proposes no edge for a reference that is the subject of a negated or past-tense statement', () => {
+      for (const body of [
+        '#221 did not change API dependencies',
+        'After review, #221 did not change API dependencies',
+        'After #5 was merged the API changed',
+        'After the rebase #221 didn\u2019t touch the client',
+        'Requires care: #7 never shipped',
+      ]) expect(parseLegacyDependencyEvidence(body)).toEqual(none);
+    });
+
+    it('@SCN002 proposes no edge for a negated sequencing word', () => {
+      for (const body of [
+        'Not blocked by #5',
+        'This no longer depends on #5',
+        'It isn\'t blocked by #5',
+        'This never requires #5',
+      ]) expect(parseLegacyDependencyEvidence(body)).toEqual(none);
+    });
+
+    it('@SCN003 keeps genuine sequencing clauses and field lines', () => {
+      for (const body of [
+        'After #5 lands',
+        'Blocked by #5, which has not landed',
+        'Not urgent, but blocked by #5',
+        'Blocked by: #5 was reopened',
+      ]) expect(parseLegacyDependencyEvidence(body)).toEqual(edgeTo5(body));
+    });
+  });
+
   it('still rejects a dangling approved edge after legacy candidates become findings', () => {
     const f = clientGraph({ issues: [{ number: 2 }, { number: 3 }], blockers: {} });
     expect(() => preflightBlockedByEdges(f.graph, [{ issue: 2, blockedBy: 307 }]))
