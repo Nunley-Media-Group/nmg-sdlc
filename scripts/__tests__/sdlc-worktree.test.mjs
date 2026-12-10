@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   WORKTREES_DIR_ENV,
@@ -384,5 +385,65 @@ describe('@SCN034 fastForwardPrimary', () => {
     expect(git(repo.cwd, 'rev-parse', 'HEAD')).toBe(diverged);
 
     expect(fastForwardPrimary({ cwd: repo.root, base: 'main' })).toBe(false);
+  });
+});
+
+describe('@SCN034 ensureWorktree under contention (#831)', () => {
+  const upstream = (worktree) => tryGit(worktree, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}').stdout.trim();
+  const message = (action) => {
+    try { action(); } catch (error) { return error.message; }
+    return null;
+  };
+
+  it('creates every worktree when several processes start at once', async () => {
+    const repo = repository();
+    const issues = [574, 575, 576, 577, 578];
+    for (const issue of issues) pushBranch(repo, `${issue}-thing`);
+    const script = fileURLToPath(new URL('../sdlc-worktree.mjs', import.meta.url));
+
+    const exits = await Promise.all(issues.map((issue) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [script, 'ensure', '--branch', `${issue}-thing`, '--base', 'main'], { cwd: repo.cwd });
+      let output = '';
+      child.stdout.on('data', (chunk) => { output += chunk; });
+      child.on('close', (status) => resolve({ status, output }));
+    })));
+
+    expect(exits.map((exit) => [exit.status, JSON.parse(exit.output).ok])).toEqual(issues.map(() => [0, true]));
+    expect(issues.map((issue) => upstream(`${repo.cwd}-wt/${issue}`))).toEqual(issues.map((issue) => `origin/${issue}-thing`));
+    expect(fs.existsSync(path.join(repo.cwd, '.git/nmg-sdlc/worktree.lock'))).toBe(false);
+  });
+
+  it('tries the upstream again while another process holds the config lock', () => {
+    const repo = repository();
+    const branchHead = pushBranch(repo, '7-new-thing');
+    const lock = path.join(repo.cwd, '.git/config.lock');
+    fs.writeFileSync(lock, '');
+    const pauses = [];
+    const sleep = (ms) => { pauses.push(ms); if (pauses.length === 2) fs.rmSync(lock); };
+
+    const result = ensureWorktree({ cwd: repo.cwd, branch: '7-new-thing', base: 'main', sleep });
+
+    expect(result).toMatchObject({ path: `${repo.cwd}-wt/7`, created: true });
+    expect(snapshot(result.path)).toEqual({ branch: '7-new-thing', head: branchHead, status: '' });
+    expect(upstream(result.path)).toBe('origin/7-new-thing');
+    expect(pauses).toHaveLength(2);
+  });
+
+  it('fails after a bounded wait when the config lock is never released, and a later run sets the upstream', () => {
+    const repo = repository();
+    pushBranch(repo, '7-new-thing');
+    const lock = path.join(repo.cwd, '.git/config.lock');
+    fs.writeFileSync(lock, '');
+    let pauses = 0;
+
+    const failure = message(() => ensureWorktree({ cwd: repo.cwd, branch: '7-new-thing', base: 'main', sleep: () => { pauses += 1; } }));
+
+    expect(failure).toMatch(/^worktree_create_failed: .*could not lock config file/);
+    expect(pauses).toBeGreaterThan(0);
+    expect(pauses).toBeLessThan(100);
+    fs.rmSync(lock);
+    const again = ensureWorktree({ cwd: repo.cwd, branch: '7-new-thing', base: 'main' });
+    expect(again).toMatchObject({ path: `${repo.cwd}-wt/7`, created: false });
+    expect(upstream(again.path)).toBe('origin/7-new-thing');
   });
 });
