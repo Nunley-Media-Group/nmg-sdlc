@@ -42,6 +42,8 @@ export const MAX_REPAIRS = 4;
 export { SMALL_LABELS };
 const CHECK_POLL_MS = 20_000;
 const CHECK_WAIT_MS = 60 * 60 * 1000;
+// How long after the wait starts checks may still appear: no head merges sooner (#837).
+const CHECK_GRACE_MS = 2 * 60 * 1000;
 export const STOP_REASONS = Object.freeze(['start_failed', 'spec_missing', 'spec_not_approved', 'implement_failed', 'implement_checklist_incomplete',
   'implement_gate_missing', 'review_failed', 'review_not_converged', 'gate_failed', 'repairs_exhausted', 'foreign_unmerged_work',
   'dependency_blocked', 'merge_conflict', 'checks_failed', 'human_review', 'merge_refused', 'plugin_version_changed', 'issue_running',
@@ -525,30 +527,55 @@ export class Controller {
     return created.number;
   }
 
+  /** One read of the head's checks and reviews, or null when any of them could not be read (#837 AC4). */
+  readChecks(repo, pr, head) {
+    const read = (path) => apiJson(this.run, this.state.worktree, path);
+    const evidence = {
+      runs: read(`repos/${repo}/commits/${head}/check-runs?per_page=100`)?.check_runs,
+      suites: read(`repos/${repo}/commits/${head}/check-suites?per_page=100`)?.check_suites,
+      statuses: read(`repos/${repo}/commits/${head}/status`)?.statuses,
+      reviews: read(`repos/${repo}/pulls/${pr}/reviews?per_page=100`),
+      comments: read(`repos/${repo}/pulls/${pr}/comments?per_page=100`),
+    };
+    return Object.values(evidence).every(Array.isArray) ? evidence : null;
+  }
+
   /** Waits for the head's checks and review threads. Returns `{ merge }`, `{ repair }` or throws a stop. */
   async awaitChecks(repo, pr, head) {
-    const cwd = this.state.worktree;
-    const deadline = this.now() + CHECK_WAIT_MS;
     const begun = this.now();
+    const deadline = begun + CHECK_WAIT_MS;
+    const url = `https://github.com/${repo}/pull/${pr}`;
     try {
       for (;;) {
-        const runs = apiJson(this.run, cwd, `repos/${repo}/commits/${head}/check-runs?per_page=100`)?.check_runs ?? [];
-        const statuses = apiJson(this.run, cwd, `repos/${repo}/commits/${head}/status`)?.statuses ?? [];
-        const reviews = apiJson(this.run, cwd, `repos/${repo}/pulls/${pr}/reviews?per_page=100`) ?? [];
-        const comments = apiJson(this.run, cwd, `repos/${repo}/pulls/${pr}/comments?per_page=100`) ?? [];
-        const bot = (user) => user?.type === 'Bot' || /\[bot\]$/.test(user?.login ?? '');
-        if (reviews.some((review) => !bot(review.user) && review.state === 'CHANGES_REQUESTED')
-          || comments.some((comment) => !bot(comment.user) && comment.commit_id === head)) {
-          throw new Stop('deliver', 'human_review', `A person reviewed pull request #${pr}; their review decides the next step`, `https://github.com/${repo}/pull/${pr}`);
+        const evidence = this.readChecks(repo, pr, head);
+        if (evidence) {
+          const { runs, suites, statuses, reviews, comments } = evidence;
+          const bot = (user) => user?.type === 'Bot' || /\[bot\]$/.test(user?.login ?? '');
+          if (reviews.some((review) => !bot(review.user) && review.state === 'CHANGES_REQUESTED')
+            || comments.some((comment) => !bot(comment.user) && comment.commit_id === head)) {
+            throw new Stop('deliver', 'human_review', `A person reviewed pull request #${pr}; their review decides the next step`, url);
+          }
+          const botThreads = comments.filter((comment) => bot(comment.user) && comment.commit_id === head && !comment.in_reply_to_id);
+          if (botThreads.length) return { repair: botThreads.map((comment) => `${comment.path}:${comment.line ?? comment.original_line ?? ''} ${String(comment.body).slice(0, 1500)}`) };
+          const failing = [...runs.filter((check) => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion)).map((check) => `${check.name}: ${check.conclusion}`),
+            ...statuses.filter((status) => ['failure', 'error'].includes(status.state)).map((status) => `${status.context}: ${status.state}`)];
+          if (failing.length) return { repair: failing.map((line) => `CI ${line} (read its log with gh api)`) };
+          // GitHub creates check runs some seconds after a push, one workflow or app at a time, so no head is green
+          // until the grace period ends. A suite with no check run may belong to an app that never reports, so
+          // only a suite that has check runs holds the merge after it (#837).
+          const inGrace = this.now() - begun < CHECK_GRACE_MS;
+          const appeared = runs.length + statuses.length > 0;
+          const pending = runs.some((check) => check.status !== 'completed') || statuses.some((status) => status.state === 'pending')
+            || suites.some((suite) => suite.status !== 'completed' && suite.latest_check_runs_count > 0);
+          if (!pending && !inGrace) {
+            if (!appeared) this.note(`no checks ran on ${head.slice(0, 12)} within ${CHECK_GRACE_MS / 60_000} minutes; merging without CI`);
+            return { merge: true };
+          }
         }
-        const botThreads = comments.filter((comment) => bot(comment.user) && comment.commit_id === head && !comment.in_reply_to_id);
-        if (botThreads.length) return { repair: botThreads.map((comment) => `${comment.path}:${comment.line ?? comment.original_line ?? ''} ${String(comment.body).slice(0, 1500)}`) };
-        const failing = [...runs.filter((check) => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion)).map((check) => `${check.name}: ${check.conclusion}`),
-          ...statuses.filter((status) => ['failure', 'error'].includes(status.state)).map((status) => `${status.context}: ${status.state}`)];
-        if (failing.length) return { repair: failing.map((line) => `CI ${line} (read its log with gh api)`) };
-        const pending = runs.some((check) => check.status !== 'completed') || statuses.some((status) => status.state === 'pending');
-        if (!pending) return { merge: true };
-        if (this.now() > deadline) throw new Stop('deliver', 'checks_failed', `Checks on ${head.slice(0, 12)} did not finish within an hour`, `https://github.com/${repo}/pull/${pr}`);
+        if (this.now() > deadline) {
+          if (!evidence) throw new Stop('deliver', 'github_unreadable', `Cannot read the checks of ${head.slice(0, 12)}`, url);
+          throw new Stop('deliver', 'checks_failed', `Checks on ${head.slice(0, 12)} did not finish within an hour`, url);
+        }
         await this.sleep(CHECK_POLL_MS);
       }
     } finally { this.ledger?.addSeconds?.('checksWait', (this.now() - begun) / 1000); }
