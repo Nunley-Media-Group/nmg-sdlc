@@ -3221,10 +3221,20 @@ function applyUpgrade(root, approvedItemIds = [], run, {
   includeIssueDependencies = run === defaultRun,
   kept = null,
   scopeProposal = null,
+  approveLists = [],
 } = {}) {
   const rootAbs = path.resolve(root);
   const report = detectUpgrade(rootAbs, { run, includeIssueDependencies });
   const approvedSet = new Set(approvedItemIds);
+  // The command line splits each --approve value on commas, so a live id that contains commas arrives as its parts:
+  // it is approved when one value holds exactly those parts, side by side and in order (#828).
+  for (const { id } of report.items) {
+    if (typeof id !== 'string' || !id.includes(',')) continue;
+    const parts = id.split(',');
+    if (approveLists.some((list) => list.some((_, start) => parts.every((part, offset) => list[start + offset] === part)))) {
+      approvedSet.add(id);
+    }
+  }
   const results = [];
   const approvedDependencyId = [...approvedSet].find((id) => id.startsWith('issue-dependencies:'));
   const approvedPublicationId = [...approvedSet].find((id) => id.startsWith('publication-files:'));
@@ -3497,11 +3507,22 @@ function validatePublicationCli(argv, resolvedCommand) {
   }
 }
 
+// Each --approve adds to the approved ids (#828). `approveLists` keeps each flag's entries apart, so applyUpgrade can
+// find an id that itself contains commas inside one flag's comma list.
+function addApproveEntries(args, entries) {
+  const ids = entries.filter(Boolean);
+  args.approveOptionCount += 1;
+  args.approveMalformed ||= ids.length !== entries.length;
+  args.approve.push(...ids);
+  args.approveLists.push(ids);
+}
+
 function parseArgv(argv) {
   const args = {
     cmd: resolveUpgradeCommand(argv),
     root: process.cwd(),
     approve: [],
+    approveLists: [],
     approveOptionCount: 0,
     approveMalformed: false,
     specDirs: [],
@@ -3516,14 +3537,10 @@ function parseArgv(argv) {
     else if (a === '--approve' || a === '-a') {
       const value = argv[++i] ?? '';
       const entries = value.split(',').map((entry) => entry.trim());
-      args.approveOptionCount += 1;
-      args.approveMalformed ||= entries.some((entry) => entry.length === 0);
-      args.approve = entries.filter(Boolean);
+      addApproveEntries(args, entries);
     } else if (a.startsWith('--approve=')) {
       const entries = a.slice('--approve='.length).split(',').map((entry) => entry.trim());
-      args.approveOptionCount += 1;
-      args.approveMalformed ||= entries.some((entry) => entry.length === 0);
-      args.approve = entries.filter(Boolean);
+      addApproveEntries(args, entries);
     } else if (a === '--spec' || a === '-s') {
       args.specDirs.push(argv[++i] ?? '');
     } else if (a.startsWith('--spec=')) {
@@ -3560,7 +3577,7 @@ if (isCliEntry(import.meta.url) && TEST_LAYERS_COMMANDS.has(process.argv[2])) {
     validatePublicationCli(process.argv, args.cmd);
     if (!args.cmd) {
       console.error([
-        'Usage: node scripts/sdlc-upgrade.mjs <detect|apply> [--root <dir>] [--approve id1,id2] [--kept bdd,unit] [--scope-proposal <file>]',
+        'Usage: node scripts/sdlc-upgrade.mjs <detect|apply> [--root <dir>] [--approve id1,id2]... [--kept bdd,unit] [--scope-proposal <file>]',
         'Usage: node scripts/sdlc-upgrade.mjs test-layers-candidates --root <dir>',
         'Usage: node scripts/sdlc-upgrade.mjs test-layers-batch <begin|gate> --root <dir> --batch batch-NNN',
         'Usage: node scripts/sdlc-upgrade.mjs test-layers-report --root <dir>',
@@ -3576,6 +3593,7 @@ if (isCliEntry(import.meta.url) && TEST_LAYERS_COMMANDS.has(process.argv[2])) {
       const out = applyUpgrade(args.root, args.approve, defaultRun, {
         kept: parseKept(args.kept),
         scopeProposal: args.scopeProposal || null,
+        approveLists: args.approveLists,
       });
       console.log(JSON.stringify(out, null, 2));
     } else if (args.cmd === 'detect-publication') {
