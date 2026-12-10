@@ -183,3 +183,74 @@ describe('@SCN017 Upgrade proposes moving a project to the trusted-gate model', 
     expect(applyTrustedGateItem(root, detectTrustedGate(root)).status).toBe('failed:trusted_gate_proposal_invalid');
   });
 });
+
+// specs/830-…: a step that cannot run on any merge trigger the workflow names is not a merge check.
+describe('#830 CI-only checks leave out steps whose if: excludes the merge triggers', () => {
+  const ids = (item) => item.ciOnlySteps.map((step) => [step.id, step.name]);
+
+  it('@SCN830-1 a job that excludes merge triggers has no CI-only checks', async () => {
+    const root = await project({ 'infrastructure.yml': `name: infra
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  plan:
+    if: github.event_name != 'pull_request'
+    steps:
+      - run: terraform plan
+  apply:
+    runs-on: ubuntu-latest
+    if: \${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - run: terraform apply
+  bootstrap:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (GitHub.Event_Name == 'PUSH' && inputs.bootstrap)
+    steps:
+      - run: ./bootstrap.sh
+  tunnels:
+    steps:
+      - run: ./tunnels.sh
+    if: "always() && github.ref == 'refs/heads/main'" # deploy only
+  off:
+    if: false
+    steps:
+      - run: ./off.sh
+  lint:
+    steps:
+      - name: Lint
+        run: npx eslint .
+      - name: Publish
+        if: github.event_name == 'push'
+        run: ./publish.sh
+      - if: |
+          !(github.event_name == 'pull_request')
+        run: ./notify.sh
+` });
+    expect(ids(detectTrustedGate(root))).toEqual([['.github/workflows/infrastructure.yml#6', 'Lint']]);
+  });
+
+  it('@SCN830-2 an unknown, true or unparseable condition still reports its steps', async () => {
+    const job = (name, condition) => `  ${name}:\n    if: ${condition}\n    steps:\n      - name: ${name}\n        run: ./${name}.sh\n`;
+    const conditions = {
+      runs: "github.event_name == 'pull_request'",
+      negated: "!(github.event_name == 'push')",
+      unknown: "github.repository == 'o/r'",
+      queueOnly: "github.event_name != 'pull_request'",
+      unparseable: "github.event_name == 'push' ||",
+      status: "always() || github.event_name == 'push'",
+      interpolated: "${{ github.event_name == 'push' }} && true",
+      mixedTypes: "(inputs.target || true) != true",
+      pullRef: "github.ref != 'refs/pull/7/merge'",
+    };
+    const root = await project({
+      'ci.yml': `on: [pull_request, merge_group]\njobs:\n${Object.entries(conditions).map(([name, condition]) => job(name, condition)).join('')}`
+        + '  steps:\n    steps:\n      - name: step\n        if: github.actor != \'bot\'\n        run: ./step.sh\n',
+      // A pull_request_target run has the base branch's ref, so a ref comparison decides nothing for it.
+      'target.yml': `on:\n  pull_request_target:\njobs:\n${job('target', "github.ref == 'refs/heads/release'")}`,
+    });
+    expect(ids(detectTrustedGate(root)).map(([, name]) => name)).toEqual([...Object.keys(conditions), 'step', 'target']);
+  });
+});

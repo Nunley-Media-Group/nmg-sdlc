@@ -6,7 +6,8 @@
  * Detection is read-only. It reports `structure_conventions_missing` when the registered `project.structure` snippet
  * has no `## File-Size and Code-Shape Conventions` section, and `ci_only_checks` when a merge-blocking workflow (one
  * triggered by `pull_request`, `pull_request_target` or `merge_group`, and not managed by nmg-sdlc) has a `run:` step
- * that is neither setup nor a command a registered `builtin.command` validation runs.
+ * that is neither setup nor a command a registered `builtin.command` validation runs. A step whose job-level `if:` or
+ * own `if:` is false for every merge trigger the workflow names never runs on one, so it is not listed (#830).
  *
  * Apply refuses a stale digest or an invalid proposal before any write. It appends the approved conventions section,
  * registers the approved validations and removes exactly the approved workflow steps, or deletes a workflow whose
@@ -26,7 +27,7 @@ export const CONVENTIONS_HEADING = '## File-Size and Code-Shape Conventions';
 export const TRUSTED_GATE_FINDINGS = Object.freeze(['structure_conventions_missing', 'ci_only_checks']);
 const CONVENTIONS_RE = /^## File-Size and Code-Shape Conventions[ \t]*$/m;
 const MANAGED_MARKER = '# nmg-sdlc-managed:';
-const MERGE_TRIGGER = /\b(pull_request|pull_request_target|merge_group)\b/;
+const MERGE_TRIGGER = /\b(pull_request_target|pull_request|merge_group)\b/g;
 // A run step whose every command installs tools or dependencies, or only sets shell options, is setup, not a check.
 const SETUP_COMMAND = /^(sudo\s+)?(npm\s+(ci|install)|yarn(\s+install)?|pnpm\s+(i|install)|bun\s+install|pip3?\s+install|python3?\s+-m\s+pip\s+install|poetry\s+install|bundle\s+install|go\s+mod\s+download|cargo\s+fetch|apt-get|brew\s+install|corepack|set\s+-[a-z]+(\s+\w+)?$)/;
 const PROPOSAL_KEYS = ['conventions', 'validations', 'removeSteps', 'deleteWorkflows'];
@@ -54,46 +55,190 @@ function workflowFiles(root) {
     .filter((rel) => readBytes(root, rel) !== null);
 }
 
-/** Whether the workflow's `on:` block names a trigger that gates a merge. */
-function blocksMerge(lines) {
+/** The triggers that gate a merge among those the workflow's `on:` block names. */
+function mergeTriggers(lines) {
   const start = lines.findIndex((line) => /^["']?on["']?\s*:/.test(line));
-  if (start < 0) return false;
+  if (start < 0) return [];
   const end = lines.findIndex((line, index) => index > start && /^[^\s#]/.test(line));
-  return MERGE_TRIGGER.test(lines.slice(start, end < 0 ? lines.length : end).join('\n'));
+  return [...new Set(lines.slice(start, end < 0 ? lines.length : end).join('\n').match(MERGE_TRIGGER) ?? [])];
 }
 
 const indentOf = (line) => line.length - line.trimStart().length;
 const unquote = (value) => value.trim().replace(/^(['"])(.*)\1$/, '$2');
 
-/** One step's `name`, `run` commands and `working-directory`, read from its lines (the first one starts with `- `). */
+/** The lines of the scalar that continues after `lines[index]`: the following lines indented deeper than its key. */
+function continuation(lines, index, keyIndent) {
+  const block = [];
+  for (let next = index + 1; next < lines.length && (!lines[next].trim() || indentOf(lines[next]) > keyIndent); next += 1) block.push(lines[next]);
+  return block;
+}
+
+/** An `if:` value as one expression: a block or multi-line scalar joined, YAML comments, quotes and `${{ }}` removed. */
+function conditionText(first, rest) {
+  const raw = (/^[|>][-+\d]*$/.test(first.trim()) ? rest : [first, ...rest]).join('\n');
+  let text = '';
+  for (let index = 0, quoted = false; index < raw.length; index += 1) {
+    if (raw[index] === "'") quoted = !quoted;
+    if (raw[index] === '\n') quoted = false;
+    if (raw[index] === '#' && !quoted && (index === 0 || /\s/.test(raw[index - 1]))) {
+      while (index < raw.length && raw[index] !== '\n') index += 1;
+    }
+    text += raw[index] ?? '';
+  }
+  return unquote(text).trim().replace(/^\$\{\{([^]*)\}\}$/, '$1');
+}
+
+// Values of the condition evaluator: a string, a boolean, null (unknown), or one of these three.
+const REF = Symbol('github.ref');
+const TRUTHY = Symbol('truthy');
+const FALSY = Symbol('falsy');
+const CONDITION_TOKEN = /\s+|'((?:[^']|'')*)'|(&&|\|\||==|!=|[!()[\],])|([A-Za-z_][\w-]*(?:\.[\w*-]+)*)|(\d[\w.]*)|(.)/gy;
+const REF_PREFIX = { pull_request: 'refs/pull/', merge_group: 'refs/heads/gh-readonly-queue/' };
+
+/** Whether a value is true or false as a condition, or null when that is unknown. */
+const truth = (value) => (value === TRUTHY ? true : value === FALSY ? false
+  : typeof value === 'boolean' ? value : typeof value === 'string' ? value.length > 0 : null);
+
+/** `left == right`, or null when it is unknown. GitHub compares strings without case. */
+function equal(left, right, event) {
+  if (typeof left === 'string' && typeof right === 'string') return left.toLowerCase() === right.toLowerCase();
+  if (typeof left === 'boolean' && typeof right === 'boolean') return left === right;
+  const literal = left === REF ? right : right === REF ? left : null;
+  // A run's ref starts with its event's prefix, so it differs from a literal outside that prefix.
+  const prefix = REF_PREFIX[event];
+  return typeof literal === 'string' && prefix && !literal.toLowerCase().startsWith(prefix) ? false : null;
+}
+
+/**
+ * Whether a job or step `if:` expression holds on a run of the given event: true, false, or null when it is unknown.
+ * It knows `github.event_name`, `github.ref` compared with a literal, string and boolean literals, `==`, `!=`, `!`,
+ * `&&`, `||` and parentheses. Every other term (a function call, another context, a number) is unknown, and so is an
+ * expression it cannot parse, so a condition is false only when it is false whatever the unknown terms are.
+ */
+function conditionOn(expression, event) {
+  const tokens = [];
+  for (const match of expression.matchAll(CONDITION_TOKEN)) {
+    if (match[5] !== undefined) return null;
+    if (match[1] !== undefined) tokens.push({ string: match[1].replaceAll("''", "'") });
+    else if (match[2]) tokens.push({ op: match[2] });
+    else if (match[3]) tokens.push({ name: match[3].toLowerCase() });
+    else if (match[4]) tokens.push({ number: match[4] });
+  }
+  let at = 0;
+  const take = (op) => (tokens[at]?.op === op ? (at += 1, true) : false);
+  /** Skips a bracketed or parenthesized group whose opening token was taken; its value is unknown. */
+  const skipGroup = () => {
+    for (let depth = 1; depth > 0; at += 1) {
+      if (at >= tokens.length) throw new SyntaxError('unclosed group');
+      if (tokens[at].op === '(' || tokens[at].op === '[') depth += 1;
+      else if (tokens[at].op === ')' || tokens[at].op === ']') depth -= 1;
+    }
+    return null;
+  };
+  const primary = () => {
+    const token = tokens[at++];
+    if (!token) throw new SyntaxError('operand expected');
+    if (token.op === '(') {
+      const value = or();
+      if (!take(')')) throw new SyntaxError(') expected');
+      return value;
+    }
+    if (token.string !== undefined) return token.string;
+    if (token.number !== undefined) return null;
+    if (token.name === undefined) throw new SyntaxError('operand expected');
+    if (take('(')) return skipGroup();
+    if (tokens[at]?.op === '[') {
+      while (take('[')) skipGroup();
+      return null;
+    }
+    return { true: true, false: false, 'github.event_name': event, 'github.ref': REF }[token.name] ?? null;
+  };
+  const unary = () => {
+    if (!take('!')) return primary();
+    const value = truth(unary());
+    return value === null ? null : !value;
+  };
+  const comparison = () => {
+    const left = unary();
+    const negate = tokens[at]?.op === '!=';
+    if (!negate && tokens[at]?.op !== '==') return left;
+    at += 1;
+    const value = equal(left, unary(), event);
+    return value === null ? null : value !== negate;
+  };
+  // `a && b` is `a` when `a` is false and `b` otherwise; with `a` unknown, only a false `b` decides it.
+  const and = () => {
+    let left = comparison();
+    while (take('&&')) {
+      const right = comparison();
+      const known = truth(left);
+      left = known === false ? left : known === true ? right : truth(right) === false ? FALSY : null;
+    }
+    return left;
+  };
+  function or() {
+    let left = and();
+    while (take('||')) {
+      const right = and();
+      const known = truth(left);
+      left = known === true ? left : known === false ? right : truth(right) === true ? TRUTHY : null;
+    }
+    return left;
+  }
+  try {
+    const value = or();
+    return at === tokens.length ? truth(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One step's `name`, `run` commands, `working-directory` and `if`, read from its lines (the first one starts with `- `). */
 function stepFields(lines, start, end) {
   const keyIndent = indentOf(lines[start]) + 2;
   const body = [`${' '.repeat(keyIndent)}${lines[start].trimStart().slice(2)}`, ...lines.slice(start + 1, end + 1)];
-  const fields = { name: null, run: null, cwd: '.' };
+  const fields = { name: null, run: null, cwd: '.', if: null };
   for (let index = 0; index < body.length; index += 1) {
-    const match = /^(\s*)(name|run|working-directory):\s*(.*)$/.exec(body[index]);
+    const match = /^(\s*)(name|run|working-directory|if):\s*(.*)$/.exec(body[index]);
     if (!match || match[1].length !== keyIndent) continue;
     const [, , key, value] = match;
     if (key === 'name') fields.name = unquote(value);
     else if (key === 'working-directory') fields.cwd = path.posix.normalize(unquote(value));
+    else if (key === 'if') fields.if = conditionText(value, continuation(body, index, keyIndent));
     else if (!/^[|>][-+]?$/.test(value.trim())) fields.run = [unquote(value)];
     else {
-      const block = [];
-      while (index + 1 < body.length && (!body[index + 1].trim() || indentOf(body[index + 1]) > keyIndent)) block.push(body[++index]);
-      fields.run = block;
+      fields.run = continuation(body, index, keyIndent);
+      index += fields.run.length;
     }
   }
   if (fields.run) fields.run = fields.run.map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
   return fields;
 }
 
-/** Every step of every `steps:` list as `{ start, end, name, run, cwd }`, with 0-based inclusive line numbers. */
+/** The `if:` of the job whose `steps:` key is `lines[index]`: the key beside it, before or after, or null. */
+function jobCondition(lines, index) {
+  const indent = indentOf(lines[index]);
+  const inJob = (line) => !line.trim() || line.trimStart().startsWith('#') || indentOf(line) >= indent;
+  let first = index;
+  while (first > 0 && inJob(lines[first - 1])) first -= 1;
+  for (let at = first; at < lines.length && inJob(lines[at]); at += 1) {
+    const match = /^\s*if:\s*(.*)$/.exec(lines[at]);
+    if (match && indentOf(lines[at]) === indent) return conditionText(match[1], continuation(lines, at, indent));
+  }
+  return null;
+}
+
+/**
+ * Every step of every `steps:` list as `{ start, end, name, run, cwd, if, jobIf }`, with 0-based inclusive line
+ * numbers. `if` and `jobIf` are the step's and its job's condition expressions, or null.
+ */
 export function workflowSteps(text) {
   const lines = text.split('\n');
   const steps = [];
   for (let index = 0; index < lines.length; index += 1) {
     const match = /^(\s*)steps:\s*$/.exec(lines[index]);
     if (!match) continue;
+    const jobIf = jobCondition(lines, index);
     let itemIndent = null;
     let current = null;
     for (let next = index + 1; next < lines.length; next += 1) {
@@ -108,7 +253,7 @@ export function workflowSteps(text) {
       itemIndent ??= indent;
       const item = indent === itemIndent && line.trimStart().startsWith('- ');
       if (indent < itemIndent || (indent === itemIndent && !item)) break;
-      if (item) steps.push(current = { start: next, end: next });
+      if (item) steps.push(current = { start: next, end: next, jobIf });
       else current.end = next;
     }
   }
@@ -122,11 +267,16 @@ function commandKey(cwd, words) {
   return `${path.posix.normalize(cwd || '.')}\0${list.join(' ').replace(/\s+/g, ' ').trim()}`;
 }
 
-/** The CI-only check steps of one workflow: run steps that are not setup and not a registered command. */
+/**
+ * The CI-only check steps of one workflow: run steps that are not setup, not a registered command, and not kept from
+ * every merge trigger the workflow names by their job's `if:` or their own.
+ */
 function ciOnlySteps(rel, text, registered) {
-  const lines = text.split('\n');
-  if (text.includes(MANAGED_MARKER) || !blocksMerge(lines)) return [];
+  const triggers = mergeTriggers(text.split('\n'));
+  if (text.includes(MANAGED_MARKER) || !triggers.length) return [];
+  const neverRuns = (condition) => condition !== null && triggers.every((event) => conditionOn(condition, event) === false);
   return workflowSteps(text).map((step, index) => ({ ...step, number: index + 1 }))
+    .filter((step) => !neverRuns(step.jobIf) && !neverRuns(step.if))
     .filter((step) => step.run?.length && !step.run.every((command) => SETUP_COMMAND.test(command)))
     .filter((step) => !(step.run.length === 1 && registered.has(commandKey(step.cwd, step.run[0].split(/\s+/)))))
     .map((step) => ({ id: `${rel}#${step.number}`, workflow: rel, name: step.name, commands: step.run, lines: [step.start + 1, step.end + 1] }));

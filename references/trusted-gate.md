@@ -41,7 +41,7 @@ It prints `{ ok: true, item }`. A `null` item proposes nothing. Otherwise the it
 | Finding | Condition |
 |---------|-----------|
 | `structure_conventions_missing` | The registered `project.structure` snippet has no `## File-Size and Code-Shape Conventions` section |
-| `ci_only_checks` | A merge-blocking workflow (triggered by `pull_request`, `pull_request_target` or `merge_group`, and without a `# nmg-sdlc-managed:` marker) has a `run:` step that is not setup (installs, shell options) and is not the exact command (`working-directory`, program and arguments, a trailing `--` ignored) of a registered `builtin.command` validation. `ciOnlySteps` lists each one as `{ id: "<workflow>#<step number>", workflow, name, commands, lines }` |
+| `ci_only_checks` | A merge-blocking workflow (triggered by `pull_request`, `pull_request_target` or `merge_group`, and without a `# nmg-sdlc-managed:` marker) has a `run:` step that is not setup (installs, shell options) and is not the exact command (`working-directory`, program and arguments, a trailing `--` ignored) of a registered `builtin.command` validation. A step that cannot run on any of those triggers the workflow names is left out: one whose job-level `if:`, or own `if:`, is false for each of them, judged from `github.event_name` and from `github.ref` compared with a literal (an `if:` that depends on anything else, or cannot be parsed, keeps the step listed). `ciOnlySteps` lists each one as `{ id: "<workflow>#<step number>", workflow, name, commands, lines }` |
 
 Derive the proposal read-only and show it in full in the plan, as one category-group question. It is `{ conventions?, validations?, removeSteps?, deleteWorkflows? }`:
 
