@@ -13,14 +13,14 @@ The controller must merge only on check evidence it has read:
 
 - No head is green during a grace period of 2 minutes, counted from the start of the wait. GitHub creates check runs and statuses some seconds after a push, one workflow or app at a time, so an empty head, or a head whose first check has completed, is not yet the whole evidence: the controller keeps polling and does not merge before the grace period ends, whatever it reads. A failing check, a bot's review thread or a person's review is acted on at once, as before.
 - When the grace period ends and the head still has no check run and no status, the repository runs no checks on pull requests: the controller merges and logs that no checks ran.
-- A check suite that is not completed counts as pending, read from `commits/<head>/check-suites`. This covers a suite GitHub has queued but not started, and a suite whose later check runs do not exist yet while its earlier ones are complete. GitHub also creates a suite for an installed app that never reports a check run, and such a suite stays queued for ever, so a suite that is not completed and has no check run (`latest_check_runs_count` of 0) holds the merge only during the grace period.
+- A check suite that is not completed counts as pending, read from `commits/<head>/check-suites`. This covers a suite GitHub has queued but not started, and a suite whose later check runs do not exist yet while its earlier ones are complete. GitHub also creates a suite for an installed app that never reports a check run, and such a suite stays queued for ever, so a suite that is not completed and has no check run (`latest_check_runs_count` of 0) holds the merge only during the grace period. #844 narrows this: a GitHub Actions suite with no check run is a queued workflow run and holds the merge until it completes, and another app's suite holds it for 2 minutes from the poll that first read it.
 - A read that fails is not an empty result. When the check runs, check suites, statuses, reviews or review comments cannot be read, the controller does not merge on that read; it polls again, and stops with `github_unreadable` when they are still unreadable after the hour the wait allows.
 
 ## Non-goals
 
 - Reading the repository's workflow files or branch protection to predict which checks will run.
 - Changing the poll interval (20 seconds), the one-hour limit, or how a failing check, a bot's review thread or a person's review is handled.
-- Treating a completed check suite's own conclusion as a failure: a failing check is still read from its check runs and statuses.
+- Treating the conclusion of a completed check suite that has check runs as a failure: its failing check is read from its check runs and statuses. A completed suite with no check run and a failing conclusion is a failing check since #844.
 - The spec-publication helper (`publish-approved-spec.mjs merge`) and the `gh pr merge` guard, which have their own waits.
 
 ## Acceptance Criteria
@@ -59,7 +59,7 @@ Scenario: A queued check suite holds the merge
   When the controller reads the head
   Then the suite counts as pending
   And a suite with check runs counts as pending until it is completed
-  And a suite that still has no check run after the grace period no longer counts
+  And a suite of an app other than GitHub Actions that still has no check run after the grace period no longer counts
 ```
 
 ### AC4: Unreadable checks never permit a merge

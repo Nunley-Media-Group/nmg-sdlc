@@ -45,6 +45,8 @@ const CHECK_POLL_MS = 20_000;
 const CHECK_WAIT_MS = 60 * 60 * 1000;
 // How long after the wait starts checks may still appear: no head merges sooner (#837).
 const CHECK_GRACE_MS = 2 * 60 * 1000;
+const LIST_PAGE = 100;
+const LIST_MAX_PAGES = 30;
 export const STOP_REASONS = Object.freeze(['start_failed', 'spec_missing', 'spec_not_approved', 'implement_failed', 'implement_checklist_incomplete',
   'implement_gate_missing', 'review_failed', 'review_not_converged', 'gate_failed', 'repairs_exhausted', 'foreign_unmerged_work',
   'dependency_blocked', 'merge_conflict', 'checks_failed', 'human_review', 'merge_refused', 'plugin_version_changed', 'issue_running',
@@ -127,6 +129,54 @@ function apiJson(run, cwd, path, options) {
   const result = api(run, cwd, path, options);
   if (!ok(result)) return null;
   return json(result);
+}
+/** Every page of one GitHub list (`key` names the array of an object answer), or `{ error }` with the endpoint, gh's
+ * message and whether waiting can change it: an HTTP 4xx other than 408, 429 and a rate-limited 403 cannot (#844). */
+function readList(run, cwd, path, key = null) {
+  const rows = [];
+  for (let page = 1; page <= LIST_MAX_PAGES; page += 1) {
+    const result = api(run, cwd, `${path}?per_page=${LIST_PAGE}&page=${page}`);
+    const body = ok(result) ? json(result) : null;
+    const items = key ? body?.[key] : body;
+    if (!Array.isArray(items)) {
+      if (ok(result)) return { error: { path, message: 'the answer is not a list', permanent: false } };
+      const stderr = String(result?.stderr ?? '');
+      const message = stderr.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? String(result?.error?.message ?? `exit ${result?.status ?? 'unknown'}`);
+      const status = Number(/\bHTTP (\d{3})\b/.exec(stderr)?.[1] ?? 0);
+      const permanent = status >= 400 && status < 500 && status !== 408 && status !== 429 && !(status === 403 && /rate limit/i.test(stderr));
+      return { error: { path, message, permanent } };
+    }
+    rows.push(...items);
+    if (items.length < LIST_PAGE) return { rows };
+  }
+  return { error: { path, message: `more than ${LIST_MAX_PAGES * LIST_PAGE} entries`, permanent: true } };
+}
+const GREEN_CONCLUSIONS = ['success', 'neutral', 'skipped'];
+const suiteName = (suite) => `${suite.app?.slug ?? 'check'} suite`;
+/** Whether a person's latest review that approves, requests changes or was dismissed requests changes (#844 AC4). */
+function changesRequested(reviews) {
+  const latest = new Map();
+  const deciding = reviews.filter((review) => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state));
+  deciding.sort((a, b) => String(a.submitted_at ?? '').localeCompare(String(b.submitted_at ?? '')));
+  for (const review of deciding) latest.set(review.user?.login, review.state);
+  return [...latest.values()].includes('CHANGES_REQUESTED');
+}
+/** The failing checks of one read. A completed suite with no check run and a failing conclusion is a workflow that
+ * failed at startup or was cancelled before it created a job (#844 AC2). */
+function failingChecks({ runs, suites, statuses }) {
+  return [...runs.filter((check) => check.status === 'completed' && !GREEN_CONCLUSIONS.includes(check.conclusion)).map((check) => `${check.name}: ${check.conclusion}`),
+    ...statuses.filter((status) => ['failure', 'error'].includes(status.state)).map((status) => `${status.context}: ${status.state}`),
+    ...suites.filter((suite) => suite.status === 'completed' && suite.latest_check_runs_count === 0 && suite.conclusion && !GREEN_CONCLUSIONS.includes(suite.conclusion))
+      .map((suite) => `${suiteName(suite)}: ${suite.conclusion}`)];
+}
+/** What still holds the merge in one read. A suite that is not completed holds it while it has check runs. With none,
+ * a GitHub Actions suite is a queued workflow run and holds it too (GitHub creates one only for a run); any other
+ * app may never report, so its suite holds it only while `young(suite)` (#837 AC3, #844 AC1). */
+function pendingChecks({ runs, suites, statuses }, young) {
+  return [...runs.filter((check) => check.status !== 'completed').map((check) => `${check.name}: ${check.status}`),
+    ...statuses.filter((status) => status.state === 'pending').map((status) => `${status.context}: pending`),
+    ...suites.filter((suite) => suite.status !== 'completed' && (suite.latest_check_runs_count > 0 || suite.app?.slug === 'github-actions' || young(suite)))
+      .map((suite) => `${suiteName(suite)}: ${suite.status}`)];
 }
 function defaultBranch(cwd, run, repo) {
   const name = apiJson(run, cwd, `repos/${repo}`)?.default_branch;
@@ -545,17 +595,18 @@ export class Controller {
     return created.number;
   }
 
-  /** One read of the head's checks and reviews, or null when any of them could not be read (#837 AC4). */
+  /** One read of the head's checks and reviews, every page of each, or `{ error }` for the first list that could not
+   * be read (#837 AC4, #844 AC3). */
   readChecks(repo, pr, head) {
-    const read = (path) => apiJson(this.run, this.state.worktree, path);
-    const evidence = {
-      runs: read(`repos/${repo}/commits/${head}/check-runs?per_page=100`)?.check_runs,
-      suites: read(`repos/${repo}/commits/${head}/check-suites?per_page=100`)?.check_suites,
-      statuses: read(`repos/${repo}/commits/${head}/status`)?.statuses,
-      reviews: read(`repos/${repo}/pulls/${pr}/reviews?per_page=100`),
-      comments: read(`repos/${repo}/pulls/${pr}/comments?per_page=100`),
-    };
-    return Object.values(evidence).every(Array.isArray) ? evidence : null;
+    const lists = { runs: [`repos/${repo}/commits/${head}/check-runs`, 'check_runs'], suites: [`repos/${repo}/commits/${head}/check-suites`, 'check_suites'],
+      statuses: [`repos/${repo}/commits/${head}/status`, 'statuses'], reviews: [`repos/${repo}/pulls/${pr}/reviews`], comments: [`repos/${repo}/pulls/${pr}/comments`] };
+    const evidence = {};
+    for (const [name, [path, key]] of Object.entries(lists)) {
+      const read = readList(this.run, this.state.worktree, path, key);
+      if (read.error) return read;
+      evidence[name] = read.rows;
+    }
+    return evidence;
   }
 
   /** Waits for the head's checks and review threads. Returns `{ merge }`, `{ repair }` or throws a stop. */
@@ -563,36 +614,53 @@ export class Controller {
     const begun = this.now();
     const deadline = begun + CHECK_WAIT_MS;
     const url = `https://github.com/${repo}/pull/${pr}`;
+    const short = head.slice(0, 12);
+    const firstSeen = new Map();
+    const polls = { read: 0, failed: 0 };
+    let lastError = null;
+    let stillPending = [];
     try {
       for (;;) {
         const evidence = this.readChecks(repo, pr, head);
-        if (evidence) {
-          const { runs, suites, statuses, reviews, comments } = evidence;
+        if (evidence.error) {
+          polls.failed += 1;
+          lastError = `${evidence.error.path}: ${evidence.error.message}`;
+          if (evidence.error.permanent) throw new Stop('deliver', 'github_unreadable', `Cannot read the checks of ${short}: ${lastError}; waiting will not change it`, url);
+        } else {
+          polls.read += 1;
+          const { runs, statuses, reviews, comments } = evidence;
           const bot = (user) => user?.type === 'Bot' || /\[bot\]$/.test(user?.login ?? '');
-          if (reviews.some((review) => !bot(review.user) && review.state === 'CHANGES_REQUESTED')
+          if (changesRequested(reviews.filter((review) => !bot(review.user)))
             || comments.some((comment) => !bot(comment.user) && comment.commit_id === head)) {
             throw new Stop('deliver', 'human_review', `A person reviewed pull request #${pr}; their review decides the next step`, url);
           }
-          const botThreads = comments.filter((comment) => bot(comment.user) && comment.commit_id === head && !comment.in_reply_to_id);
-          if (botThreads.length) return { repair: botThreads.map((comment) => `${comment.path}:${comment.line ?? comment.original_line ?? ''} ${String(comment.body).slice(0, 1500)}`) };
-          const failing = [...runs.filter((check) => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion)).map((check) => `${check.name}: ${check.conclusion}`),
-            ...statuses.filter((status) => ['failure', 'error'].includes(status.state)).map((status) => `${status.context}: ${status.state}`)];
+          // GitHub moves a comment's commit_id to the new head while its line is in the diff, so a thread already
+          // sent to repair is told by its id (#844 AC5).
+          const sent = this.state.botThreads ?? [];
+          const botThreads = comments.filter((comment) => bot(comment.user) && comment.commit_id === head && !comment.in_reply_to_id && !sent.includes(comment.id));
+          if (botThreads.length) {
+            this.state.botThreads = [...sent, ...botThreads.map((comment) => comment.id)];
+            return { repair: botThreads.map((comment) => `${comment.path}:${comment.line ?? comment.original_line ?? ''} ${String(comment.body).slice(0, 1500)}`) };
+          }
+          const failing = failingChecks(evidence);
           if (failing.length) return { repair: failing.map((line) => `CI ${line} (read its log with gh api)`) };
           // GitHub creates check runs some seconds after a push, one workflow or app at a time, so no head is green
-          // until the grace period ends. A suite with no check run may belong to an app that never reports, so
-          // only a suite that has check runs holds the merge after it (#837).
-          const inGrace = this.now() - begun < CHECK_GRACE_MS;
-          const appeared = runs.length + statuses.length > 0;
-          const pending = runs.some((check) => check.status !== 'completed') || statuses.some((status) => status.state === 'pending')
-            || suites.some((suite) => suite.status !== 'completed' && suite.latest_check_runs_count > 0);
-          if (!pending && !inGrace) {
-            if (!appeared) this.note(`no checks ran on ${head.slice(0, 12)} within ${CHECK_GRACE_MS / 60_000} minutes; merging without CI`);
+          // until the grace period ends (#837).
+          const now = this.now();
+          for (const suite of evidence.suites) if (!firstSeen.has(suite.id)) firstSeen.set(suite.id, now);
+          stillPending = pendingChecks(evidence, (suite) => now - firstSeen.get(suite.id) < CHECK_GRACE_MS);
+          if (!stillPending.length && now - begun >= CHECK_GRACE_MS) {
+            if (!runs.length && !statuses.length) this.note(`no checks ran on ${short} within ${CHECK_GRACE_MS / 60_000} minutes; merging without CI`);
             return { merge: true };
           }
         }
         if (this.now() > deadline) {
-          if (!evidence) throw new Stop('deliver', 'github_unreadable', `Cannot read the checks of ${head.slice(0, 12)}`, url);
-          throw new Stop('deliver', 'checks_failed', `Checks on ${head.slice(0, 12)} did not finish within an hour`, url);
+          // The reason is what most polls saw, not the last one (#844 AC7).
+          const total = polls.read + polls.failed;
+          const failures = polls.failed ? `${polls.failed} of ${total} reads failed, the last with ${lastError}` : '';
+          const pending = stillPending.length ? `still pending: ${stillPending.slice(0, 10).join(', ')}${stillPending.length > 10 ? ` and ${stillPending.length - 10} more` : ''}` : '';
+          if (polls.failed > polls.read) throw new Stop('deliver', 'github_unreadable', `Cannot read the checks of ${short}: ${[failures, pending && `at the last read ${pending}`].filter(Boolean).join('; ')}`, url);
+          throw new Stop('deliver', 'checks_failed', `Checks on ${short} did not finish within an hour${[pending, failures].filter(Boolean).map((part) => `; ${part}`).join('')}`, url);
         }
         await this.sleep(CHECK_POLL_MS);
       }

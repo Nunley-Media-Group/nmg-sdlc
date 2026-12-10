@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { Controller, foreignWork, implementProblems, parseArgs, readRun, runIssue, stopLine, stopReport } from '../sdlc-execute.mjs';
+import { Controller, STOP_REASONS, foreignWork, implementProblems, parseArgs, readRun, runIssue, stopLine, stopReport } from '../sdlc-execute.mjs';
 import { acquire, currentHolder, release, tryAcquire } from '../../src/sdlc-merge-lock.mjs';
 import { pluginDigest, snapshotUsable, takeSnapshot } from '../../src/sdlc-plugin-snapshot.mjs';
 import { workerArgs, workerPermissionMode } from '../../src/sdlc-claude-worker.mjs';
@@ -196,30 +196,33 @@ describe('@SCN007 repairs resume the implement session with only the findings (#
   });
 });
 
-describe('the controller merges only on checks it has read (#837)', () => {
-  const head = 'a'.repeat(40);
-  const run = (status, name = 'ci') => ({ name, status, conclusion: status === 'completed' ? 'success' : null });
-  /** A controller whose GitHub reads come from `reads`, one entry per poll (the last one repeats). */
-  function waiting(reads) {
-    const lines = [];
-    let clock = 0;
-    let poll = -1;
-    const controller = new Controller({ issue: 837, root: '/nowhere', log: (line) => lines.push(line), now: () => clock,
-      sleep: async (ms) => { clock += ms; },
-      run: (command, args) => {
-        const path = args[3];
-        if (path.includes('/check-runs')) poll += 1;
-        const read = reads[Math.min(poll, reads.length - 1)];
-        if (read === null) return { status: 1, stdout: '', stderr: 'HTTP 502' };
-        const body = path.includes('/check-runs') ? { check_runs: read.runs ?? [] }
-          : path.includes('/check-suites') ? { check_suites: read.suites ?? [] }
-            : path.endsWith('/status') ? { statuses: read.statuses ?? [] } : [];
-        return { status: 0, stdout: JSON.stringify(body), stderr: '' };
-      } });
-    controller.state = { worktree: '/nowhere' };
-    return { controller, lines, polls: () => poll + 1, elapsed: () => clock };
-  }
+const head = 'a'.repeat(40);
+const run = (status, name = 'ci') => ({ name, status, conclusion: status === 'completed' ? 'success' : null });
+const LISTS = { 'check-runs': 'runs', 'check-suites': 'suites', status: 'statuses', reviews: 'reviews', comments: 'comments' };
+/** A controller whose GitHub reads come from `reads`, one entry per poll (the last one repeats): the lists by name,
+ * `null` (every read answers 502) or `{ fail }` (every read fails with that gh error). */
+function waiting(reads, state = {}) {
+  const lines = [];
+  let clock = 0;
+  let poll = -1;
+  const controller = new Controller({ issue: 837, root: '/nowhere', log: (line) => lines.push(line), now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+    run: (command, args) => {
+      const [path, query = ''] = args[3].split('?');
+      const page = Number(/(?:^|&)page=(\d+)/.exec(query)?.[1] ?? 1);
+      const name = LISTS[path.split('/').pop()];
+      if (name === 'runs' && page === 1) poll += 1;
+      const read = reads[Math.min(poll, reads.length - 1)];
+      if (read === null || read.fail) return { status: 1, stdout: '', stderr: read?.fail ?? 'HTTP 502' };
+      const rows = (read[name] ?? []).slice((page - 1) * 100, page * 100);
+      const body = name === 'runs' ? { check_runs: rows } : name === 'suites' ? { check_suites: rows } : name === 'statuses' ? { statuses: rows } : rows;
+      return { status: 0, stdout: JSON.stringify(body), stderr: '' };
+    } });
+  controller.state = { worktree: '/nowhere', ...state };
+  return { controller, lines, polls: () => poll + 1, elapsed: () => clock };
+}
 
+describe('the controller merges only on checks it has read (#837)', () => {
   it('@SCN837-1 waits for checks that have not appeared yet', async () => {
     const late = waiting([{}, { runs: [run('queued')] }, { runs: [run('completed')] }]);
     await expect(late.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
@@ -267,5 +270,98 @@ describe('the controller merges only on checks it has read (#837)', () => {
     const unreadable = waiting([null]);
     await expect(unreadable.controller.awaitChecks('o/r', 1, head)).rejects.toMatchObject({ reasonCode: 'github_unreadable' });
     expect(unreadable.elapsed()).toBeGreaterThan(60 * 60 * 1000);
+  });
+});
+
+describe('what the controller reads before it merges (#844)', () => {
+  const suite = (id, slug, status, conclusion = null, count = 0) => ({ id, app: { slug }, status, conclusion, latest_check_runs_count: count });
+  const person = { login: 'ann', type: 'User' };
+  const bot = { login: 'coderabbitai[bot]', type: 'Bot' };
+
+  it('@SCN844-1 judges a queued suite with no check run by its app', async () => {
+    const queued = waiting([...Array(9).fill({ suites: [suite(1, 'github-actions', 'queued')] }),
+      { runs: [run('completed')], suites: [suite(1, 'github-actions', 'completed', 'success', 1)] }]);
+    await expect(queued.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
+    expect(queued.elapsed()).toBe(180_000);
+    // Another app's suite first read 80 seconds into the wait holds the merge for its own 2 minutes.
+    const late = waiting([...Array(4).fill({}), { suites: [suite(2, 'claude', 'queued')] }]);
+    await expect(late.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
+    expect(late.elapsed()).toBe(200_000);
+  });
+
+  it('@SCN844-2 sends a completed suite that failed without a check run to repair', async () => {
+    const { controller, elapsed } = waiting([{ suites: [suite(1, 'other', 'completed', 'neutral'), suite(2, 'github-actions', 'completed', 'startup_failure')] }]);
+    await expect(controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ repair: ['CI github-actions suite: startup_failure (read its log with gh api)'] });
+    expect(elapsed()).toBe(0);
+  });
+
+  it('@SCN844-3 reads every page', async () => {
+    const runs = [...Array(100).fill(run('completed')), { name: 'e2e', status: 'completed', conclusion: 'failure' }];
+    await expect(waiting([{ runs }]).controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ repair: ['CI e2e: failure (read its log with gh api)'] });
+    const comments = [...Array(100).fill({ id: 1, user: person, commit_id: 'b'.repeat(40) }), { id: 2, user: person, commit_id: head }];
+    await expect(waiting([{ comments }]).controller.awaitChecks('o/r', 1, head)).rejects.toMatchObject({ reasonCode: 'human_review' });
+  });
+
+  it('@SCN844-4 lets a person\'s latest review decide', async () => {
+    const review = (state, minute) => ({ user: person, state, submitted_at: `2026-01-01T00:0${minute}:00Z` });
+    const approved = waiting([{ reviews: [review('CHANGES_REQUESTED', 1), review('APPROVED', 2)] }]);
+    await expect(approved.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
+    const requested = waiting([{ reviews: [review('APPROVED', 1), review('CHANGES_REQUESTED', 2)] }]);
+    await expect(requested.controller.awaitChecks('o/r', 1, head)).rejects.toMatchObject({ reasonCode: 'human_review' });
+    const commented = waiting([{ reviews: [review('CHANGES_REQUESTED', 1), review('COMMENTED', 2)] }]);
+    await expect(commented.controller.awaitChecks('o/r', 1, head)).rejects.toMatchObject({ reasonCode: 'human_review' });
+  });
+
+  it('@SCN844-5 sends a bot\'s review thread to repair once', async () => {
+    const next = 'b'.repeat(40);
+    const thread = (id, commit, body) => ({ id, user: bot, commit_id: commit, path: 'src/a.mjs', line: id, body });
+    const first = waiting([{ comments: [thread(7, head, 'rename it')] }]);
+    await expect(first.controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ repair: ['src/a.mjs:7 rename it'] });
+    const { botThreads } = first.controller.state;
+    expect(botThreads).toEqual([7]);
+    const moved = waiting([{ comments: [thread(7, next, 'rename it'), thread(8, next, 'guard it')] }], { botThreads });
+    await expect(moved.controller.awaitChecks('o/r', 1, next)).resolves.toEqual({ repair: ['src/a.mjs:8 guard it'] });
+    expect(moved.controller.state.botThreads).toEqual([7, 8]);
+    const settled = waiting([{ comments: [thread(7, next, 'rename it')] }], { botThreads });
+    await expect(settled.controller.awaitChecks('o/r', 1, next)).resolves.toEqual({ merge: true });
+  });
+
+  it('@SCN844-6 stops at once on a read failure that waiting cannot change', async () => {
+    for (const fail of ['gh: Bad credentials (HTTP 401)', 'gh: Not Found (HTTP 404)', 'gh: Resource not accessible by integration (HTTP 403)']) {
+      const { controller, elapsed } = waiting([{ fail }]);
+      const stop = await controller.awaitChecks('o/r', 1, head).catch((error) => error);
+      expect(stop).toMatchObject({ reasonCode: 'github_unreadable' });
+      expect(stop.message).toContain(`repos/o/r/commits/${head}/check-runs: ${fail}`);
+      expect(elapsed()).toBe(0);
+    }
+    for (const fail of ['gh: API rate limit exceeded for installation (HTTP 403)', 'gh: Server Error (HTTP 500)', 'gh: Too Many Requests (HTTP 429)']) {
+      const { controller, polls } = waiting([{ fail }, { runs: [run('completed')] }]);
+      await expect(controller.awaitChecks('o/r', 1, head)).resolves.toEqual({ merge: true });
+      expect(polls()).toBeGreaterThan(1);
+    }
+  });
+
+  it('@SCN844-7 says at the one-hour limit what was pending and what most polls saw', async () => {
+    const pending = { runs: [run('in_progress', 'build')], statuses: [{ context: 'deploy', state: 'pending' }], suites: [suite(1, 'github-actions', 'queued')] };
+    const named = 'still pending: build: in_progress, deploy: pending, github-actions suite: queued';
+    const slow = await waiting([pending]).controller.awaitChecks('o/r', 1, head).catch((error) => error);
+    expect(slow).toMatchObject({ reasonCode: 'checks_failed' });
+    expect(slow.message).toContain(named);
+    // The wait makes 182 polls. One failed read at the end is not what the hour saw, and the reverse.
+    const flaky = await waiting([...Array(181).fill(pending), null]).controller.awaitChecks('o/r', 1, head).catch((error) => error);
+    expect(flaky).toMatchObject({ reasonCode: 'checks_failed' });
+    expect(flaky.message).toContain(named);
+    expect(flaky.message).toContain(`1 of 182 reads failed, the last with repos/o/r/commits/${head}/check-runs: HTTP 502`);
+    const down = await waiting([...Array(181).fill(null), pending]).controller.awaitChecks('o/r', 1, head).catch((error) => error);
+    expect(down).toMatchObject({ reasonCode: 'github_unreadable' });
+    expect(down.message).toContain(`181 of 182 reads failed, the last with repos/o/r/commits/${head}/check-runs: HTTP 502`);
+    expect(down.message).toContain(named);
+  });
+
+  it('@SCN844-8 lists every stop reason in the execute workflow', () => {
+    const workflow = fs.readFileSync(new URL('../../workflows/execute/WORKFLOW.md', import.meta.url), 'utf8');
+    const rows = workflow.split('\n').filter((line) => line.startsWith('| `'));
+    for (const reason of STOP_REASONS) expect(rows.filter((row) => row.split('|')[1].includes(`\`${reason}\``))).toHaveLength(1);
+    expect(rows.find((row) => row.split('|')[1].includes('`checks_failed`'))).toMatch(/failed or did not finish within the hour/);
   });
 });
