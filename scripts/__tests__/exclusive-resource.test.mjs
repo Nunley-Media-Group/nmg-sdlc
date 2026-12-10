@@ -1,4 +1,4 @@
-// specs/833-queue-validations-that-need-the-same-exclusive-resource/spec.md: @SCN833-1 to @SCN833-4.
+// specs/833-queue-validations-that-need-the-same-exclusive-resource/spec.md: @SCN833-1 to @SCN833-6.
 import { afterEach, describe, expect, it } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -119,6 +119,62 @@ describe('exclusive validation resources (#833)', () => {
     expect(exclusiveResourceWaiters('devices', { env })).toEqual([]);
     expect(held.release()).toBe(true);
     expect(held.release()).toBe(false);
+  }, TIMEOUT);
+
+  it('@SCN833-5 the implement-stage run never waits: a busy resource leaves the validation for the controller\'s gate', async () => {
+    const env = hostEnv();
+    const log = path.join(temp('nmg-log-'), 'spans.log');
+    const root = await project([node('devices.run', spanCommand(log, 'a', 10), { exclusive: 'devices' }), node('lint', '0')]);
+    const held = await acquireExclusiveResource({ name: 'devices', label: 'other gate', env });
+    const explained = [];
+    const left = await gate(root, env, { stage: 'implement', onExplain: (text) => explained.push(text) });
+    expect(lines(log)).toEqual([]);
+    expect(left.results[0]).toMatchObject({ effectiveStatus: 'left_for_verify', exclusive: { name: 'devices', busy: true }, result: null });
+    expect(left.results[1].effectiveStatus).toBe('passed');
+    expect(left.leftForVerify).toEqual(['devices.run']);
+    expect(left.ceiling).toBeNull();
+    expect(explained).toEqual(["#42: devices.run is left for the controller's gate: the exclusive resource devices is in use"]);
+    expect(exclusiveResourceWaiters('devices', { env })).toEqual([]);
+    // The controller's gate at the same head carries nothing from the left result: it waits, then runs the command.
+    const running = gate(root, env);
+    await until(() => exclusiveResourceWaiters('devices', { env }).length === 1);
+    expect(lines(log)).toEqual([]);
+    expect(held.release()).toBe(true);
+    const controller = await running;
+    expect(lines(log)).toEqual(['start a', 'end a']);
+    expect(controller.results[0]).toMatchObject({ effectiveStatus: 'passed', exclusive: { name: 'devices' } });
+    expect(controller.leftForVerify).toBeUndefined();
+    expect(controller.ceiling).toBeNull();
+    // With the resource free, the implement-stage run takes it and runs the command itself.
+    const free = await gate(root, env, { stage: 'implement', reuse: false });
+    expect(free.results[0]).toMatchObject({ effectiveStatus: 'passed', exclusive: { name: 'devices', waitedMs: 0 } });
+    expect(lines(log)).toHaveLength(4);
+    expect(exclusiveResourceHolder('devices', { env })).toBeNull();
+  }, TIMEOUT);
+
+  it('@SCN833-6 a waiter whose ticket is removed from outside writes it again and is still served', async () => {
+    const env = hostEnv();
+    const dir = path.join(env[HOST_STATE_ENV], 'exclusive', 'devices');
+    const held = await acquireExclusiveResource({ name: 'devices', label: 'holder', env });
+    const first = acquireExclusiveResource({ name: 'devices', label: 'first', env, pollMs: 20 });
+    await until(() => exclusiveResourceWaiters('devices', { env }).length === 1);
+    const [before] = exclusiveResourceWaiters('devices', { env });
+    for (const file of fs.readdirSync(dir)) if (file.startsWith('ticket-')) fs.rmSync(path.join(dir, file));
+    await until(() => exclusiveResourceWaiters('devices', { env }).length === 1);
+    expect(exclusiveResourceWaiters('devices', { env })).toEqual([before]);
+    expect(held.release()).toBe(true);
+    const granted = await first;
+    expect(granted.waitedMs).toBeGreaterThan(0);
+    expect(exclusiveResourceHolder('devices', { env })).toMatchObject({ label: 'first', alive: true });
+    // The whole directory cleared while a second waiter waits: the resource is then free, and the waiter takes it.
+    const second = acquireExclusiveResource({ name: 'devices', label: 'second', env, pollMs: 20 });
+    await until(() => exclusiveResourceWaiters('devices', { env }).length === 1);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const taken = await second;
+    expect(exclusiveResourceHolder('devices', { env })).toMatchObject({ label: 'second', alive: true });
+    expect(granted.release()).toBe(false);
+    expect(taken.release()).toBe(true);
+    expect(exclusiveResourceWaiters('devices', { env })).toEqual([]);
   }, TIMEOUT);
 
   it('@SCN833-4 the manifest accepts a resource name and refuses anything else', async () => {

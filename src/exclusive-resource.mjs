@@ -103,10 +103,11 @@ function tryTake(env, name, record, check) {
  * and is served when its ticket is the oldest live one and the resource has no live holder. `onWait(holder)` is called
  * once, the first time a live holder stands in the way. Returns `{ name, waitedMs, release }`; `release` frees the
  * resource only while this acquisition still holds it. An aborted `signal` rejects with reasonCode `cancelled` and
- * removes the ticket.
+ * removes the ticket. With `wait: false` the resource is taken only when it is free and no earlier waiter stands
+ * ahead; otherwise the call resolves null at once and leaves no ticket.
  */
 export async function acquireExclusiveResource({ name, label, projectRoot = null, issue = null, env = process.env, pid = process.pid, now = Date.now,
-  alive, startToken = processStartToken, signal, pollMs = POLL_MS, onWait = () => {},
+  alive, startToken = processStartToken, signal, pollMs = POLL_MS, onWait = () => {}, wait = true,
   sleep = (ms) => new Promise((done) => { setTimeout(done, ms); }) } = {}) {
   checkName(name);
   const check = { ...(alive ? { alive } : {}), startToken };
@@ -116,11 +117,14 @@ export async function acquireExclusiveResource({ name, label, projectRoot = null
   const record = { schemaVersion: 1, id, pid, label: String(label ?? "exclusive job"), projectRoot, ...(Number.isSafeInteger(issue) ? { issue } : {}),
     ...(processStart ? { processStart } : {}) };
   const ticket = { ...record, enqueuedAt: started };
-  mkdirSync(resourceDir(env, name), { recursive: true });
   const ticketFile = ticketPath(env, name, id);
-  const temporary = `${ticketFile}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(ticket, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-  renameSync(temporary, ticketFile);
+  const writeTicket = () => {
+    mkdirSync(resourceDir(env, name), { recursive: true });
+    const temporary = `${ticketFile}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify(ticket, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, ticketFile);
+  };
+  writeTicket();
   let waited = false;
   let told = false;
   let startedAt = started;
@@ -128,6 +132,9 @@ export async function acquireExclusiveResource({ name, label, projectRoot = null
     for (;;) {
       if (signal?.aborted) throw Object.assign(new Error("exclusive resource wait cancelled"), { reasonCode: "cancelled" });
       startedAt = now();
+      // A ticket removed from outside (a cleared directory) is written again with its first time, so the waiter keeps
+      // its place and is still served.
+      if (!existsSync(ticketFile)) writeTicket();
       let blocker = null;
       // Only the oldest live ticket tries the lock, so waiters are served in the order they arrived.
       if (readTickets(env, name, check, { keep: id, prune: true })[0]?.id === id) {
@@ -135,6 +142,7 @@ export async function acquireExclusiveResource({ name, label, projectRoot = null
         if (outcome === true) break;
         blocker = outcome;
       }
+      if (!wait) return null;
       if (blocker && !told) { told = true; try { onWait(described(blocker)); } catch { /* reporting is advisory */ } }
       await sleep(pollMs);
       waited = true;

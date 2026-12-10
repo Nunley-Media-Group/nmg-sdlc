@@ -638,10 +638,12 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
         cost: cost === true ? null : cost, signal });
     };
     /** Waits for the validation's exclusive resource (#833). The wait is before the command and before heavy-job
-     * capacity, so no limit of the command counts it and a gate that waits for a device holds no pool capacity. */
+     * capacity, so no limit of the command counts it and a gate that waits for a device holds no pool capacity.
+     * The implement-stage run is inside a worker that has a time limit, so it never waits: it resolves null when the
+     * resource is in use, and the validation is left for the gate the controller runs, whose wait has no limit. */
     const exclusiveFor = async (validation) => {
       if (typeof validation.exclusive !== "string") return null;
-      return acquireExclusive({ name: validation.exclusive, label: whole ? `${validation.id} (full)` : `${validation.id} (#${issue})`, projectRoot: root,
+      return acquireExclusive({ wait: !implementStage, name: validation.exclusive, label: whole ? `${validation.id} (full)` : `${validation.id} (#${issue})`, projectRoot: root,
         issue: whole ? null : Number(issue), signal,
         onWait: (holder) => explain(`${whole ? "full" : `#${issue}`}: ${validation.id} waits for the exclusive resource ${validation.exclusive}, held by ${holder.label} (pid ${holder.pid})`) });
     };
@@ -706,6 +708,10 @@ export async function runSteeringValidations({ projectRoot, issue, specDir, base
       const began = Date.now();
       try {
         resource = await exclusiveFor(validation);
+        if (!resource && implementStage && typeof validation.exclusive === "string") {
+          explain(`#${issue}: ${validation.id} is left for the controller's gate: the exclusive resource ${validation.exclusive} is in use`);
+          return { ...base(validation), applicable: true, effectiveStatus: LEFT_FOR_VERIFY, exclusive: { name: validation.exclusive, busy: true }, request, result: null };
+        }
         held = await heavyFor(validation);
         if (held) pool = { slot: held.slot, waitedMs: held.waitedMs, ...(validation.heavy !== true && Number.isSafeInteger(held.cost) ? { cost: held.cost } : {}) };
         let { result, environment } = await attempt(validation, request);

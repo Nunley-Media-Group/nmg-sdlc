@@ -9,7 +9,9 @@ Five controllers ran their implement gates at once in one project. Each gate's d
 
 Reproduction: two gates on one machine run a validation that needs the same devices. Both commands start at the same time.
 
-A validation can now declare `"exclusive": "<name>"` in `steering/manifest.json`. Before its command starts, the gate waits for the machine-wide resource of that name: one holder at a time, across every project, worktree and session on the machine, first come first served. The command starts only once the gate holds the resource, so no limit that the command or the coverage run carries counts the wait, and the wait itself has no deadline. The gate takes the resource before heavy-job capacity, so a gate that waits for a device holds no pool capacity. A holder whose process is dead loses the resource to the next waiter; a live holder never does.
+A validation can now declare `"exclusive": "<name>"` in `steering/manifest.json`. Before its command starts, the gate waits for the machine-wide resource of that name: one holder at a time, across every project, worktree and session on the machine, first come first served. The command starts only once the gate holds the resource, so no limit that the command or the coverage run carries counts the wait. In a gate the controller runs, the wait has no deadline.
+
+The implement worker's own run (`sdlc-verify-steering.mjs --stage implement`) is inside a worker session that has a time limit (three hours, and the limit of the worker's shell call), so that run never waits: when the resource has a holder or an earlier waiter, the validation is not run and is recorded `left_for_verify`, as a `preparedBy: "verify"` validation is. It caps no ceiling there, and the gate the controller runs at the same head waits for the resource and runs it. When the resource is free, the implement run takes it and runs the command. The gate takes the resource before heavy-job capacity, so a gate that waits for a device holds no pool capacity. A holder whose process is dead loses the resource to the next waiter; a live holder never does.
 
 The coverage run executes the project's coverage command in place of the opted-in validations' own commands, so `exclusive` on a `selection: true` validation needs `afterCoverage: true` (the device-run form, whose own command runs); without it the manifest is refused.
 
@@ -77,6 +79,36 @@ Scenario: The manifest accepts a resource name and refuses anything else
   Then it fails with steering_validation_invalid
 ```
 
+### AC5: The implement-stage run never waits for the resource
+
+```gherkin
+@SCN833-5
+Scenario: A busy resource leaves the validation for the controller's gate
+  Given another process holds the exclusive resource "devices"
+  When the implement-stage run reaches a validation that declares "exclusive": "devices"
+  Then the command does not start and the run does not wait
+  And the result is left_for_verify with exclusive.name "devices" and busy true, listed under leftForVerify, and caps no ceiling
+  And the run explains that the validation is left for the controller's gate
+  When the controller's gate runs at the same head
+  Then it waits for the resource, runs the command and passes
+  Given the resource is free
+  When the implement-stage run reaches the validation
+  Then it takes the resource and runs the command
+```
+
+### AC6: A waiter whose ticket is removed keeps its place
+
+```gherkin
+@SCN833-6
+Scenario: A ticket removed from outside is written again
+  Given a waiter for the exclusive resource "devices"
+  When its ticket file is removed while it waits
+  Then the waiter writes the ticket again with its first time
+  And it takes the resource once the holder releases it
+  When the resource's whole directory is cleared while another waiter waits
+  Then that waiter takes the resource
+```
+
 ## Tests
 
-- `scripts/__tests__/exclusive-resource.test.mjs`: `@SCN833-1`, `@SCN833-2`, `@SCN833-3` and `@SCN833-4`.
+- `scripts/__tests__/exclusive-resource.test.mjs`: `@SCN833-1` to `@SCN833-6`.
