@@ -4,9 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## Versioning Policy
 
-This project uses semantic versioning. Each delivered issue adds a fragment `changes/<N>.md`; `node scripts/sdlc-release.mjs` assembles the fragments into a release here. A fragment's optional first line `<!-- kind: major|minor|patch -->` sets the bump; without it the issue's labels decide (`breaking` major, `bug` patch, otherwise minor). Breaking changes are called out with `(BREAKING)` next to the section heading and carry migration notes inline. See `references/versioning.md`.
+This project uses semantic versioning driven by issue labels (`bug` → patch, `enhancement`/unmatched → minor, explicit-only major) via `scripts/bump-version.mjs`, syncing `VERSION`, `CHANGELOG.md`, and mirrors declared in `AGENTS.md`.
 
 ## [Unreleased]
+
+## [6.0.0] - 2026-12-11
+
+### Changed (BREAKING)
+
+- Rebuilt `nmg-sdlc` as a harness-agnostic plugin for Claude Code (CLI + Projects 2.0), Google Antigravity, and OpenAI Codex with multi-harness manifests (`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`), 4 outcome-driven skills (`sdlc-deliver`, `sdlc-draft-issue`, `sdlc-onboard`, `sdlc-retro`), `rules/AGENTS.md`, and 4 zero-dependency REST ESM scripts (`bump-version.mjs`, `gh-issue-deps.mjs`, `ready-set.mjs`, `validate-plugin.mjs`).
+- Removed committed `specs/`, `CLAUDE.md`, `steering/manifest.json`, `hooks/register.ts`, `.nmg-sdlc/` daemon state, and repo-side SDLC contribution-gate workflows; previous v5 source is preserved on tag `v5-legacy` and branch `legacy/v5`.
 
 ## [5.0.0] - 2026-12-09
 

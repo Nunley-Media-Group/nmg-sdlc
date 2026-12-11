@@ -1,5 +1,4 @@
+.DS_Store
 node_modules/
-scripts/node_modules/
-.pi-glla/
+.worktrees/
 .nmg-sdlc/
-.claude-plugin/types/

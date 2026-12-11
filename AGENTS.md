@@ -1,0 +1,32 @@
+# nmg-sdlc
+
+Harness-agnostic SDLC plugin (`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `skills/`, `rules/AGENTS.md`, `scripts/`).
+
+## Layout
+
+- `skills/` — 4 portable Agent Skills (`sdlc-deliver`, `sdlc-draft-issue`, `sdlc-onboard`, `sdlc-retro`)
+- `rules/AGENTS.md` — Compact always-on SDLC + `/learn` routing invariants
+- `scripts/` — Zero-dependency Node 20+ ESM helpers (`bump-version.mjs`, `gh-issue-deps.mjs`, `ready-set.mjs`, `validate-plugin.mjs`) + `scripts/__tests__/`
+
+## Verification
+
+- Manifest & skill check: `node scripts/validate-plugin.mjs`
+- Unit tests: `node --test scripts/__tests__/*.test.mjs`
+- Keep all scripts zero-dependency ESM (`node >=20`), injecting `cwd`, `run`, `now`, `stdout`, and `stderr` so tests never touch real Git/GitHub state.
+- Keep `gh` calls strictly REST (`gh api`); never call GraphQL or `gh issue create` / `gh repo view` porcelain so Claude Projects 2.0 cloud sessions work identically to local CLI.
+- Keep root `plugin.json` strictly limited to Antigravity's allowlisted keys (`name`, `displayName`, `version`, `description`, `author`, `homepage`, `repository`, `logo`, `suggestedPrompts`, `disabled`).
+
+## Instruction Hygiene (`/learn` Routing)
+
+- Defect classes & review blind spots → `REVIEW.md` (≤ 120 lines / ≤ 30 rules).
+- Non-obvious repo invariants → `AGENTS.md` (≤ 150 lines).
+- Personal machine habits → user global rules. Reject generic model patches and file-discoverable facts; prefer automated checks over prose.
+
+## Versioning
+
+| File | Field |
+| --- | --- |
+| `package.json` | `version` |
+| `plugin.json` | `version` |
+| `.claude-plugin/plugin.json` | `version` |
+| `.codex-plugin/plugin.json` | `version` |
