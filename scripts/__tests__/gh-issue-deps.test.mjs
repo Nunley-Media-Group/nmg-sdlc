@@ -158,3 +158,31 @@ test('runCli applies inline JSON plan cleanly', () => {
   assert.equal(parsed.ok, true);
   assert.deepEqual(parsed.applied, [{ issue: 2, blockedBy: 1 }]);
 });
+
+test('applyDependencies catches 3-hop transitive cycles across open blockers', () => {
+  let posted = 0;
+  const { run } = makeFakeRun(
+    baseHandlers({
+      issues: {
+        1: { id: 101, number: 1, state: 'open', title: 'One' },
+        2: { id: 102, number: 2, state: 'open', title: 'Two' },
+        3: { id: 103, number: 3, state: 'open', title: 'Three' },
+      },
+      blockers: {
+        1: [],
+        2: [{ id: 101, number: 1, state: 'open', title: 'One' }],
+        3: [{ id: 102, number: 2, state: 'open', title: 'Two' }],
+      },
+      onPost: () => {
+        posted += 1;
+        return { status: 0, stdout: '{}', stderr: '' };
+      },
+    }),
+  );
+  const client = createDependencyClient({ cwd: '/repo', run });
+  assert.throws(
+    () => applyDependencies(client, [{ issue: 1, blockedBy: 3 }]),
+    (err) => err.reasonCode === 'dependency_cycle',
+  );
+  assert.equal(posted, 0);
+});

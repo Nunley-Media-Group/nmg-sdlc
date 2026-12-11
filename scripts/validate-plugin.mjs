@@ -108,8 +108,8 @@ export function validatePluginDirectory(rootDir) {
         errors.push(`plugin.json contains non-allowlisted Antigravity field "${key}"`);
       }
     }
-    if (agyManifest.version && agyManifest.version !== version) {
-      errors.push(`plugin.json version (${agyManifest.version}) !== VERSION (${version})`);
+    if (agyManifest.version !== version) {
+      errors.push(`plugin.json version (${agyManifest.version ?? 'missing'}) !== VERSION (${version})`);
     }
     if (!agyManifest.description || typeof agyManifest.description !== 'string') {
       errors.push('plugin.json requires a non-empty description');

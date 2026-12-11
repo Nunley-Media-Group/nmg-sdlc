@@ -184,6 +184,7 @@ export function applyDependencies(client, proposedEdges) {
   }
 
   const nodes = new Map();
+  const expanded = new Set();
   const combined = new Map();
   const queue = [];
   for (const edge of edges) {
@@ -192,13 +193,16 @@ export function applyDependencies(client, proposedEdges) {
 
   for (let i = 0; i < queue.length; i += 1) {
     const number = queue[i];
-    if (nodes.has(number)) continue;
-    const issue = readIssue(client, number);
+    if (expanded.has(number)) continue;
+    expanded.add(number);
+    const issue = nodes.get(number) ?? readIssue(client, number);
     nodes.set(number, issue);
     for (const blocker of readBlockedBy(client, number)) {
-      nodes.set(blocker.number, blocker);
+      if (!nodes.has(blocker.number)) nodes.set(blocker.number, blocker);
       combined.set(`${number}:${blocker.number}`, { issue: number, blockedBy: blocker.number });
-      if (blocker.state === 'OPEN') queue.push(blocker.number);
+      if (blocker.state === 'OPEN' && !expanded.has(blocker.number)) {
+        queue.push(blocker.number);
+      }
     }
   }
 

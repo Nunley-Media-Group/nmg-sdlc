@@ -90,3 +90,19 @@ test('isCliEntry matches script paths containing spaces', () => {
   assert.equal(isCliEntry(pathToFileURL(spaced).href, spaced), true);
   assert.equal(isCliEntry(pathToFileURL(spaced).href, '/other/script.mjs'), false);
 });
+
+test('validatePluginDirectory rejects missing plugin.json version', () => {
+  const dir = makePlugin({
+    'plugin.json': JSON.stringify({
+      name: 'demo-plugin',
+      description: 'Demo',
+    }),
+  });
+  try {
+    const res = validatePluginDirectory(dir);
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => e.includes('plugin.json version (missing) !== VERSION (1.0.0)')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
