@@ -1,15 +1,22 @@
 {
   "name": "nmg-sdlc",
-  "version": "5.0.0",
-  "description": "Spec-driven delivery for Claude Code",
+  "version": "6.0.0",
+  "description": "Harness-agnostic freeflow software delivery plugin for Claude Code, Google Antigravity, and OpenAI Codex.",
   "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
+  "scripts": {
+    "validate": "node scripts/validate-plugin.mjs",
+    "test": "node --test scripts/__tests__/*.test.mjs"
+  },
   "keywords": [
-    "claude-code-plugin",
     "sdlc",
-    "bdd"
+    "bdd",
+    "github",
+    "verification",
+    "review",
+    "agent-plugin"
   ]
 }

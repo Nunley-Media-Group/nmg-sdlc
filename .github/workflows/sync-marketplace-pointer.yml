@@ -18,14 +18,14 @@ jobs:
       - name: Check out nmg-sdlc
         uses: actions/checkout@v4
 
-      - name: Verify release plugin surface
-        run: node scripts/verify-plugin-surface.mjs --root . --label release-source
+      - name: Validate plugin surface
+        run: node scripts/validate-plugin.mjs --root .
 
       - name: Read plugin metadata
         id: plugin
         run: |
           set -euo pipefail
-          version="$(node -p 'require("./.claude-plugin/plugin.json").version')"
+          version="$(tr -d '[:space:]' < VERSION)"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
