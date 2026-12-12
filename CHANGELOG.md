@@ -8,6 +8,10 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.1.0] - 2026-12-12
+
+- Harden versioning mirror detection, YAML support, and onboarding drift checks (#853)
+
 ## [6.0.0] - 2026-12-11
 
 ### Changed (BREAKING)

@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   bumpProjectVersion,
+  findUndeclaredVersionMirrors,
   parseVersioningMirrors,
   resolveBumpKind,
   runCli,
@@ -177,5 +178,278 @@ test('runCli exits 2 on BREAKING without major approval', () => {
     assert.equal(JSON.parse(out).reasonCode, 'major_bump_required');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bump-version fails closed with undeclared_mirrors and allows --allow-no-mirrors override', () => {
+  const dir = makeProject({
+    VERSION: '0.72.0\n',
+    'AGENTS.md': '# Repo Rules\n\nNo versioning section yet.\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+    'package.json': '{"name":"root","version":"0.72.0"}\n',
+    'web/package.json': '{"name":"web","version":"0.72.0"}\n',
+    'mobile/pubspec.yaml': 'name: mobile\nversion: 0.72.0+20\n',
+    'pyproject.toml': '[project]\nname = "api"\nversion = "0.72.0"\n',
+    'deploy/helm/app/Chart.yaml': 'apiVersion: v2\nname: app\nversion: 0.1.0\nappVersion: "0.72.0"\n',
+  });
+
+  let out = '';
+  let err = '';
+  try {
+    const failCode = runCli(
+      ['--project', dir, '--issue', '853', '--label', 'enhancement', '--title', 'Harden mirrors'],
+      {
+        stdout: { write: (s) => { out += s; } },
+        stderr: { write: (s) => { err += s; } },
+      },
+    );
+    assert.equal(failCode, 1);
+    assert.equal(err, '');
+    const payload = JSON.parse(out);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.reasonCode, 'undeclared_mirrors');
+    for (const expectedPath of [
+      'package.json',
+      'web/package.json',
+      'mobile/pubspec.yaml',
+      'pyproject.toml',
+      'deploy/helm/app/Chart.yaml',
+    ]) {
+      assert.ok(payload.message.includes(expectedPath), `Expected ${expectedPath} in ${payload.message}`);
+    }
+    assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '0.72.0\n');
+    assert.equal(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), '# Changelog\n\n## [Unreleased]\n');
+
+    assert.throws(
+      () => bumpProjectVersion({ projectRoot: dir, issueNumber: 853, labels: ['enhancement'], dryRun: true }),
+      (e) => e.reasonCode === 'undeclared_mirrors',
+    );
+
+    out = '';
+    err = '';
+    const okCode = runCli(
+      ['--project', dir, '--issue', '853', '--label', 'enhancement', '--title', 'Harden mirrors', '--allow-no-mirrors'],
+      {
+        stdout: { write: (s) => { out += s; } },
+        stderr: { write: (s) => { err += s; } },
+        now: () => new Date('2026-12-12T00:00:00Z'),
+      },
+    );
+    assert.equal(okCode, 0);
+    assert.equal(err, '');
+    assert.equal(JSON.parse(out).version, '0.73.0');
+    assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '0.73.0\n');
+    assert.match(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), /- Harden mirrors \(#853\)/);
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version, '0.72.0');
+
+    const directResult = bumpProjectVersion({
+      projectRoot: dir,
+      issueNumber: 854,
+      labels: ['bug'],
+      title: 'Follow-up patch',
+      allowNoMirrors: true,
+      now: () => new Date('2026-12-12T00:00:00Z'),
+    });
+    assert.equal(directResult.version, '0.73.1');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('findUndeclaredVersionMirrors ignores heavy dirs, deep manifests, malformed JSON, and non-matches, and detects Chart.yaml version', () => {
+  const depth8Chart = `${'a/'.repeat(8)}Chart.yaml`;
+  const depth9Chart = `${'b/'.repeat(9)}Chart.yaml`;
+  const dir = makeProject({
+    VERSION: '0.72.0\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+    'node_modules/pkg/package.json': '{"version":"0.72.0"}\n',
+    '.git/Chart.yaml': 'appVersion: "0.72.0"\n',
+    '.venv/pyproject.toml': '[project]\nversion = "0.72.0"\n',
+    'build/package.json': '{"version":"0.72.0"}\n',
+    'dist/package.json': '{"version":"0.72.0"}\n',
+    '.dart_tool/pubspec.yaml': 'version: 0.72.0\n',
+    'vendor/Chart.yaml': 'version: 0.72.0\n',
+    'target/Chart.yaml': 'version: 0.72.0\n',
+    'nested/deep/package.json': '{"version":"0.72.0"}\n',
+    'nested/deep/pubspec.yaml': 'version: 0.72.0\n',
+    'package.json': '{ invalid json\n',
+    'pyproject.toml': '[project]\n# version = "0.72.0"\nversion = "0.72.01"\n',
+    'other/pubspec.yaml': 'version: 0.72.01\n# version: 0.72.0\n',
+    [depth8Chart]: 'apiVersion: v2\nname: ok-chart\nversion: 0.72.0\n',
+    [depth9Chart]: 'apiVersion: v2\nname: too-deep\nversion: 0.72.0\n',
+  });
+
+  try {
+    assert.deepEqual(findUndeclaredVersionMirrors(dir, '0.72.0'), [depth8Chart]);
+    assert.throws(
+      () => bumpProjectVersion({ projectRoot: dir, issueNumber: 12, labels: ['bug'], title: 'Catch depth 8 Chart' }),
+      (e) => e.reasonCode === 'undeclared_mirrors' && e.message.includes(depth8Chart),
+    );
+    const res = bumpProjectVersion({
+      projectRoot: dir,
+      issueNumber: 12,
+      labels: ['bug'],
+      title: 'Ignore heavy and mismatched manifests',
+      allowNoMirrors: true,
+      now: () => new Date('2026-12-12T00:00:00Z'),
+    });
+    assert.equal(res.version, '0.72.1');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bumpProjectVersion updates YAML/YML mirrors deterministically with Flutter +build, quotes, and comments', () => {
+  const dir = makeProject({
+    VERSION: '0.72.0\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+    'AGENTS.md': [
+      '## Versioning',
+      '| File | Field |',
+      '| --- | --- |',
+      '| `mobile/pubspec.yaml` | `version` |',
+      '| `deploy/helm/app/Chart.yaml` | `appVersion` |',
+      '| `deploy/service.yml` | `version` |',
+    ].join('\n'),
+    'mobile/pubspec.yaml': [
+      'name: mobile',
+      '# version: 0.72.0',
+      'version: 0.72.0+20 # flutter build',
+      'dependencies:',
+      '  my_version: 0.72.0',
+      '  dep_pkg: ^0.72.0',
+      '  other: 0.72.01',
+      '',
+    ].join('\n'),
+    'deploy/helm/app/Chart.yaml': [
+      'apiVersion: v2',
+      'name: app',
+      'version: 0.1.0',
+      '# appVersion: "0.72.0"',
+      'appVersion: "0.72.0" # app release',
+      '',
+    ].join('\n'),
+    'deploy/service.yml': "name: svc\r\nversion: '0.72.0+5' # yml single quote\r\n",
+  });
+
+  try {
+    const res = bumpProjectVersion({
+      projectRoot: dir,
+      issueNumber: 853,
+      labels: ['enhancement'],
+      title: 'Support YAML mirrors',
+      now: () => new Date('2026-12-12T00:00:00Z'),
+    });
+    assert.equal(res.version, '0.73.0');
+
+    const pubspec = readFileSync(path.join(dir, 'mobile/pubspec.yaml'), 'utf8');
+    assert.equal(
+      pubspec,
+      [
+        'name: mobile',
+        '# version: 0.72.0',
+        'version: 0.73.0+20 # flutter build',
+        'dependencies:',
+        '  my_version: 0.72.0',
+        '  dep_pkg: ^0.72.0',
+        '  other: 0.72.01',
+        '',
+      ].join('\n'),
+    );
+
+    const chart = readFileSync(path.join(dir, 'deploy/helm/app/Chart.yaml'), 'utf8');
+    assert.equal(
+      chart,
+      [
+        'apiVersion: v2',
+        'name: app',
+        'version: 0.1.0',
+        '# appVersion: "0.72.0"',
+        'appVersion: "0.73.0" # app release',
+        '',
+      ].join('\n'),
+    );
+
+    const serviceYml = readFileSync(path.join(dir, 'deploy/service.yml'), 'utf8');
+    assert.equal(serviceYml, "name: svc\r\nversion: '0.73.0+5' # yml single quote\r\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bumpProjectVersion updates multiple declared fields in the same YAML file without overwriting', () => {
+  const dir = makeProject({
+    VERSION: '0.72.0\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+    'AGENTS.md': [
+      '## Versioning',
+      '| File | Field |',
+      '| --- | --- |',
+      '| `deploy/helm/app/Chart.yaml` | `version` |',
+      '| `deploy/helm/app/Chart.yaml` | `appVersion` |',
+    ].join('\n'),
+    'deploy/helm/app/Chart.yaml': 'apiVersion: v2\nname: app\nversion: 0.72.0\nappVersion: "0.72.0"\n',
+  });
+
+  try {
+    const res = bumpProjectVersion({
+      projectRoot: dir,
+      issueNumber: 853,
+      labels: ['enhancement'],
+      title: 'Multi-field Chart bump',
+      now: () => new Date('2026-12-12T00:00:00Z'),
+    });
+    assert.equal(res.version, '0.73.0');
+    assert.deepEqual(res.updatedFiles, ['VERSION', 'CHANGELOG.md', 'deploy/helm/app/Chart.yaml']);
+    assert.equal(
+      readFileSync(path.join(dir, 'deploy/helm/app/Chart.yaml'), 'utf8'),
+      'apiVersion: v2\nname: app\nversion: 0.73.0\nappVersion: "0.73.0"\n',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('YAML mirror updates fail closed with mirror_mismatch on empty field, boundary violations, missing keys, and duplicates', () => {
+  const emptyFieldDir = makeProject({
+    VERSION: '0.72.0\n',
+    'AGENTS.md': '## Versioning\n| File | Field |\n| --- | --- |\n| `pubspec.yaml` | `` |\n',
+    'pubspec.yaml': 'version: 0.72.0\n',
+  });
+  try {
+    assert.throws(
+      () => bumpProjectVersion({ projectRoot: emptyFieldDir, issueNumber: 853, labels: ['enhancement'] }),
+      (err) => err.reasonCode === 'mirror_mismatch',
+    );
+  } finally {
+    rmSync(emptyFieldDir, { recursive: true, force: true });
+  }
+  const badContents = [
+    ['prefix collision', 'version: 0.72.01\n'],
+    ['prerelease suffix', 'version: 0.72.0-beta.1\n'],
+    ['non-digit build suffix', 'version: 0.72.0+abc\n'],
+    ['unspaced comment', 'version: 0.72.0#notcomment\n'],
+    ['mismatched quotes', 'version: "0.72.0\'\n'],
+    ['missing key (comment only)', '# version: 0.72.0\n'],
+    ['duplicate matching keys', 'version: 0.72.0\n  version: 0.72.0\n'],
+  ];
+
+  for (const [label, yamlContent] of badContents) {
+    const dir = makeProject({
+      VERSION: '0.72.0\n',
+      'AGENTS.md': '## Versioning\n| File | Field |\n| --- | --- |\n| `pubspec.yaml` | `version` |\n',
+      'pubspec.yaml': yamlContent,
+    });
+    try {
+      assert.throws(
+        () => bumpProjectVersion({ projectRoot: dir, issueNumber: 853, labels: ['enhancement'] }),
+        (err) => err.reasonCode === 'mirror_mismatch',
+        `Expected mirror_mismatch for ${label}`,
+      );
+      assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '0.72.0\n');
+      assert.equal(readFileSync(path.join(dir, 'pubspec.yaml'), 'utf8'), yamlContent);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
