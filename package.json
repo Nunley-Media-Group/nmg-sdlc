@@ -1,6 +1,6 @@
 {
   "name": "nmg-sdlc",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "description": "Harness-agnostic freeflow software delivery plugin for Claude Code, Google Antigravity, and OpenAI Codex.",
   "license": "MIT",
   "type": "module",
