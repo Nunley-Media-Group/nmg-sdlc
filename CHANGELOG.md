@@ -8,6 +8,10 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.2.0] - 2026-12-13
+
+- Add stale-test cleanup sweep to sdlc-deliver (#856)
+
 ## [6.1.0] - 2026-12-12
 
 - Harden versioning mirror detection, YAML support, and onboarding drift checks (#853)
