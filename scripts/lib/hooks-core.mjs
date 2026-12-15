@@ -436,8 +436,11 @@ export function getChangedFiles(projectRoot, run = defaultRun, baseRef = null) {
 
 export function defaultHasBinary(name, { run = defaultRun, platform = process.platform, env = process.env } = {}) {
   const normPlatform = normalizePlatform(platform);
-  const cmd = normPlatform === 'win32' ? 'where' : 'which';
-  const res = run(cmd, [name], { env });
+  if (normPlatform === 'win32') {
+    const res = run('where', [name], { env });
+    return res?.status === 0;
+  }
+  const res = run('sh', ['-c', 'command -v "$1" >/dev/null 2>&1', '_', name], { env });
   return res?.status === 0;
 }
 

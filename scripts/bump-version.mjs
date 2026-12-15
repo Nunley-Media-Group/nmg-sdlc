@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { defaultRun, isCliEntry } from './lib/github-rest.mjs';
@@ -515,6 +515,26 @@ export function bumpProjectVersion({
       }
     }
 
+    const rollbackSnapshots = [
+      { filePath: versionPath, existed: true, content: readFileSync(versionPath, 'utf8') },
+      { filePath: changelogPath, existed: existsSync(changelogPath), content: changelogRaw },
+      ...[...stagedUpdates.keys()].map((fullPath) => ({
+        filePath: fullPath,
+        existed: true,
+        content: readFileSync(fullPath, 'utf8'),
+      })),
+    ];
+
+    const rollbackVersionWrites = () => {
+      for (const snap of rollbackSnapshots) {
+        if (snap.existed) {
+          writeFileSync(snap.filePath, snap.content);
+        } else if (existsSync(snap.filePath)) {
+          unlinkSync(snap.filePath);
+        }
+      }
+    };
+
     writeFileSync(versionPath, `${nextVersion}\n`);
     for (const [fullPath, content] of stagedUpdates) {
       writeFileSync(fullPath, content);
@@ -522,17 +542,23 @@ export function bumpProjectVersion({
     writeFileSync(changelogPath, nextChangelog);
 
     if (!skipHooks && hooksConfig?.hooks?.['after:version']?.length) {
-      afterVersionHook = runHooks({
-        projectRoot,
-        event: 'after:version',
-        run,
-        env,
-        platform,
-        now,
-        hasBinary,
-        extraEnv: hookEnv,
-      });
+      try {
+        afterVersionHook = runHooks({
+          projectRoot,
+          event: 'after:version',
+          run,
+          env,
+          platform,
+          now,
+          hasBinary,
+          extraEnv: hookEnv,
+        });
+      } catch (error) {
+        rollbackVersionWrites();
+        throw error;
+      }
       if (!afterVersionHook.ok) {
+        rollbackVersionWrites();
         throw new VersionBumpError(
           'after_version_hook_failed',
           `after:version hook failed (${afterVersionHook.status}): ${afterVersionHook.diagnostics.map((d) => d.remediation || d.id).join('; ')}`,

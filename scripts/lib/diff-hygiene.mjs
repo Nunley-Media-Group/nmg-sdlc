@@ -112,6 +112,8 @@ function collectDiffInputs(projectRoot, baseRef, run) {
   const diffCommands = [];
   if (baseRef) {
     diffCommands.push(['diff', '-U0', `${baseRef}...HEAD`]);
+  } else {
+    diffCommands.push(['diff-tree', '-p', '-U0', '--root', 'HEAD']);
   }
   diffCommands.push(['diff', '-U0']);
   diffCommands.push(['diff', '-U0', '--cached']);

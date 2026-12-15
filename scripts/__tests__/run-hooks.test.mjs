@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  defaultHasBinary,
   isDocsAndAssetsOnlyDiff,
   isReviewStampValid,
   matchGlob,
@@ -332,6 +333,20 @@ test('recordReviewStamp binds to HEAD and invalidates on post-review code change
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('defaultHasBinary uses POSIX command -v and win32 where cleanly', () => {
+  const seen = [];
+  const run = (cmd, args) => {
+    seen.push({ cmd, args });
+    return { status: args.includes('node') ? 0 : 1, stdout: '', stderr: '' };
+  };
+  assert.equal(defaultHasBinary('node', { run, platform: 'linux' }), true);
+  assert.equal(defaultHasBinary('missing', { run, platform: 'linux' }), false);
+  assert.equal(defaultHasBinary('node', { run, platform: 'win32' }), true);
+  assert.equal(seen[0].cmd, 'sh');
+  assert.equal(seen[0].args[0], '-c');
+  assert.equal(seen[2].cmd, 'where');
 });
 
 test('runCli rejects invalid event or malformed hooks JSON with exit 2', () => {

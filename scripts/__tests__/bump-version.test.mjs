@@ -513,6 +513,15 @@ test('bumpProjectVersion chains before:version and after:version hooks, honors -
     );
     assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '1.0.0\n');
 
+    // Failing after:version rolls back VERSION, package.json, and CHANGELOG.md
+    assert.throws(
+      () => bumpProjectVersion({ projectRoot: dir, issueNumber: 858, labels: ['enhancement'], run: makeRun({ failAfter: true }) }),
+      (err) => err.reasonCode === 'after_version_hook_failed',
+    );
+    assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '1.0.0\n');
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version, '1.0.0');
+    assert.equal(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), '# Changelog\n\n## [Unreleased]\n');
+
     // dryRun and skipHooks do not execute hooks
     eventsSeen.length = 0;
     bumpProjectVersion({ projectRoot: dir, issueNumber: 858, labels: ['enhancement'], dryRun: true, run: makeRun() });

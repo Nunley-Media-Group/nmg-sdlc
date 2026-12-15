@@ -102,7 +102,7 @@ for (const args of [['diff', '--name-only'], ['diff', '--name-only', '--cached']
 const changedFiles = [...changedSet].sort();
 
 const ASSET_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.pdf', '.mp4', '.mov', '.webm', '.mp3', '.wav', '.woff', '.woff2', '.ttf', '.otf']);
-const CODE_EXT = new Set(['.json', '.yaml', '.yml', '.toml', '.xml', '.ini', '.cfg', '.mjs', '.cjs', '.js', '.jsx', '.ts', '.tsx', '.py', '.dart', '.go', '.rs', '.rb', '.sh', '.java', '.kt', '.swift', '.sql']);
+const CODE_EXT = new Set(['.json', '.yaml', '.yml', '.toml', '.xml', '.ini', '.cfg', '.mjs', '.cjs', '.js', '.jsx', '.ts', '.tsx', '.py', '.dart', '.go', '.rs', '.rb', '.sh', '.bash', '.zsh', '.ps1', '.java', '.kt', '.swift', '.c', '.cc', '.cpp', '.h', '.hpp', '.sql']);
 const isDocOrAsset = (file) => {
   const n = normPath(file);
   const base = path.posix.basename(n).toLowerCase();
@@ -110,7 +110,8 @@ const isDocOrAsset = (file) => {
   const ext = path.posix.extname(base);
   if (ASSET_EXT.has(ext)) return true;
   if (CODE_EXT.has(ext)) return false;
-  if (base.startsWith('readme') || base.startsWith('license') || base === 'contributing.md' || base === 'security.md') return true;
+  if (base.startsWith('readme') && (ext === '.md' || ext === '.mdx' || ext === '')) return true;
+  if (base.startsWith('license') || base === 'contributing.md' || base === 'security.md') return true;
   return (n.startsWith('docs/') || n.includes('/docs/')) && ['.md', '.mdx', '.txt', '.rst', '.adoc'].includes(ext);
 };
 const docsAndAssetsOnly = changedFiles.length > 0 && changedFiles.every(isDocOrAsset);

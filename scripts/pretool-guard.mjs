@@ -16,8 +16,49 @@ import {
 } from './lib/hooks-core.mjs';
 
 const BYPASS_RE = /(?:^|[;\n|&\s])(?:export\s+|env\s+(?:[^\n;|&]*\s+)?)?NMG_SDLC_BYPASS\s*=/;
-const GIT_CMD_RE = /(?:^|[;\n|&]\s*)git(?:\s|$)/;
-const GH_CMD_RE = /(?:^|[;\n|&]\s*)gh(?:\s|$)/;
+const SHELL_SEG_SPLIT_RE = /(?:&&|\|\||;|\n|\|)/;
+const LEADING_ENV_OR_WRAPPER_RE = /^(?:(?:env|command|exec|time|nohup)\b|[A-Za-z_][A-Za-z0-9_]*=[^\s]*)\s+/;
+
+export function stripQuotedStrings(command) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        out += quote;
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function stripSegmentPrefixes(segment) {
+  let current = String(segment ?? '').trim();
+  while (LEADING_ENV_OR_WRAPPER_RE.test(current)) {
+    current = current.replace(LEADING_ENV_OR_WRAPPER_RE, '').trim();
+  }
+  return current;
+}
+
+function hasCommandNamed(unquotedCommand, binaryName) {
+  const re = new RegExp(`^${binaryName}(?:\\s|$)`);
+  return unquotedCommand
+    .split(SHELL_SEG_SPLIT_RE)
+    .some((seg) => re.test(stripSegmentPrefixes(seg)));
+}
 
 export function detectHarness(payload) {
   if (payload && typeof payload === 'object') {
@@ -102,10 +143,11 @@ function hasRepoHooks(repoRoot) {
   );
 }
 
-function isGitCommitOrPushWithBypassFlag(command) {
-  const segments = command.split(/(?:&&|\|\||;|\n|\|)/);
-  for (const seg of segments) {
-    if (!/\bgit\b/.test(seg)) continue;
+function isGitCommitOrPushWithBypassFlag(unquotedCommand) {
+  const segments = unquotedCommand.split(SHELL_SEG_SPLIT_RE);
+  for (const rawSeg of segments) {
+    const seg = stripSegmentPrefixes(rawSeg);
+    if (!/^git(?:\s|$)/.test(seg)) continue;
     const isCommit = /\bcommit\b/.test(seg);
     const isPush = /\bpush\b/.test(seg);
     if (!isCommit && !isPush) continue;
@@ -117,23 +159,27 @@ function isGitCommitOrPushWithBypassFlag(command) {
   return false;
 }
 
-function classifyGhPrAction(command) {
-  if (/\bgh\s+pr\s+create\b/.test(command)) return 'pr_create';
-  if (/\bgh\s+pr\s+merge\b/.test(command)) return 'pr_merge';
-  if (/\bgh\s+api\b/.test(command)) {
-    if (/\/pulls\/\d+\/merge\b/.test(command)) return 'pr_merge';
-    const isPullsCollection = /\/pulls(?:\s|['"]|$)/.test(command);
-    const isWriteMethod =
-      /(?:--method|-X)\s*=?\s*POST\b/i.test(command) ||
-      /(?:^|\s)(?:-f|-F|--raw-field|--field|--input)(?:\s|=)/.test(command);
-    if (isPullsCollection && isWriteMethod) return 'pr_create';
+function classifyGhPrAction(unquotedCommand) {
+  for (const rawSeg of unquotedCommand.split(SHELL_SEG_SPLIT_RE)) {
+    const seg = stripSegmentPrefixes(rawSeg);
+    if (!/^gh(?:\s|$)/.test(seg)) continue;
+    if (/^gh\s+pr\s+create\b/.test(seg)) return 'pr_create';
+    if (/^gh\s+pr\s+merge\b/.test(seg)) return 'pr_merge';
+    if (/^gh\s+api\b/.test(seg)) {
+      if (/\/pulls\/\d+\/merge\b/.test(seg)) return 'pr_merge';
+      const isPullsCollection = /\/pulls(?:\s|['"]|$)/.test(seg);
+      const isWriteMethod =
+        /(?:--method|-X)\s*=?\s*POST\b/i.test(seg) ||
+        /(?:^|\s)(?:-f|-F|--raw-field|--field|--input)(?:\s|=)/.test(seg);
+      if (isPullsCollection && isWriteMethod) return 'pr_create';
+    }
   }
   return null;
 }
 
-function isDraftPrCreateCommand(command, targetDir, defaultCwd) {
-  if (/\bgh\s+pr\s+create\b/.test(command)) {
-    return /(?:^|\s)(?:--draft|-d)(?:\s|$)/.test(command);
+function isDraftPrCreateCommand(command, unquotedCommand, targetDir, defaultCwd) {
+  if (/\bgh\s+pr\s+create\b/.test(unquotedCommand)) {
+    return /(?:^|\s)(?:--draft|-d)(?:\s|$)/.test(unquotedCommand);
   }
   if (/(?:^|\s)(?:-f|-F|--raw-field|--field)\s*=?\s*draft=true(?:\s|$)/i.test(command)) {
     return true;
@@ -169,6 +215,15 @@ function hasExplicitPathHookMatch(hooksConfig, eventNames, changedFiles) {
   return false;
 }
 
+function hasApplicableBlockingHooks(hooksConfig, eventName, changedFiles, docsOnly) {
+  const entries = hooksConfig?.hooks?.[eventName] ?? [];
+  return entries.some((hook) => {
+    if (hook.type !== 'command' || hook.onFail === 'warn') return false;
+    if (hook.paths?.length > 0) return matchesAnyPath(changedFiles, hook.paths);
+    return !docsOnly;
+  });
+}
+
 function checkVersionBumped(repoRoot, run) {
   const versionPath = path.join(repoRoot, 'VERSION');
   if (!existsSync(versionPath)) return { ok: true };
@@ -191,10 +246,11 @@ export function evaluatePreToolUse(payload, { run = defaultRun } = {}) {
   const command = extractCommand(payload).trim();
   if (!command) return { decision: 'allow' };
 
-  const hasBypass = BYPASS_RE.test(command);
-  const maybeGit = GIT_CMD_RE.test(command);
-  const maybeGh = GH_CMD_RE.test(command);
-  const prAction = maybeGh ? classifyGhPrAction(command) : null;
+  const unquotedCommand = stripQuotedStrings(command);
+  const hasBypass = BYPASS_RE.test(unquotedCommand);
+  const maybeGit = hasCommandNamed(unquotedCommand, 'git');
+  const maybeGh = hasCommandNamed(unquotedCommand, 'gh');
+  const prAction = maybeGh ? classifyGhPrAction(unquotedCommand) : null;
 
   if (!hasBypass && !maybeGit && !prAction) {
     return { decision: 'allow' };
@@ -218,7 +274,7 @@ export function evaluatePreToolUse(payload, { run = defaultRun } = {}) {
     };
   }
 
-  if (maybeGit && hasRepoHooks(repoRoot) && isGitCommitOrPushWithBypassFlag(command)) {
+  if (maybeGit && hasRepoHooks(repoRoot) && isGitCommitOrPushWithBypassFlag(unquotedCommand)) {
     return {
       decision: 'deny',
       reason:
@@ -230,7 +286,7 @@ export function evaluatePreToolUse(payload, { run = defaultRun } = {}) {
     return { decision: 'allow' };
   }
 
-  if (prAction === 'pr_create' && isDraftPrCreateCommand(command, targetDir, defaultCwd)) {
+  if (prAction === 'pr_create' && isDraftPrCreateCommand(command, unquotedCommand, targetDir, defaultCwd)) {
     return { decision: 'allow' };
   }
 
@@ -256,20 +312,40 @@ export function evaluatePreToolUse(payload, { run = defaultRun } = {}) {
       return { decision: 'allow' };
     }
 
-    const candidates = ['before:pr', 'pre-push']
-      .map((ev) => ({ ev, entry: stamp.events?.[ev] }))
-      .filter((item) => item.entry && isEventStampFresh(repoRoot, item.entry, { stamp, run }));
-
-    const runnableOrUnrunnableOk = candidates.some(
-      (item) => item.entry.status === 'passed' || item.entry.status === 'unrunnable',
+    const createEvents = ['before:pr', 'pre-push'];
+    const freshByEvent = new Map(
+      createEvents
+        .map((ev) => [ev, stamp.events?.[ev]])
+        .filter(([, entry]) => entry && isEventStampFresh(repoRoot, entry, { stamp, run })),
     );
-    if (!runnableOrUnrunnableOk) {
-      const failedEntry = candidates.find((item) => item.entry.status === 'failed');
+
+    const failedEntry = [...freshByEvent.entries()].find(([, entry]) => entry.status === 'failed');
+    if (failedEntry) {
       return {
         decision: 'deny',
-        reason: failedEntry
-          ? `Cannot create ready-for-review PR: "${failedEntry.ev}" hook failed at HEAD. Fix failures and re-run run-hooks.mjs --hook before:pr (or open a Draft PR).`
-          : 'Cannot create ready-for-review PR: missing or stale hook stamp for HEAD. Run run-hooks.mjs --hook before:pr (or open a Draft PR).',
+        reason: `Cannot create ready-for-review PR: "${failedEntry[0]}" hook failed at HEAD. Fix failures and re-run run-hooks.mjs --hook ${failedEntry[0]} (or open a Draft PR).`,
+      };
+    }
+
+    for (const requiredEv of createEvents) {
+      if (!hasApplicableBlockingHooks(hooksConfig, requiredEv, changedFiles, docsOnly)) continue;
+      const entry = freshByEvent.get(requiredEv);
+      if (!entry || (entry.status !== 'passed' && entry.status !== 'unrunnable')) {
+        return {
+          decision: 'deny',
+          reason: `Cannot create ready-for-review PR: missing or stale "${requiredEv}" hook stamp for HEAD. Run run-hooks.mjs --hook ${requiredEv} (or open a Draft PR).`,
+        };
+      }
+    }
+
+    const anyOk = [...freshByEvent.values()].some(
+      (entry) => entry.status === 'passed' || entry.status === 'unrunnable',
+    );
+    if (!anyOk) {
+      return {
+        decision: 'deny',
+        reason:
+          'Cannot create ready-for-review PR: missing or stale hook stamp for HEAD. Run run-hooks.mjs --hook before:pr (or open a Draft PR).',
       };
     }
     return { decision: 'allow' };
@@ -282,19 +358,43 @@ export function evaluatePreToolUse(payload, { run = defaultRun } = {}) {
     changedFiles,
   );
   if (!docsOnly || hasMergePathHook) {
-    const mergeCandidates = ['before:merge', 'before:pr', 'pre-push']
-      .map((ev) => ({ ev, entry: stamp.events?.[ev] }))
-      .filter((item) => item.entry && isEventStampFresh(repoRoot, item.entry, { stamp, run }));
+    const mergeEvents = ['before:merge', 'before:pr', 'pre-push'];
+    const freshByEvent = new Map(
+      mergeEvents
+        .map((ev) => [ev, stamp.events?.[ev]])
+        .filter(([, entry]) => entry && isEventStampFresh(repoRoot, entry, { stamp, run })),
+    );
 
-    const passed = mergeCandidates.some((item) => item.entry.status === 'passed');
-    if (!passed) {
-      const unrunnable = mergeCandidates.find((item) => item.entry.status === 'unrunnable');
-      if (unrunnable) {
+    const failedEntry = [...freshByEvent.entries()].find(([, entry]) => entry.status === 'failed');
+    if (failedEntry) {
+      return {
+        decision: 'deny',
+        reason: `Cannot merge PR: "${failedEntry[0]}" hook failed at current HEAD. Fix failures and re-run run-hooks.mjs --hook ${failedEntry[0]}.`,
+      };
+    }
+
+    const unrunnableEntry = [...freshByEvent.entries()].find(([, entry]) => entry.status === 'unrunnable');
+    if (unrunnableEntry) {
+      const [evName, entry] = unrunnableEntry;
+      return {
+        decision: 'deny',
+        reason: `Cannot merge PR: platform-mismatched hooks (${(entry.unrunnableHooks ?? []).join(', ') || evName}) are unrunnable on this host. Verify on a supported OS before merging.`,
+      };
+    }
+
+    for (const requiredEv of mergeEvents) {
+      if (!hasApplicableBlockingHooks(hooksConfig, requiredEv, changedFiles, docsOnly)) continue;
+      const entry = freshByEvent.get(requiredEv);
+      if (!entry || entry.status !== 'passed') {
         return {
           decision: 'deny',
-          reason: `Cannot merge PR: platform-mismatched hooks (${(unrunnable.entry.unrunnableHooks ?? []).join(', ') || unrunnable.ev}) are unrunnable on this host. Verify on a supported OS before merging.`,
+          reason: `Cannot merge PR: missing or stale "${requiredEv}" hook stamp for current HEAD. Run run-hooks.mjs --hook ${requiredEv} first.`,
         };
       }
+    }
+
+    const anyPassed = [...freshByEvent.values()].some((entry) => entry.status === 'passed');
+    if (!anyPassed) {
       return {
         decision: 'deny',
         reason:

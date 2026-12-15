@@ -240,6 +240,99 @@ test('evaluatePreToolUse gates ready PR create (allowing unrunnable) and PR merg
       { run: mergeOkRun },
     );
     assert.equal(mergeOk.decision, 'allow');
+
+    // Passing before:pr must NOT mask unrunnable/failed/missing before:merge
+    writeFileSync(
+      path.join(dir, '.agents/sdlc-hooks.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        hooks: {
+          'before:merge': [{ id: 'release-check', type: 'command', command: 'echo check', onFail: 'block' }],
+        },
+      }),
+    );
+    const mergeMissingHook = evaluatePreToolUse(
+      { tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir },
+      { run: mergeOkRun },
+    );
+    assert.equal(mergeMissingHook.decision, 'deny');
+    assert.match(mergeMissingHook.reason, /before:merge/);
+
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        events: {
+          'before:pr': { head: 'head111', status: 'passed', exitCode: 0 },
+          'before:merge': { head: 'head111', status: 'unrunnable', exitCode: 3, unrunnableHooks: ['release-check'] },
+        },
+        review: {
+          verdict: 'PASS',
+          head: 'head000',
+          versionBump: { baseHead: 'head000', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
+        },
+      }),
+    );
+    const mergeMaskedUnrunnable = evaluatePreToolUse(
+      { tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir },
+      { run: mergeOkRun },
+    );
+    assert.equal(mergeMaskedUnrunnable.decision, 'deny');
+    assert.match(mergeMaskedUnrunnable.reason, /unrunnable/i);
+
+    // Passing pre-push must NOT mask failed before:pr on ready PR create
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        events: {
+          'pre-push': { head: 'head111', status: 'passed', exitCode: 0 },
+          'before:pr': { head: 'head111', status: 'failed', exitCode: 1 },
+        },
+      }),
+    );
+    const createMaskedFail = evaluatePreToolUse(
+      { tool_input: { command: 'gh pr create --title "Feat"' }, cwd: dir },
+      { run: mergeOkRun },
+    );
+    assert.equal(createMaskedFail.decision, 'deny');
+    assert.match(createMaskedFail.reason, /before:pr.*failed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quoted strings', () => {
+  const dir = makeProject({
+    'AGENTS.md': '# Repo\n',
+    'REVIEW.md': '# Review\n',
+    '.agents/sdlc-hooks.json': '{"schemaVersion":1,"hooks":{}}',
+    '.githooks/pre-push': '#!/usr/bin/env sh\n',
+  });
+  try {
+    const run = makeGitRun(dir);
+    for (const cmd of [
+      'GH_TOKEN=tok gh pr merge 10 --squash',
+      'GIT_EDITOR=true git commit --no-verify -m "msg"',
+      'env git push --no-verify origin main',
+      'env FOO=1 NMG_SDLC_BYPASS=1 git push origin main',
+    ]) {
+      const verdict = evaluatePreToolUse(
+        { tool_input: { command: cmd }, cwd: dir },
+        { run },
+      );
+      assert.equal(verdict.decision, 'deny', `Expected deny for "${cmd}"`);
+    }
+
+    for (const cmd of [
+      'git commit -m "fix -n flag parsing"',
+      'gh pr create --draft --body "Blocks NMG_SDLC_BYPASS=1 and --no-verify"',
+      'echo "GH_TOKEN=1 gh pr merge 10"',
+    ]) {
+      const verdict = evaluatePreToolUse(
+        { tool_input: { command: cmd }, cwd: dir },
+        { run },
+      );
+      assert.equal(verdict.decision, 'allow', `Expected allow for quoted "${cmd}"`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
