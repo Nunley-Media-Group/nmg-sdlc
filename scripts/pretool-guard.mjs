@@ -16,34 +16,69 @@ import {
 } from './lib/hooks-core.mjs';
 
 const BYPASS_RE = /(?:^|[;\n|&\s])(?:export\s+|env\s+(?:[^\n;|&]*\s+)?)?NMG_SDLC_BYPASS\s*=/;
-const SHELL_SEG_SPLIT_RE = /(?:&&|\|\||;|\n|\|)/;
 const LEADING_ENV_OR_WRAPPER_RE =
   /^(?:(?:env(?:\s+(?:-i|-u\s+\S+))*|command(?:\s+-[pvV]+)*|exec|time|nohup)\b|[A-Za-z_][A-Za-z0-9_]*=[^\s]*)\s+/;
 
-export function stripQuotedStrings(command) {
-  let out = '';
+export function splitShellSegments(command) {
+  const segments = [];
+  let raw = '';
+  let unquoted = '';
   let quote = null;
+
+  const pushSegment = () => {
+    if (raw.trim() || unquoted.trim()) {
+      segments.push({ raw, unquoted });
+    }
+    raw = '';
+    unquoted = '';
+  };
+
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
     if (quote) {
+      raw += ch;
       if (ch === '\\' && quote === '"' && i + 1 < command.length) {
+        raw += command[i + 1];
         i += 1;
         continue;
       }
       if (ch === quote) {
-        out += quote;
+        unquoted += quote;
         quote = null;
       }
       continue;
     }
+
     if (ch === '"' || ch === "'") {
       quote = ch;
-      out += ch;
+      raw += ch;
+      unquoted += ch;
       continue;
     }
-    out += ch;
+
+    const two = command.slice(i, i + 2);
+    if (two === '&&' || two === '||') {
+      pushSegment();
+      i += 1;
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '|') {
+      pushSegment();
+      continue;
+    }
+
+    raw += ch;
+    unquoted += ch;
   }
-  return out;
+
+  pushSegment();
+  return segments;
+}
+
+export function stripQuotedStrings(command) {
+  return splitShellSegments(command)
+    .map((s) => s.unquoted)
+    .join('; ');
 }
 
 function stripSegmentPrefixes(segment) {
@@ -54,11 +89,9 @@ function stripSegmentPrefixes(segment) {
   return current;
 }
 
-function hasCommandNamed(unquotedCommand, binaryName) {
+function hasCommandNamed(segments, binaryName) {
   const re = new RegExp(`^${binaryName}(?:\\s|$)`);
-  return unquotedCommand
-    .split(SHELL_SEG_SPLIT_RE)
-    .some((seg) => re.test(stripSegmentPrefixes(seg)));
+  return segments.some(({ unquoted }) => re.test(stripSegmentPrefixes(unquoted)));
 }
 
 export function detectHarness(payload) {
@@ -144,10 +177,9 @@ function hasRepoHooks(repoRoot) {
   );
 }
 
-function isGitCommitOrPushWithBypassFlag(unquotedCommand) {
-  const segments = unquotedCommand.split(SHELL_SEG_SPLIT_RE);
-  for (const rawSeg of segments) {
-    const seg = stripSegmentPrefixes(rawSeg);
+function isGitCommitOrPushWithBypassFlag(segments) {
+  for (const { unquoted } of segments) {
+    const seg = stripSegmentPrefixes(unquoted);
     if (!/^git(?:\s|$)/.test(seg)) continue;
     const isCommit = /\bcommit\b/.test(seg);
     const isPush = /\bpush\b/.test(seg);
@@ -165,7 +197,7 @@ function isSegmentDraftPrCreate(rawSeg, unquotedSeg, targetDir, defaultCwd) {
   if (/^gh\s+pr\s+create\b/.test(seg)) {
     return /(?:^|\s)(?:--draft|-d)(?:\s|$)/.test(seg);
   }
-  if (/(?:^|\s)(?:-f|-F|--raw-field|--field)\s*=?\s*draft=true(?:\s|$)/i.test(rawSeg)) {
+  if (/(?:^|\s)(?:-f|-F|--raw-field|--field)\s*=?\s*["']?draft=true["']?(?:\s|$)/i.test(rawSeg)) {
     return true;
   }
   const inputMatch = /--input\s*=?\s*("[^"]+"|'[^']+'|\S+)/.exec(rawSeg);
@@ -187,16 +219,13 @@ function isSegmentDraftPrCreate(rawSeg, unquotedSeg, targetDir, defaultCwd) {
   return false;
 }
 
-function classifyGhPrActions(command, unquotedCommand, targetDir, defaultCwd) {
-  const rawSegments = command.split(SHELL_SEG_SPLIT_RE);
-  const unquotedSegments = unquotedCommand.split(SHELL_SEG_SPLIT_RE);
+function classifyGhPrActions(segments, targetDir, defaultCwd) {
   let hasMerge = false;
   let hasReadyCreate = false;
   let hasDraftCreate = false;
 
-  for (let i = 0; i < unquotedSegments.length; i += 1) {
-    const seg = stripSegmentPrefixes(unquotedSegments[i]);
-    const rawSeg = rawSegments[i] ?? '';
+  for (const { raw: rawSeg, unquoted: unquotedSeg } of segments) {
+    const seg = stripSegmentPrefixes(unquotedSeg);
     if (!/^gh(?:\s|$)/.test(seg)) continue;
 
     if (/^gh\s+pr\s+merge\b/.test(seg) || (/^gh\s+api\b/.test(seg) && /\/pulls\/\d+\/merge\b/.test(seg))) {
@@ -270,12 +299,12 @@ export function evaluatePreToolUse(payload, { run = defaultRun } = {}) {
   );
   const targetDir = extractTargetDirectory(command, defaultCwd);
 
-  const unquotedCommand = stripQuotedStrings(command);
-  const hasBypass = BYPASS_RE.test(unquotedCommand);
-  const maybeGit = hasCommandNamed(unquotedCommand, 'git');
-  const maybeGh = hasCommandNamed(unquotedCommand, 'gh');
+  const segments = splitShellSegments(command);
+  const hasBypass = segments.some(({ unquoted }) => BYPASS_RE.test(unquoted));
+  const maybeGit = hasCommandNamed(segments, 'git');
+  const maybeGh = hasCommandNamed(segments, 'gh');
   const prActions = maybeGh
-    ? classifyGhPrActions(command, unquotedCommand, targetDir, defaultCwd)
+    ? classifyGhPrActions(segments, targetDir, defaultCwd)
     : { hasMerge: false, hasReadyCreate: false, hasDraftCreate: false };
 
   if (!hasBypass && !maybeGit && !prActions.hasMerge && !prActions.hasReadyCreate) {
@@ -296,7 +325,7 @@ export function evaluatePreToolUse(payload, { run = defaultRun } = {}) {
     };
   }
 
-  if (maybeGit && hasRepoHooks(repoRoot) && isGitCommitOrPushWithBypassFlag(unquotedCommand)) {
+  if (maybeGit && hasRepoHooks(repoRoot) && isGitCommitOrPushWithBypassFlag(segments)) {
     return {
       decision: 'deny',
       reason:

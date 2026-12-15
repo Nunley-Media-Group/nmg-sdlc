@@ -67,9 +67,22 @@ export function parseUnifiedDiff(diffText) {
   const fileStats = new Map();
   let currentFile = null;
   let newLineNum = 0;
+  let inFileHeader = false;
 
   for (const line of String(diffText ?? '').split(/\r?\n/)) {
-    if (line.startsWith('+++ ')) {
+    if (line.startsWith('diff --git ')) {
+      inFileHeader = true;
+      currentFile = null;
+      continue;
+    }
+
+    if (line.startsWith('--- ')) {
+      inFileHeader = true;
+      continue;
+    }
+
+    if (inFileHeader && line.startsWith('+++ ')) {
+      inFileHeader = false;
       const rawPath = line.slice(4).trim();
       if (rawPath === '/dev/null') {
         currentFile = null;
@@ -82,15 +95,14 @@ export function parseUnifiedDiff(diffText) {
       continue;
     }
 
-    if (line.startsWith('--- ')) continue;
-
     if (line.startsWith('@@ ')) {
+      inFileHeader = false;
       const hunkMatch = /\+(\d+)(?:,\d+)?/.exec(line);
       newLineNum = hunkMatch ? Number(hunkMatch[1]) : 1;
       continue;
     }
 
-    if (!currentFile) continue;
+    if (inFileHeader || !currentFile) continue;
 
     if (line.startsWith('+')) {
       const stats = fileStats.get(currentFile);

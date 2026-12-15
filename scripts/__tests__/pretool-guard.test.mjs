@@ -318,6 +318,7 @@ test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quote
       'env FOO=1 NMG_SDLC_BYPASS=1 git push origin main',
       'gh pr create --draft --title "WIP" && gh pr merge 10 --squash',
       'gh pr create --title "Ready" && echo -d',
+      'gh pr create --draft --body "notes; -F draft=true" && gh api repos/o/r/pulls --method POST -f title="Ready"',
     ]) {
       const verdict = evaluatePreToolUse(
         { tool_input: { command: cmd }, cwd: dir },
@@ -329,6 +330,7 @@ test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quote
     for (const cmd of [
       'git commit -m "fix -n flag parsing"',
       'gh pr create --draft --body "Blocks NMG_SDLC_BYPASS=1 and --no-verify"',
+      'gh api repos/o/r/pulls --method POST -f title="WIP" -f body="a | b\nc ; d" -F "draft=true"',
       'echo "GH_TOKEN=1 gh pr merge 10"',
     ]) {
       const verdict = evaluatePreToolUse(
