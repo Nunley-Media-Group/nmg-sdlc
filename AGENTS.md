@@ -13,7 +13,7 @@ Harness-agnostic SDLC plugin (`plugin.json`, `.claude-plugin/plugin.json`, `.cod
 
 - Manifest & skill check: `node scripts/validate-plugin.mjs`
 - Unit tests: `node --test scripts/__tests__/*.test.mjs`
-- Diff hygiene & hooks: `node scripts/run-hooks.mjs --project . --hook verify:tier1`
+- Repo hooks & pre-push: Deterministic hooks live in `.agents/sdlc-hooks.json` and run via `node scripts/run-hooks.mjs --project . --hook verify:tier1` (plus `after:version` and `pre-push`), enforced locally by `.githooks/pre-push` (`git config core.hooksPath .githooks`).
 - Keep all scripts zero-dependency ESM (`node >=20`), injecting `cwd`, `run`, `env`, `platform`, `now`, `stdout`, and `stderr` so tests never touch real Git/GitHub state.
 - Keep `gh` calls strictly REST (`gh api`); never call GraphQL or `gh issue create` / `gh repo view` porcelain so Claude Projects 2.0 cloud sessions work identically to local CLI.
 - Keep root `plugin.json` strictly limited to Antigravity's allowlisted keys (`name`, `displayName`, `version`, `description`, `author`, `homepage`, `repository`, `logo`, `suggestedPrompts`, `disabled`).
