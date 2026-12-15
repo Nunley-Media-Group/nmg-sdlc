@@ -306,16 +306,23 @@ test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quote
     'REVIEW.md': '# Review\n',
     '.agents/sdlc-hooks.json': '{"schemaVersion":1,"hooks":{}}',
     '.githooks/pre-push': '#!/usr/bin/env sh\n',
+    'undraft.json': '{"draft":false}\n',
   });
   try {
     const run = makeGitRun(dir);
     for (const cmd of [
       'GH_TOKEN=tok gh pr merge 10 --squash',
+      'GH_TOKEN="tok" gh pr merge 10 --squash',
       'GIT_EDITOR=true git commit --no-verify -m "msg"',
+      'GIT_EDITOR="vim" git commit --no-verify -m "msg"',
+      'git commit "--no-verify" -m "msg"',
+      'git push "--no-verify" origin main',
       'env git push --no-verify origin main',
       'env -i git push --no-verify origin main',
       'git -c core.hookspath=/dev/null push origin main',
       'env FOO=1 NMG_SDLC_BYPASS=1 git push origin main',
+      'NMG_SDLC_BYPASS="1" git push origin main',
+      "env NMG_SDLC_BYPASS='1' git push origin main",
       'gh pr create --draft --title "WIP" && gh pr merge 10 --squash',
       'gh pr create --title "Ready" && echo -d',
       'gh pr create --draft --body "notes; -F draft=true" && gh api repos/o/r/pulls --method POST -f title="Ready"',
@@ -323,6 +330,7 @@ test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quote
       'gh api "repos/o/r/pulls" --method POST -f title="Ready"',
       'gh api repos/o/r/pulls --method POST -f title="Ready" -f body="notes -F draft=true"',
       'gh api repos/o/r/pulls/10 -X PATCH -f draft=false',
+      'gh api repos/o/r/pulls/10 -X PATCH --input undraft.json',
     ]) {
       const verdict = evaluatePreToolUse(
         { tool_input: { command: cmd }, cwd: dir },
@@ -333,8 +341,10 @@ test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quote
 
     for (const cmd of [
       'git commit -m "fix -n flag parsing"',
+      'git commit -m "--no-verify"',
       'gh pr create --draft --body "Blocks NMG_SDLC_BYPASS=1 and --no-verify"',
       'gh api repos/o/r/pulls --method POST -f title="WIP" -f body="a | b\nc ; d" -F "draft=true"',
+      'gh api repos/o/r/pulls --method GET -f state=open',
       'echo "GH_TOKEN=1 gh pr merge 10"',
     ]) {
       const verdict = evaluatePreToolUse(

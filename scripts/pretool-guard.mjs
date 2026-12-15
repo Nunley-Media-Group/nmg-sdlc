@@ -29,7 +29,7 @@ function hasBypassInTokens(tokens) {
   for (let i = 0; i < prefixCount; i += 1) {
     if (/^NMG_SDLC_BYPASS=/.test(tokens[i].value)) return true;
   }
-  if (tokens.some((t) => !t.quoted && /^NMG_SDLC_BYPASS=/.test(t.value))) return true;
+  if (tokens.some((t) => (!t.quoted || t.isEnvAssign) && /^NMG_SDLC_BYPASS=/.test(t.value))) return true;
   return false;
 }
 
@@ -123,6 +123,32 @@ function hasRepoHooks(repoRoot) {
   );
 }
 
+const GIT_NEXT_ARG_FLAGS = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '-m',
+  '--message',
+  '-F',
+  '--file',
+  '--author',
+  '--date',
+  '--cleanup',
+  '--trailer',
+  '--pathspec-from-file',
+  '--fixup',
+  '--squash',
+  '--template',
+  '-t',
+  '--repo',
+  '--receive-pack',
+  '--exec',
+  '-o',
+  '--push-option',
+]);
+
 function isGitCommitOrPushWithBypassFlag(segmentTokensList) {
   for (const tokens of segmentTokensList) {
     const cmdTokens = stripLeadingTokenPrefixes(tokens);
@@ -142,14 +168,28 @@ function isGitCommitOrPushWithBypassFlag(segmentTokensList) {
     }
     if (subcommand !== 'commit' && subcommand !== 'push') continue;
 
+    let afterDoubleDash = false;
     for (let i = 0; i < args.length; i += 1) {
       const tok = args[i];
-      if (tok.quoted) continue;
-      if (tok.value === '--no-verify') return true;
+      if (tok.value === '--') {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (afterDoubleDash) continue;
       if (tok.value === '-c' && args[i + 1]?.value && /^core\.hooksPath=/i.test(args[i + 1].value)) {
         return true;
       }
       if (/^-c\s*core\.hooksPath=/i.test(tok.value)) return true;
+      if (GIT_NEXT_ARG_FLAGS.has(tok.value)) {
+        i += 1;
+        continue;
+      }
+      if (/^-[A-Za-z]*[mFtCo]$/.test(tok.value)) {
+        if (subcommand === 'commit' && /^-[A-Za-z]*n[A-Za-z]*$/.test(tok.value)) return true;
+        i += 1;
+        continue;
+      }
+      if (tok.value === '--no-verify') return true;
       if (subcommand === 'commit' && /^-[A-Za-z]*n[A-Za-z]*$/.test(tok.value)) return true;
       if (subcommand === 'push' && tok.value === '-n') return true;
     }
@@ -230,7 +270,7 @@ function parseGhApiArgs(args) {
   return { endpoint, method, fields, inputFiles };
 }
 
-function hasDraftTrueInput(inputFiles, targetDir, defaultCwd) {
+function readJsonDraftField(inputFiles, targetDir, defaultCwd) {
   for (const rawPath of inputFiles) {
     const candidates = path.isAbsolute(rawPath)
       ? [rawPath]
@@ -239,13 +279,13 @@ function hasDraftTrueInput(inputFiles, targetDir, defaultCwd) {
       if (!existsSync(resolved)) continue;
       try {
         const body = JSON.parse(readFileSync(resolved, 'utf8'));
-        if (body?.draft === true) return true;
+        if (typeof body?.draft === 'boolean') return body.draft;
       } catch {
         // Ignore unparseable payload files
       }
     }
   }
-  return false;
+  return undefined;
 }
 
 function classifyGhPrActions(segmentTokensList, targetDir, defaultCwd) {
@@ -277,10 +317,14 @@ function classifyGhPrActions(segmentTokensList, targetDir, defaultCwd) {
         hasMerge = true;
         continue;
       }
-      if (/\/pulls(?:$|[?#])/.test(endpoint) && (method === 'POST' || fields.length > 0 || inputFiles.length > 0)) {
+      if (
+        /\/pulls(?:$|[?#])/.test(endpoint) &&
+        method !== 'GET' &&
+        (method === 'POST' || (!method && (fields.length > 0 || inputFiles.length > 0)))
+      ) {
         const isDraft =
           fields.some((f) => f.toLowerCase() === 'draft=true') ||
-          hasDraftTrueInput(inputFiles, targetDir, defaultCwd);
+          readJsonDraftField(inputFiles, targetDir, defaultCwd) === true;
         if (isDraft) hasDraftCreate = true;
         else hasReadyCreate = true;
         continue;
@@ -288,7 +332,8 @@ function classifyGhPrActions(segmentTokensList, targetDir, defaultCwd) {
       if (
         /\/pulls\/\d+(?:$|[?#])/.test(endpoint) &&
         method === 'PATCH' &&
-        fields.some((f) => f.toLowerCase() === 'draft=false')
+        (fields.some((f) => f.toLowerCase() === 'draft=false') ||
+          readJsonDraftField(inputFiles, targetDir, defaultCwd) === false)
       ) {
         hasReadyCreate = true;
       }

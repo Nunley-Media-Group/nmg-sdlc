@@ -12,11 +12,11 @@ GIT_DIR=$(git -C "$REPO_ROOT" rev-parse --git-dir 2>/dev/null || echo ".git")
 RUNNER=""
 for candidate in \
   "${NMG_SDLC_PLUGIN_ROOT:-}/scripts/run-hooks.mjs" \
-  "$HOME/.gemini/config/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
+  "${HOME:-}/.gemini/config/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
   "$REPO_ROOT/.agents/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
-  "$HOME/.claude/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
-  "$HOME/.codex/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
-  "$HOME/.agents/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
+  "${HOME:-}/.claude/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
+  "${HOME:-}/.codex/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
+  "${HOME:-}/.agents/plugins/nmg-sdlc/scripts/run-hooks.mjs" \
   "$REPO_ROOT/scripts/run-hooks.mjs"
 do
   if [ -n "$candidate" ] && [ -f "$candidate" ]; then
@@ -25,8 +25,8 @@ do
   fi
 done
 
-if [ -z "$RUNNER" ] && [ -d "$HOME/.claude/plugins/cache" ]; then
-  for cached in "$HOME"/.claude/plugins/cache/*/nmg-sdlc/*/scripts/run-hooks.mjs; do
+if [ -z "$RUNNER" ] && [ -n "${HOME:-}" ] && [ -d "${HOME:-}/.claude/plugins/cache" ]; then
+  for cached in "${HOME:-}"/.claude/plugins/cache/*/nmg-sdlc/*/scripts/run-hooks.mjs; do
     if [ -f "$cached" ]; then
       RUNNER="$cached"
       break

@@ -28,6 +28,13 @@ export function splitShellSegments(command) {
       continue;
     }
 
+    if (ch === '\\' && i + 1 < command.length) {
+      raw += ch + command[i + 1];
+      unquoted += ch + command[i + 1];
+      i += 1;
+      continue;
+    }
+
     if (ch === '"' || ch === "'") {
       quote = ch;
       raw += ch;
@@ -57,17 +64,24 @@ export function splitShellSegments(command) {
 export function tokenizeSegment(rawSegment) {
   const tokens = [];
   let current = '';
+  let unquotedPrefix = '';
+  let sawQuoteOrEscape = false;
   let hasToken = false;
   let quoted = false;
+  let startsQuoted = false;
   let quote = null;
 
   const pushToken = () => {
     if (hasToken) {
-      tokens.push({ value: current, quoted });
+      const isEnvAssign = !startsQuoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(unquotedPrefix);
+      tokens.push({ value: current, quoted, startsQuoted, isEnvAssign });
     }
     current = '';
+    unquotedPrefix = '';
+    sawQuoteOrEscape = false;
     hasToken = false;
     quoted = false;
+    startsQuoted = false;
   };
 
   for (let i = 0; i < rawSegment.length; i += 1) {
@@ -87,6 +101,8 @@ export function tokenizeSegment(rawSegment) {
     }
 
     if (ch === '"' || ch === "'") {
+      if (!hasToken) startsQuoted = true;
+      sawQuoteOrEscape = true;
       quote = ch;
       hasToken = true;
       quoted = true;
@@ -99,6 +115,7 @@ export function tokenizeSegment(rawSegment) {
     }
 
     if (ch === '\\' && i + 1 < rawSegment.length) {
+      sawQuoteOrEscape = true;
       hasToken = true;
       current += rawSegment[i + 1];
       i += 1;
@@ -107,6 +124,9 @@ export function tokenizeSegment(rawSegment) {
 
     hasToken = true;
     current += ch;
+    if (!sawQuoteOrEscape) {
+      unquotedPrefix += ch;
+    }
   }
 
   pushToken();
@@ -117,7 +137,7 @@ export function stripLeadingTokenPrefixes(tokens) {
   let i = 0;
   while (i < tokens.length) {
     const tok = tokens[i];
-    if (!tok.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok.value)) {
+    if (tok.isEnvAssign) {
       i += 1;
       continue;
     }
