@@ -8,6 +8,10 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.3.0] - 2026-12-15
+
+- Add deterministic anti-slop delivery bar, repo lifecycle hooks, and PreToolUse guards (#858)
+
 ## [6.2.0] - 2026-12-13
 
 - Add stale-test cleanup sweep to sdlc-deliver (#856)
