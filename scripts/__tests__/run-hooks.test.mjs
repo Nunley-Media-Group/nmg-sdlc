@@ -1,0 +1,418 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  defaultHasBinary,
+  isDocsAndAssetsOnlyDiff,
+  isReviewStampValid,
+  matchGlob,
+} from '../lib/hooks-core.mjs';
+import { getHookStatus, recordReviewStamp, runCli, runHooks } from '../run-hooks.mjs';
+
+function makeProject(files = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'nmg-hooks-'));
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+  return dir;
+}
+
+function createFakeGitRun({
+  head = 'abc1111',
+  baseRef = 'origin/main',
+  gitDir = '.git',
+  changedFiles = ['src/app.js'],
+  dirtyFiles = [],
+  diffText = '',
+  postReviewDiff = null,
+  commandRunner = null,
+} = {}) {
+  const calls = [];
+  const run = (cmd, args, opts = {}) => {
+    calls.push({ cmd, args, opts });
+    if (cmd === 'git') {
+      if (args[0] === 'rev-parse' && args[1] === '--git-dir') {
+        return { status: 0, stdout: `${gitDir}\n`, stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') {
+        return { status: 0, stdout: `${head}\n`, stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === '--verify') {
+        return args[3] === baseRef ? { status: 0, stdout: 'base000\n', stderr: '' } : { status: 1, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '--name-only' && args[2] === `${baseRef}...HEAD`) {
+        return { status: 0, stdout: `${changedFiles.join('\n')}\n`, stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '--name-only' && args.length === 4 && postReviewDiff !== null) {
+        return { status: 0, stdout: `${postReviewDiff.join('\n')}\n`, stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '-U0' && args[2] === `${baseRef}...HEAD`) {
+        return { status: 0, stdout: diffText, stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '-U0') {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '--name-only') {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'ls-files') {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'status' && args[1] === '--porcelain') {
+        return { status: 0, stdout: dirtyFiles.map((f) => ` M ${f}`).join('\n'), stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    if (commandRunner) {
+      return commandRunner(cmd, args, opts);
+    }
+    return { status: 0, stdout: 'ok\n', stderr: '' };
+  };
+  return { run, calls };
+}
+
+test('matchGlob and isDocsAndAssetsOnlyDiff handle exclusions and globs accurately', () => {
+  assert.equal(matchGlob('mobile/lib/main.dart', 'mobile/**'), true);
+  assert.equal(matchGlob('docs/guide.md', 'docs/**'), true);
+  assert.equal(matchGlob('web/src/index.ts', '**/*.{ts,tsx}'), true);
+  assert.equal(matchGlob('web/src/index.css', '**/*.{ts,tsx}'), false);
+
+  assert.equal(isDocsAndAssetsOnlyDiff(['README.md', 'docs/arch.md', 'assets/logo.png', 'docs/spec.pdf']), true);
+  assert.equal(isDocsAndAssetsOnlyDiff(['README.md', 'CHANGELOG.md']), false);
+  assert.equal(isDocsAndAssetsOnlyDiff(['README.md', 'assets/whats_new.json']), false);
+  assert.equal(isDocsAndAssetsOnlyDiff(['docs/whats_new.md']), false);
+  assert.equal(isDocsAndAssetsOnlyDiff(['docs/config.json']), false);
+  assert.equal(isDocsAndAssetsOnlyDiff(['VERSION']), false);
+  assert.equal(isDocsAndAssetsOnlyDiff([]), false);
+});
+
+test('runHooks runs built-in diff hygiene FIRST and catches skipped tests, blind suppressions, bloat, and secrets', () => {
+  const skippedCall = ['it', '.skip("broken", () => {})'].join('');
+  const blindSuppress = ['// ', 'eslint', '-disable-next-line'].join('');
+  const justifiedSuppress = ['// ', 'eslint', '-disable-next-line no-console -- CLI logger output'].join('');
+  const fakeAwsKey = ['AK', 'IA', 'IOSFODNN7TEST123'].join('');
+  const bloatedLines = Array.from({ length: 810 }, (_, idx) => `export const line${idx} = ${idx};`).join('\n');
+
+  const diffText = [
+    'diff --git a/src/feature.test.js b/src/feature.test.js',
+    '+++ b/src/feature.test.js',
+    '@@ -1,0 +1,1 @@',
+    `+${skippedCall}`,
+    'diff --git a/src/service.js b/src/service.js',
+    '+++ b/src/service.js',
+    '@@ -1,0 +1,4 @@',
+    `+${blindSuppress}`,
+    `+${justifiedSuppress}`,
+    `+const key = "${fakeAwsKey}";`,
+    '+const ok = 1;',
+  ].join('\n');
+
+  const dir = makeProject({
+    'src/service.js': `${bloatedLines}\n`,
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      schemaVersion: 1,
+      hooks: {
+        'verify:tier1': [
+          { id: 'repo-lint', type: 'command', command: 'echo lint', onFail: 'block' },
+        ],
+      },
+    }),
+  });
+
+  try {
+    const order = [];
+    const { run } = createFakeGitRun({
+      changedFiles: ['src/feature.test.js', 'src/service.js'],
+      diffText,
+      commandRunner: (_cmd, args) => {
+        order.push(args.join(' '));
+        return { status: 0, stdout: 'lint ok', stderr: '' };
+      },
+    });
+
+    const result = runHooks({ projectRoot: dir, event: 'verify:tier1', run });
+    assert.equal(result.ok, false);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, 'failed');
+
+    // Built-in checks appear BEFORE repo hooks
+    assert.equal(result.results[0].id, 'builtin:skipped-tests');
+    assert.equal(result.results[0].status, 'failed');
+    assert.equal(result.results[1].id, 'builtin:blind-suppressions');
+    assert.equal(result.results[1].status, 'failed');
+    assert.equal(result.results[1].findings.length, 1); // justified suppression was NOT flagged
+    assert.equal(result.results[2].id, 'builtin:file-bloat');
+    assert.equal(result.results[2].status, 'failed');
+    assert.equal(result.results[3].id, 'builtin:hardcoded-secrets');
+    assert.equal(result.results[3].status, 'failed');
+    assert.equal(result.results[4].id, 'repo-lint');
+    assert.equal(result.results[4].status, 'passed');
+    assert.equal(order.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runHooks honors builtins opt-out (false and selective disable array)', () => {
+  const skippedCall = ['it', '.skip("x", () => {})'].join('');
+  const blindSuppress = ['// @ts', '-ignore'].join('');
+  const diffText = [
+    'diff --git a/src/a.test.ts b/src/a.test.ts',
+    '+++ b/src/a.test.ts',
+    '@@ -1,0 +1,2 @@',
+    `+${skippedCall}`,
+    `+${blindSuppress}`,
+  ].join('\n');
+
+  const disabledAllDir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({ builtins: false, hooks: {} }),
+  });
+  const disabledPartialDir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      builtins: { disable: ['skipped-tests', 'blind-suppressions'] },
+      hooks: {},
+    }),
+  });
+
+  try {
+    const { run } = createFakeGitRun({ changedFiles: ['src/a.test.ts'], diffText });
+    const allRes = runHooks({ projectRoot: disabledAllDir, event: 'before:pr', run });
+    assert.equal(allRes.ok, true);
+    assert.equal(allRes.results[0].reason, 'builtins_disabled');
+
+    const partialRes = runHooks({ projectRoot: disabledPartialDir, event: 'before:pr', run });
+    assert.equal(partialRes.ok, true);
+    assert.equal(partialRes.results.find((r) => r.id === 'builtin:skipped-tests').status, 'skipped');
+    assert.equal(partialRes.results.find((r) => r.id === 'builtin:blind-suppressions').status, 'skipped');
+  } finally {
+    rmSync(disabledAllDir, { recursive: true, force: true });
+    rmSync(disabledPartialDir, { recursive: true, force: true });
+  }
+});
+
+test('runHooks filters paths, emits instructions, fails hard on missing requires, and returns exit 3 on platform mismatch', () => {
+  const dir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      schemaVersion: 1,
+      hooks: {
+        'before:review': [
+          { id: 'backend-review-note', type: 'instruction', paths: ['backend/**'], text: 'Check DB timeouts.' },
+          { id: 'mobile-review-note', type: 'instruction', paths: ['mobile/**'], text: 'Check dispose guards.' },
+        ],
+        'before:pr': [
+          { id: 'ios-pod', type: 'command', command: 'xcodebuild test', platforms: ['darwin'], onFail: 'block' },
+          { id: 'lizard-check', type: 'command', command: 'lizard src', requires: ['lizard'], onFail: 'block' },
+        ],
+      },
+    }),
+  });
+
+  try {
+    const { run } = createFakeGitRun({
+      changedFiles: ['backend/api.ts'],
+      gitDir: '.git/worktrees/wt1',
+    });
+
+    const reviewRes = runHooks({
+      projectRoot: dir,
+      event: 'before:review',
+      run,
+      platform: 'linux',
+    });
+    assert.equal(reviewRes.ok, true);
+    assert.equal(reviewRes.instructions.length, 1);
+    assert.equal(reviewRes.instructions[0].id, 'backend-review-note');
+
+    // On linux with missing binary 'lizard' -> missing_binary fails hard (exit 1)
+    const missingBinRes = runHooks({
+      projectRoot: dir,
+      event: 'before:pr',
+      run,
+      platform: 'linux',
+      hasBinary: () => false,
+    });
+    assert.equal(missingBinRes.exitCode, 1);
+    assert.equal(missingBinRes.results.find((r) => r.id === 'ios-pod').status, 'unrunnable');
+    assert.equal(missingBinRes.results.find((r) => r.id === 'lizard-check').reason, 'missing_binary');
+
+    // On linux when binary exists, only darwin hook is unrunnable -> exit 3
+    const unrunnableRes = runHooks({
+      projectRoot: dir,
+      event: 'before:pr',
+      run,
+      platform: 'linux',
+      hasBinary: () => true,
+      now: () => new Date('2026-12-15T12:00:00Z'),
+    });
+    assert.equal(unrunnableRes.exitCode, 3);
+    assert.equal(unrunnableRes.status, 'unrunnable');
+    assert.equal(unrunnableRes.unrunnableHooks[0].id, 'ios-pod');
+
+    // Platform-mismatched hook with onFail: 'warn' does NOT cause exit 3
+    const warnOnlyDir = makeProject({
+      '.agents/sdlc-hooks.json': JSON.stringify({
+        schemaVersion: 1,
+        hooks: {
+          'before:pr': [
+            { id: 'ios-warn', type: 'command', command: 'echo ios', platforms: ['darwin'], onFail: 'warn' },
+          ],
+        },
+      }),
+    });
+    try {
+      const warnRes = runHooks({ projectRoot: warnOnlyDir, event: 'before:pr', run, platform: 'linux' });
+      assert.equal(warnRes.exitCode, 0);
+      assert.equal(warnRes.status, 'passed');
+      assert.equal(warnRes.unrunnableHooks.length, 0);
+    } finally {
+      rmSync(warnOnlyDir, { recursive: true, force: true });
+    }
+
+    // Stamp stored inside worktree gitDir
+    const stampFile = path.join(dir, '.git/worktrees/wt1/.nmg-sdlc-hook-stamp.json');
+    const stamp = JSON.parse(readFileSync(stampFile, 'utf8'));
+    assert.equal(stamp.events['before:pr'].status, 'unrunnable');
+    assert.equal(stamp.events['before:pr'].head, 'abc1111');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runHooks handles command failures, warnings, timeouts, and docs-only bypass vs explicit path match', () => {
+  const dir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      schemaVersion: 1,
+      hooks: {
+        'pre-push': [
+          { id: 'warn-hook', type: 'command', command: 'warn-cmd', onFail: 'warn', timeoutSec: 10 },
+          { id: 'timeout-hook', type: 'command', command: 'slow-cmd', onFail: 'block', timeoutSec: 1 },
+          { id: 'docs-check', type: 'command', command: 'markdownlint docs', paths: ['docs/**'], onFail: 'block' },
+        ],
+      },
+    }),
+  });
+
+  try {
+    const codeRun = createFakeGitRun({
+      changedFiles: ['src/main.js'],
+      commandRunner: (_cmd, args) => {
+        if (args[1] === 'warn-cmd') return { status: 1, stdout: '', stderr: 'minor warning' };
+        if (args[1] === 'slow-cmd') return { status: null, signal: 'SIGTERM', error: { code: 'ETIMEDOUT' }, stdout: '', stderr: '' };
+        return { status: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    const codeRes = runHooks({ projectRoot: dir, event: 'pre-push', run: codeRun.run });
+    assert.equal(codeRes.exitCode, 1);
+    assert.equal(codeRes.results.find((r) => r.id === 'warn-hook').status, 'warned');
+    const timeoutEntry = codeRes.results.find((r) => r.id === 'timeout-hook');
+    assert.equal(timeoutEntry.status, 'failed');
+    assert.equal(timeoutEntry.reason, 'timeout');
+    assert.match(timeoutEntry.remediation, /timeoutSec/);
+
+    // Docs-only diff skips warn-hook and timeout-hook (no paths), STILL runs explicit paths: ['docs/**'] hook
+    const executed = [];
+    const docsRun = createFakeGitRun({
+      changedFiles: ['docs/guide.md'],
+      commandRunner: (_cmd, args) => {
+        executed.push(args[1]);
+        return { status: 0, stdout: 'docs ok', stderr: '' };
+      },
+    });
+    const docsRes = runHooks({ projectRoot: dir, event: 'pre-push', run: docsRun.run });
+    assert.equal(docsRes.exitCode, 0);
+    assert.equal(docsRes.docsAndAssetsOnly, true);
+    assert.deepEqual(executed, ['markdownlint docs']);
+    assert.equal(docsRes.results.find((r) => r.id === 'warn-hook').reason, 'docs_assets_only_bypass');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recordReviewStamp binds to HEAD and invalidates on post-review code changes', () => {
+  const dir = makeProject({});
+  try {
+    const { run } = createFakeGitRun({ head: 'rev1111' });
+    const rec = recordReviewStamp({ projectRoot: dir, verdict: 'PASS', notes: 'Clean', run });
+    assert.equal(rec.ok, true);
+    assert.equal(rec.review.head, 'rev1111');
+
+    const statusOk = getHookStatus({ projectRoot: dir, run });
+    assert.equal(statusOk.reviewValid, true);
+
+    // Working tree dirty after review invalidates
+    const dirtyRun = createFakeGitRun({ head: 'rev1111', dirtyFiles: ['src/app.js'] });
+    assert.equal(getHookStatus({ projectRoot: dir, run: dirtyRun.run }).reviewValid, false);
+
+    // HEAD moved to non-version commit invalidates
+    const movedRun = createFakeGitRun({ head: 'rev2222' });
+    assert.equal(isReviewStampValid(dir, JSON.parse(readFileSync(rec.stampPath, 'utf8')), { run: movedRun.run }).valid, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('defaultHasBinary uses POSIX command -v and win32 where cleanly', () => {
+  const seen = [];
+  const run = (cmd, args) => {
+    seen.push({ cmd, args });
+    return { status: args.includes('node') ? 0 : 1, stdout: '', stderr: '' };
+  };
+  assert.equal(defaultHasBinary('node', { run, platform: 'linux' }), true);
+  assert.equal(defaultHasBinary('missing', { run, platform: 'linux' }), false);
+  assert.equal(defaultHasBinary('node', { run, platform: 'win32' }), true);
+  assert.equal(seen[0].cmd, 'sh');
+  assert.equal(seen[0].args[0], '-c');
+  assert.equal(seen[2].cmd, 'where');
+});
+
+test('parseUnifiedDiff and runDiffHygiene do not lose hunk tracking when deleting -- lines', () => {
+  const skippedCall = ['it', '.skip("after-dash-delete", () => {})'].join('');
+  const diffText = [
+    'diff --git a/src/query.test.js b/src/query.test.js',
+    '--- a/src/query.test.js',
+    '+++ b/src/query.test.js',
+    '@@ -1,3 +1,3 @@',
+    '--- deleted SQL or markdown divider',
+    '+++ added double-plus comment',
+    `+${skippedCall}`,
+  ].join('\n');
+
+  const dir = makeProject({});
+  try {
+    const { run } = createFakeGitRun({ changedFiles: ['src/query.test.js'], diffText });
+    const res = runHooks({ projectRoot: dir, event: 'verify:tier1', run });
+    assert.equal(res.exitCode, 1);
+    assert.equal(res.results[0].id, 'builtin:skipped-tests');
+    assert.equal(res.results[0].status, 'failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runCli rejects invalid event or malformed hooks JSON with exit 2', () => {
+  const dir = makeProject({ '.agents/sdlc-hooks.json': '{ broken json' });
+  try {
+    let out = '';
+    let err = '';
+    const badJsonCode = runCli(['--project', dir, '--hook', 'before:pr'], {
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: (s) => { err += s; } },
+    });
+    assert.equal(badJsonCode, 2);
+    assert.equal(JSON.parse(out).reasonCode, 'invalid_hooks_config');
+
+    out = '';
+    const badEventCode = runCli(['--project', dir, '--hook', 'not:a:hook'], {
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: (s) => { err += s; } },
+    });
+    assert.equal(badEventCode, 2);
+    assert.equal(JSON.parse(out).reasonCode, 'invalid_hook_event');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

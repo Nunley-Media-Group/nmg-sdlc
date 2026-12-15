@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { isReviewStampValid } from '../lib/hooks-core.mjs';
 import {
   bumpProjectVersion,
   findUndeclaredVersionMirrors,
@@ -451,5 +452,116 @@ test('YAML mirror updates fail closed with mirror_mismatch on empty field, bound
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('bumpProjectVersion chains before:version and after:version hooks, honors --skip-hooks/--dry-run, and preserves review stamp', () => {
+  const eventsSeen = [];
+  const dir = makeProject({
+    VERSION: '1.0.0\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+    'AGENTS.md': '## Versioning\n| File | Field |\n| --- | --- |\n| `package.json` | `version` |\n',
+    'package.json': '{"name":"demo","version":"1.0.0"}\n',
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      schemaVersion: 1,
+      hooks: {
+        'before:version': [
+          { id: 'pre-ver', type: 'command', command: 'echo pre', onFail: 'block' },
+        ],
+        'after:version': [
+          { id: 'post-ver', type: 'command', command: 'echo post', outputs: ['whats_new.json'], onFail: 'block' },
+        ],
+      },
+    }),
+    '.git/.nmg-sdlc-hook-stamp.json': JSON.stringify({
+      review: { verdict: 'PASS', head: 'rev100' },
+    }),
+  });
+
+  try {
+    let currentHead = 'rev100';
+    let postReviewDiff = [];
+    let dirtyFiles = [];
+    const makeRun = ({ failBefore = false, failAfter = false } = {}) => (cmd, args, opts) => {
+      if (cmd === 'git') {
+        if (args[0] === 'rev-parse' && args[1] === '--git-dir') return { status: 0, stdout: '.git\n', stderr: '' };
+        if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { status: 0, stdout: `${currentHead}\n`, stderr: '' };
+        if (args[0] === 'rev-parse' && args[1] === '--verify') return { status: 1, stdout: '', stderr: '' };
+        if (args[0] === 'status' && args[1] === '--porcelain') {
+          return { status: 0, stdout: dirtyFiles.map((f) => ` M ${f}`).join('\n'), stderr: '' };
+        }
+        if (args[0] === 'diff' && args[1] === '--name-only' && args.length === 4) {
+          return { status: 0, stdout: `${postReviewDiff.join('\n')}\n`, stderr: '' };
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      const ev = opts?.env?.NMG_SDLC_HOOK_EVENT;
+      eventsSeen.push({ ev, next: opts?.env?.NMG_SDLC_NEXT_VERSION });
+      if (ev === 'before:version' && failBefore) return { status: 1, stdout: '', stderr: 'pre failed' };
+      if (ev === 'after:version' && failAfter) return { status: 1, stdout: '', stderr: 'post failed' };
+      if (ev === 'after:version') {
+        writeFileSync(path.join(dir, 'whats_new.json'), `{"version":"${opts?.env?.NMG_SDLC_NEXT_VERSION}"}\n`);
+        dirtyFiles = ['VERSION', 'CHANGELOG.md', 'package.json', 'whats_new.json'];
+      }
+      return { status: 0, stdout: 'ok', stderr: '' };
+    };
+
+    // Failing before:version aborts before writing VERSION
+    assert.throws(
+      () => bumpProjectVersion({ projectRoot: dir, issueNumber: 858, labels: ['enhancement'], run: makeRun({ failBefore: true }) }),
+      (err) => err.reasonCode === 'before_version_hook_failed',
+    );
+    assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '1.0.0\n');
+
+    // Failing after:version rolls back VERSION, package.json, and CHANGELOG.md
+    assert.throws(
+      () => bumpProjectVersion({ projectRoot: dir, issueNumber: 858, labels: ['enhancement'], run: makeRun({ failAfter: true }) }),
+      (err) => err.reasonCode === 'after_version_hook_failed',
+    );
+    assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '1.0.0\n');
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version, '1.0.0');
+    assert.equal(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), '# Changelog\n\n## [Unreleased]\n');
+
+    // dryRun and skipHooks do not execute hooks
+    eventsSeen.length = 0;
+    bumpProjectVersion({ projectRoot: dir, issueNumber: 858, labels: ['enhancement'], dryRun: true, run: makeRun() });
+    bumpProjectVersion({ projectRoot: dir, issueNumber: 858, labels: ['enhancement'], skipHooks: true, run: makeRun() });
+    assert.equal(eventsSeen.length, 0);
+    // Reset version back to 1.0.0 for full hook-chaining run
+    writeFileSync(path.join(dir, 'VERSION'), '1.0.0\n');
+    writeFileSync(path.join(dir, 'package.json'), '{"name":"demo","version":"1.0.0"}\n');
+    writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n');
+
+    // Full run executes before:version then after:version and preserves review stamp
+    const res = bumpProjectVersion({
+      projectRoot: dir,
+      issueNumber: 858,
+      labels: ['enhancement'],
+      title: 'Hook chaining',
+      run: makeRun(),
+      now: () => new Date('2026-12-15T00:00:00Z'),
+    });
+    assert.equal(res.version, '1.1.0');
+    assert.deepEqual(eventsSeen, [
+      { ev: 'before:version', next: '1.1.0' },
+      { ev: 'after:version', next: '1.1.0' },
+    ]);
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'whats_new.json'), 'utf8')).version, '1.1.0');
+
+    // Review stamp remains valid while dirty with only version + mirror + after:version output
+    const stampAfterBump = JSON.parse(readFileSync(path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'), 'utf8'));
+    assert.equal(isReviewStampValid(dir, stampAfterBump, { run: makeRun() }).valid, true);
+
+    // Review stamp remains valid after committing only those allowed files
+    currentHead = 'rev200';
+    dirtyFiles = [];
+    postReviewDiff = ['VERSION', 'CHANGELOG.md', 'package.json', 'whats_new.json'];
+    assert.equal(isReviewStampValid(dir, stampAfterBump, { run: makeRun() }).valid, true);
+
+    // Review stamp invalidates if an unapproved source file changed post-review
+    postReviewDiff = ['VERSION', 'src/sneaky.js'];
+    assert.equal(isReviewStampValid(dir, stampAfterBump, { run: makeRun() }).valid, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

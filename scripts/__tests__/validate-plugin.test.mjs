@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isCliEntry } from '../lib/github-rest.mjs';
 import { validatePluginDirectory } from '../validate-plugin.mjs';
 
@@ -104,5 +104,58 @@ test('validatePluginDirectory rejects missing plugin.json version', () => {
     assert.ok(res.errors.some((e) => e.includes('plugin.json version (missing) !== VERSION (1.0.0)')));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('validatePluginDirectory validates hooks.json, hooks/hooks.json, and live repository root', () => {
+  const validDir = makePlugin({
+    'scripts/pretool-guard.mjs': 'export {};\n',
+    'hooks.json': JSON.stringify({
+      guard: {
+        PreToolUse: [
+          { matcher: 'run_command', hooks: [{ type: 'command', command: 'node ./scripts/pretool-guard.mjs' }] },
+        ],
+      },
+    }),
+    'hooks/hooks.json': JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/pretool-guard.mjs"' }] },
+        ],
+      },
+    }),
+  });
+  const brokenDir = makePlugin({
+    'hooks.json': JSON.stringify({
+      guard: {
+        PreToolUse: [
+          { matcher: 'run_command', hooks: [{ type: 'command', command: 'node ./scripts/missing.mjs' }] },
+        ],
+      },
+    }),
+    'hooks/hooks.json': JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/missing.mjs"' }] },
+        ],
+      },
+    }),
+  });
+
+  try {
+    const validRes = validatePluginDirectory(validDir);
+    assert.equal(validRes.ok, true, validRes.errors.join('; '));
+
+    const brokenRes = validatePluginDirectory(brokenDir);
+    assert.equal(brokenRes.ok, false);
+    assert.ok(brokenRes.errors.some((e) => e.includes('hooks.json["guard"].PreToolUse hook references missing script')));
+    assert.ok(brokenRes.errors.some((e) => e.includes('hooks/hooks.json.PreToolUse hook references missing script')));
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const liveRes = validatePluginDirectory(repoRoot);
+    assert.equal(liveRes.ok, true, liveRes.errors.join('; '));
+  } finally {
+    rmSync(validDir, { recursive: true, force: true });
+    rmSync(brokenDir, { recursive: true, force: true });
   }
 });
