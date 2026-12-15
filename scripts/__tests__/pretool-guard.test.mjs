@@ -319,6 +319,10 @@ test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quote
       'gh pr create --draft --title "WIP" && gh pr merge 10 --squash',
       'gh pr create --title "Ready" && echo -d',
       'gh pr create --draft --body "notes; -F draft=true" && gh api repos/o/r/pulls --method POST -f title="Ready"',
+      'gh api "repos/o/r/pulls/10/merge" --method PUT',
+      'gh api "repos/o/r/pulls" --method POST -f title="Ready"',
+      'gh api repos/o/r/pulls --method POST -f title="Ready" -f body="notes -F draft=true"',
+      'gh api repos/o/r/pulls/10 -X PATCH -f draft=false',
     ]) {
       const verdict = evaluatePreToolUse(
         { tool_input: { command: cmd }, cwd: dir },

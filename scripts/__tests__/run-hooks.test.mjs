@@ -252,6 +252,26 @@ test('runHooks filters paths, emits instructions, fails hard on missing requires
     assert.equal(unrunnableRes.status, 'unrunnable');
     assert.equal(unrunnableRes.unrunnableHooks[0].id, 'ios-pod');
 
+    // Platform-mismatched hook with onFail: 'warn' does NOT cause exit 3
+    const warnOnlyDir = makeProject({
+      '.agents/sdlc-hooks.json': JSON.stringify({
+        schemaVersion: 1,
+        hooks: {
+          'before:pr': [
+            { id: 'ios-warn', type: 'command', command: 'echo ios', platforms: ['darwin'], onFail: 'warn' },
+          ],
+        },
+      }),
+    });
+    try {
+      const warnRes = runHooks({ projectRoot: warnOnlyDir, event: 'before:pr', run, platform: 'linux' });
+      assert.equal(warnRes.exitCode, 0);
+      assert.equal(warnRes.status, 'passed');
+      assert.equal(warnRes.unrunnableHooks.length, 0);
+    } finally {
+      rmSync(warnOnlyDir, { recursive: true, force: true });
+    }
+
     // Stamp stored inside worktree gitDir
     const stampFile = path.join(dir, '.git/worktrees/wt1/.nmg-sdlc-hook-stamp.json');
     const stamp = JSON.parse(readFileSync(stampFile, 'utf8'));
@@ -347,6 +367,30 @@ test('defaultHasBinary uses POSIX command -v and win32 where cleanly', () => {
   assert.equal(seen[0].cmd, 'sh');
   assert.equal(seen[0].args[0], '-c');
   assert.equal(seen[2].cmd, 'where');
+});
+
+test('parseUnifiedDiff and runDiffHygiene do not lose hunk tracking when deleting -- lines', () => {
+  const skippedCall = ['it', '.skip("after-dash-delete", () => {})'].join('');
+  const diffText = [
+    'diff --git a/src/query.test.js b/src/query.test.js',
+    '--- a/src/query.test.js',
+    '+++ b/src/query.test.js',
+    '@@ -1,3 +1,3 @@',
+    '--- deleted SQL or markdown divider',
+    '+++ added double-plus comment',
+    `+${skippedCall}`,
+  ].join('\n');
+
+  const dir = makeProject({});
+  try {
+    const { run } = createFakeGitRun({ changedFiles: ['src/query.test.js'], diffText });
+    const res = runHooks({ projectRoot: dir, event: 'verify:tier1', run });
+    assert.equal(res.exitCode, 1);
+    assert.equal(res.results[0].id, 'builtin:skipped-tests');
+    assert.equal(res.results[0].status, 'failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('runCli rejects invalid event or malformed hooks JSON with exit 2', () => {

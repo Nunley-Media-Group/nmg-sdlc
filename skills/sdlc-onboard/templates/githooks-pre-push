@@ -111,7 +111,7 @@ const isDocOrAsset = (file) => {
   if (ASSET_EXT.has(ext)) return true;
   if (CODE_EXT.has(ext)) return false;
   if (base.startsWith('readme') && (ext === '.md' || ext === '.mdx' || ext === '')) return true;
-  if (base.startsWith('license') || base === 'contributing.md' || base === 'security.md') return true;
+  if (base.startsWith('license') || base === 'contributing.md' || base === 'security.md' || base === 'code_of_conduct.md') return true;
   return (n.startsWith('docs/') || n.includes('/docs/')) && ['.md', '.mdx', '.txt', '.rst', '.adoc'].includes(ext);
 };
 const docsAndAssetsOnly = changedFiles.length > 0 && changedFiles.every(isDocOrAsset);

@@ -82,6 +82,22 @@ test('githooks/pre-push embedded fallback works in a git worktree and handles pa
     const stamp = JSON.parse(readFileSync(stampPath, 'utf8'));
     assert.equal(stamp.events['pre-push'].status, 'unrunnable');
 
+    // Platform-mismatched hook with onFail: 'warn' exits 0 with passed stamp
+    writeFileSync(
+      path.join(wtDir, '.agents', 'sdlc-hooks.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        hooks: {
+          'pre-push': [
+            { id: 'warn-os', type: 'command', command: 'echo never', platforms: ['plan9-fake'], onFail: 'warn' },
+          ],
+        },
+      }),
+    );
+    const resWarnOnly = runPrePush(wtDir, { HOME: emptyHome });
+    assert.equal(resWarnOnly.status, 0, resWarnOnly.stderr);
+    assert.equal(JSON.parse(readFileSync(stampPath, 'utf8')).events['pre-push'].status, 'passed');
+
     // Update config: missing requires binary fails hard (exit 1)
     writeFileSync(
       path.join(wtDir, '.agents', 'sdlc-hooks.json'),

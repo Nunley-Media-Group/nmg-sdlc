@@ -76,7 +76,7 @@ export function parseUnifiedDiff(diffText) {
       continue;
     }
 
-    if (line.startsWith('--- ')) {
+    if ((inFileHeader || !currentFile) && line.startsWith('--- ')) {
       inFileHeader = true;
       continue;
     }
@@ -122,13 +122,23 @@ export function parseUnifiedDiff(diffText) {
 
 function collectDiffInputs(projectRoot, baseRef, run) {
   const diffCommands = [];
+  let usedMergeBase = false;
   if (baseRef) {
-    diffCommands.push(['diff', '-U0', `${baseRef}...HEAD`]);
+    const mergeBaseRes = run('git', ['merge-base', baseRef, 'HEAD'], { cwd: projectRoot });
+    const mergeBaseSha = String(mergeBaseRes?.stdout ?? '').trim();
+    if (mergeBaseRes?.status === 0 && /^[0-9a-f]{7,64}$/i.test(mergeBaseSha)) {
+      diffCommands.push(['diff', '-U0', mergeBaseSha]);
+      usedMergeBase = true;
+    } else {
+      diffCommands.push(['diff', '-U0', `${baseRef}...HEAD`]);
+    }
   } else {
     diffCommands.push(['diff-tree', '-p', '-U0', '--root', 'HEAD']);
   }
-  diffCommands.push(['diff', '-U0']);
-  diffCommands.push(['diff', '-U0', '--cached']);
+  if (!usedMergeBase) {
+    diffCommands.push(['diff', '-U0']);
+    diffCommands.push(['diff', '-U0', '--cached']);
+  }
 
   const addedLines = [];
   const fileStats = new Map();
