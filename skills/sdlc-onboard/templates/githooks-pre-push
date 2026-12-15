@@ -169,7 +169,11 @@ for (const hook of hooks) {
   }
 
   if (Array.isArray(hook.requires)) {
-    const missing = hook.requires.filter((bin) => spawnSync(currentPlat === 'win32' ? 'where' : 'which', [bin], { encoding: 'utf8' }).status !== 0);
+    const missing = hook.requires.filter((bin) =>
+      currentPlat === 'win32'
+        ? spawnSync('where', [bin], { encoding: 'utf8' }).status !== 0
+        : spawnSync('sh', ['-c', 'command -v "$1" >/dev/null 2>&1', '_', bin], { encoding: 'utf8' }).status !== 0,
+    );
     if (missing.length > 0) {
       console.error(`[nmg-sdlc] Hook "${id}" missing required binary on ${currentPlat}: ${missing.join(', ')}`);
       hasFailure = true;

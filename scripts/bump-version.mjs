@@ -484,6 +484,15 @@ export function bumpProjectVersion({
   let preDirty = new Set();
 
   if (!dryRun) {
+    stampPath = getStampPath(projectRoot, run);
+    if (stampPath) {
+      const existingStamp = readStamp(stampPath);
+      hadValidReview = isReviewStampValid(projectRoot, existingStamp, { run }).valid;
+      if (hadValidReview) {
+        preDirty = new Set(getDirtyFiles(projectRoot, run));
+      }
+    }
+
     if (!skipHooks) {
       hooksConfig = loadHooksConfig(projectRoot);
       if (hooksConfig?.hooks?.['before:version']?.length) {
@@ -503,15 +512,6 @@ export function bumpProjectVersion({
             `before:version hook failed (${beforeVersionHook.status}): ${beforeVersionHook.diagnostics.map((d) => d.remediation || d.id).join('; ')}`,
           );
         }
-      }
-    }
-
-    stampPath = getStampPath(projectRoot, run);
-    if (stampPath) {
-      const existingStamp = readStamp(stampPath);
-      hadValidReview = isReviewStampValid(projectRoot, existingStamp, { run }).valid;
-      if (hadValidReview) {
-        preDirty = new Set(getDirtyFiles(projectRoot, run));
       }
     }
 

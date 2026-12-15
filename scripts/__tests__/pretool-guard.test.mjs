@@ -313,7 +313,11 @@ test('evaluatePreToolUse catches env-prefixed/wrapped bypasses and ignores quote
       'GH_TOKEN=tok gh pr merge 10 --squash',
       'GIT_EDITOR=true git commit --no-verify -m "msg"',
       'env git push --no-verify origin main',
+      'env -i git push --no-verify origin main',
+      'git -c core.hookspath=/dev/null push origin main',
       'env FOO=1 NMG_SDLC_BYPASS=1 git push origin main',
+      'gh pr create --draft --title "WIP" && gh pr merge 10 --squash',
+      'gh pr create --title "Ready" && echo -d',
     ]) {
       const verdict = evaluatePreToolUse(
         { tool_input: { command: cmd }, cwd: dir },
