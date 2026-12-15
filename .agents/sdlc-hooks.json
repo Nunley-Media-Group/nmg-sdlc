@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "builtins": true,
+  "hooks": {
+    "before:verify:tier1": [
+      {
+        "id": "validate-plugin",
+        "type": "command",
+        "command": "node scripts/validate-plugin.mjs",
+        "requires": ["node"],
+        "onFail": "block",
+        "timeoutSec": 30
+      },
+      {
+        "id": "unit-tests",
+        "type": "command",
+        "command": "node --test scripts/__tests__/*.test.mjs",
+        "requires": ["node"],
+        "onFail": "block",
+        "timeoutSec": 60
+      }
+    ],
+    "before:review": [],
+    "after:version": [
+      {
+        "id": "validate-version-parity",
+        "type": "command",
+        "command": "node scripts/validate-plugin.mjs",
+        "requires": ["node"],
+        "onFail": "block",
+        "timeoutSec": 30
+      }
+    ],
+    "pre-push": [
+      {
+        "id": "validate-plugin",
+        "type": "command",
+        "command": "node scripts/validate-plugin.mjs",
+        "requires": ["node"],
+        "onFail": "block",
+        "timeoutSec": 30
+      },
+      {
+        "id": "unit-tests",
+        "type": "command",
+        "command": "node --test scripts/__tests__/*.test.mjs",
+        "requires": ["node"],
+        "onFail": "block",
+        "timeoutSec": 60
+      }
+    ]
+  }
+}
