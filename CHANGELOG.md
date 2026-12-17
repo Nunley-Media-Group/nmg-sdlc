@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-17
+
+### Features
+
+- Add Google Stitch Canvas mockup and design-system verification support for UI issues (#863)
+
 ## [6.4.0] - 2026-12-17
 
 ### Features
