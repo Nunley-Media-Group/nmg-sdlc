@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.4.0] - 2026-12-17
+
+### Features
+
+- Separate plain-language release notes from internal changes when bumping versions (#861)
+
 ## [6.3.0] - 2026-12-15
 
 - Add deterministic anti-slop delivery bar, repo lifecycle hooks, and PreToolUse guards (#858)

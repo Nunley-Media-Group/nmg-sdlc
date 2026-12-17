@@ -3,12 +3,18 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {
+  findInternalLeakReasons,
+  normalizeChangelogSection,
+  validateUserFacingBullets,
+} from '../lib/changelog-guard.mjs';
 import { isReviewStampValid } from '../lib/hooks-core.mjs';
 import {
   bumpProjectVersion,
   findUndeclaredVersionMirrors,
   parseVersioningMirrors,
   resolveBumpKind,
+  rollChangelog,
   runCli,
 } from '../bump-version.mjs';
 
@@ -100,7 +106,10 @@ test('bumpProjectVersion updates VERSION, JSON/TOML/INI/text mirrors, and rolls 
     assert.equal(readFileSync(path.join(dir, 'version.txt'), 'utf8'), 'APP_VERSION=1.2.4\n');
 
     const changelog = readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
-    assert.match(changelog, /## \[Unreleased\]\n\n## \[1\.2\.4\] - 2026-12-11\n\n- Fixed login retry \(#42\)/);
+    assert.match(
+      changelog,
+      /## \[Unreleased\]\n\n## \[1\.2\.4\] - 2026-12-11\n\n### Internal\n\n- Fixed login retry \(#42\)/,
+    );
     assert.equal(changelog.match(/\(#42\)/g).length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -133,7 +142,7 @@ test('bumpProjectVersion adds fallback bullet when [Unreleased] has no (#N) cita
       now: () => new Date('2026-12-11T00:00:00Z'),
     });
     const changelog = readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
-    assert.match(changelog, /- Unrelated note\n- Add dark mode \(#99\)/);
+    assert.match(changelog, /### Internal\n\n- Unrelated note\n- Add dark mode \(#99\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -240,7 +249,7 @@ test('bump-version fails closed with undeclared_mirrors and allows --allow-no-mi
     assert.equal(err, '');
     assert.equal(JSON.parse(out).version, '0.73.0');
     assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '0.73.0\n');
-    assert.match(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), /- Harden mirrors \(#853\)/);
+    assert.match(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), /### Internal\n\n- Harden mirrors \(#853\)/);
     assert.equal(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version, '0.72.0');
 
     const directResult = bumpProjectVersion({
@@ -561,6 +570,353 @@ test('bumpProjectVersion chains before:version and after:version hooks, honors -
     // Review stamp invalidates if an unapproved source file changed post-review
     postReviewDiff = ['VERSION', 'src/sneaky.js'];
     assert.equal(isReviewStampValid(dir, stampAfterBump, { run: makeRun() }).valid, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC1/AC2/AC3/AC4: rollChangelog separates Features, Bug Fixes, and Internal subsections deterministically', () => {
+  const dir = makeProject({
+    VERSION: '1.0.0\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+  });
+
+  try {
+    // AC1: --section features --entry adds under ### Features without duplicating (#N)
+    let code = runCli(
+      [
+        '--project',
+        dir,
+        '--issue',
+        '101',
+        '--label',
+        'enhancement',
+        '--title',
+        'feat(nav): wire Overture Maps places-index',
+        '--section',
+        'features',
+        '--entry',
+        'Expanded place search with broader points of interest (#101)',
+        '--allow-no-mirrors',
+      ],
+      { stdout: { write: () => {} }, stderr: { write: () => {} }, now: () => new Date('2026-12-16T00:00:00Z') },
+    );
+    assert.equal(code, 0);
+
+    // AC1: --section fixes --entry adds under ### Bug Fixes and appends (#N)
+    code = runCli(
+      [
+        '--project',
+        dir,
+        '--issue',
+        '102',
+        '--label',
+        'bug',
+        '--title',
+        'fix(splash): prevent SplashScreen blocking on cold start',
+        '--section',
+        'fixes',
+        '--entry',
+        'Faster app startup with fewer launch delays',
+        '--allow-no-mirrors',
+      ],
+      { stdout: { write: () => {} }, stderr: { write: () => {} }, now: () => new Date('2026-12-16T00:00:00Z') },
+    );
+    assert.equal(code, 0);
+
+    // AC2: --section internal without --entry routes title under ### Internal
+    code = runCli(
+      [
+        '--project',
+        dir,
+        '--issue',
+        '103',
+        '--label',
+        'bug',
+        '--title',
+        'Fix GitHub Actions workflow WARP User-Agent',
+        '--section',
+        'internal',
+        '--allow-no-mirrors',
+      ],
+      { stdout: { write: () => {} }, stderr: { write: () => {} }, now: () => new Date('2026-12-16T00:00:00Z') },
+    );
+    assert.equal(code, 0);
+
+    // AC2: --section internal with --entry uses the provided internal summary
+    code = runCli(
+      [
+        '--project',
+        dir,
+        '--issue',
+        '105',
+        '--label',
+        'bug',
+        '--title',
+        'Original internal issue title',
+        '--section',
+        'internal',
+        '--entry',
+        'Update CI workflow timeout configuration',
+        '--allow-no-mirrors',
+      ],
+      { stdout: { write: () => {} }, stderr: { write: () => {} }, now: () => new Date('2026-12-16T00:00:00Z') },
+    );
+    assert.equal(code, 0);
+
+    // AC3: uncurated fallback with no --section/--entry defaults safely to ### Internal
+    code = runCli(
+      [
+        '--project',
+        dir,
+        '--issue',
+        '104',
+        '--label',
+        'bug',
+        '--title',
+        'Refactor Helm Chart.yaml and ESLint checks',
+        '--allow-no-mirrors',
+      ],
+      { stdout: { write: () => {} }, stderr: { write: () => {} }, now: () => new Date('2026-12-16T00:00:00Z') },
+    );
+    assert.equal(code, 0);
+
+    const cl = readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8');
+    assert.match(
+      cl,
+      /## \[1\.1\.0\] - 2026-12-16\n\n### Features\n\n- Expanded place search with broader points of interest \(#101\)/,
+    );
+    assert.equal(cl.match(/\(#101\)/g).length, 1);
+    assert.match(
+      cl,
+      /## \[1\.1\.1\] - 2026-12-16\n\n### Bug Fixes\n\n- Faster app startup with fewer launch delays \(#102\)/,
+    );
+    assert.match(
+      cl,
+      /## \[1\.1\.2\] - 2026-12-16\n\n### Internal\n\n- Fix GitHub Actions workflow WARP User-Agent \(#103\)/,
+    );
+    assert.match(
+      cl,
+      /## \[1\.1\.3\] - 2026-12-16\n\n### Internal\n\n- Update CI workflow timeout configuration \(#105\)/,
+    );
+    assert.match(
+      cl,
+      /## \[1\.1\.4\] - 2026-12-16\n\n### Internal\n\n- Refactor Helm Chart\.yaml and ESLint checks \(#104\)/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // AC4 + FR1: --section features without --entry succeeds when [Unreleased] already cites #N under ### Features,
+  // and unrecognized ### subsections route safely into ### Internal.
+  const preCuratedWithSectionFlag = rollChangelog(
+    [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '### Features',
+      '',
+      '- Saved places appear faster in search (#201)',
+      '',
+      '### Security Notes',
+      '',
+      '- Rotate deploy token (#201)',
+      '',
+    ].join('\n'),
+    {
+      nextVersion: '1.2.0',
+      date: '2026-12-16',
+      issueNumber: 201,
+      title: 'Ignored title',
+      section: 'features',
+    },
+  );
+  assert.match(
+    preCuratedWithSectionFlag,
+    /### Features\n\n- Saved places appear faster in search \(#201\)\n\n### Internal\n\n- Rotate deploy token \(#201\)/,
+  );
+
+  // AC4: Curated [Unreleased] subsections preserved in canonical order with no duplicate fallback
+  const curated = rollChangelog(
+    [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '### Internal',
+      '',
+      '- Migrate Helm release chart (#200)',
+      '',
+      '### Bug Fixes',
+      '',
+      '- Fixed distance units on vehicle displays (#200)',
+      '',
+      '### Features',
+      '',
+      '- Live weather radar on your route map (#200)',
+      '',
+      '## [1.0.0] - 2026-12-01',
+      '',
+      '### Features',
+      '',
+      '- Initial release (#1)',
+      '',
+    ].join('\n'),
+    {
+      nextVersion: '1.1.0',
+      date: '2026-12-16',
+      issueNumber: 200,
+      title: 'Technical title that should not be added',
+    },
+  );
+  assert.equal(
+    curated,
+    [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '## [1.1.0] - 2026-12-16',
+      '',
+      '### Features',
+      '',
+      '- Live weather radar on your route map (#200)',
+      '',
+      '### Bug Fixes',
+      '',
+      '- Fixed distance units on vehicle displays (#200)',
+      '',
+      '### Internal',
+      '',
+      '- Migrate Helm release chart (#200)',
+      '',
+      '## [1.0.0] - 2026-12-01',
+      '',
+      '### Features',
+      '',
+      '- Initial release (#1)',
+      '',
+    ].join('\n'),
+  );
+});
+
+test('AC5: user-facing sections fail closed on internal/technical leaks and invalid section options without mutating disk', () => {
+  assert.equal(normalizeChangelogSection('Features'), 'features');
+  assert.equal(normalizeChangelogSection('Bug Fixes'), 'fixes');
+  assert.equal(normalizeChangelogSection('Internal'), 'internal');
+  assert.equal(normalizeChangelogSection('unknown-section'), null);
+
+  for (const cleanCopy of [
+    'Weather alerts along your route',
+    'Hands-free Siri and Google Assistant voice navigation',
+    'Faster app startup',
+    'Dark map theme',
+    'CarPlay and Android Auto route guidance',
+    'Automatic app update prompts',
+    'Separate plain-language release notes from internal changes when bumping versions',
+  ]) {
+    assert.deepEqual(findInternalLeakReasons(cleanCopy), [], `Expected clean copy to pass: ${cleanCopy}`);
+  }
+
+  for (const leakyCopy of [
+    'Fix `WhatsNewService` state persistence',
+    'Update scripts/bump-version.mjs logic',
+    'Fix precipitation_radar_test timing',
+    'Fix SCN210 cached tile race',
+    'Guard against MAP_NOT_READY flood',
+    'Publish via GitHub Actions workflow',
+    'Fix ESLint and SwiftLint issues',
+    'Harden Terraform DOKS and Helm charts',
+  ]) {
+    assert.ok(findInternalLeakReasons(leakyCopy).length > 0, `Expected leak detection for: ${leakyCopy}`);
+  }
+
+  assert.equal(
+    validateUserFacingBullets({
+      features: ['Weather alerts along your route (#1)'],
+      fixes: ['Faster app startup (#2)'],
+      internal: ['Fix `bump-version.mjs` Helm ESLint check (#3)'],
+    }).ok,
+    true,
+  );
+
+  const dir = makeProject({
+    VERSION: '1.0.0\n',
+    'package.json': '{"name":"demo","version":"1.0.0"}\n',
+    'AGENTS.md': '## Versioning\n| File | Field |\n| --- | --- |\n| `package.json` | `version` |\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+  });
+
+  try {
+    // Reject invalid --section
+    let out = '';
+    const badSecCode = runCli(
+      ['--project', dir, '--issue', '300', '--section', 'marketing', '--entry', 'New theme'],
+      { stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } },
+    );
+    assert.equal(badSecCode, 1);
+    assert.equal(JSON.parse(out).reasonCode, 'invalid_changelog_section');
+
+    // Reject --entry without --section
+    out = '';
+    const missingSecCode = runCli(
+      ['--project', dir, '--issue', '301', '--entry', 'New theme'],
+      { stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } },
+    );
+    assert.equal(missingSecCode, 1);
+    assert.equal(JSON.parse(out).reasonCode, 'changelog_section_required');
+
+    // Reject --section features without --entry when [Unreleased] lacks curated entry
+    out = '';
+    const missingEntryCode = runCli(
+      ['--project', dir, '--issue', '302', '--section', 'features'],
+      { stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } },
+    );
+    assert.equal(missingEntryCode, 1);
+    assert.equal(JSON.parse(out).reasonCode, 'changelog_entry_required');
+
+    // Reject leak via --section features --entry
+    out = '';
+    const leakCliCode = runCli(
+      [
+        '--project',
+        dir,
+        '--issue',
+        '303',
+        '--label',
+        'enhancement',
+        '--section',
+        'features',
+        '--entry',
+        'Update GitHub Actions workflow and `SplashScreen`',
+      ],
+      { stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } },
+    );
+    assert.equal(leakCliCode, 1);
+    const leakPayload = JSON.parse(out);
+    assert.equal(leakPayload.reasonCode, 'changelog_internal_leak');
+    assert.match(leakPayload.message, /### Features/);
+    assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '1.0.0\n');
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version, '1.0.0');
+    assert.equal(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), '# Changelog\n\n## [Unreleased]\n');
+
+    // Reject leak in curated [Unreleased] ### Bug Fixes
+    writeFileSync(
+      path.join(dir, 'CHANGELOG.md'),
+      '# Changelog\n\n## [Unreleased]\n\n### Bug Fixes\n\n- Fix ioredis Valkey reconnects (#304)\n',
+    );
+    assert.throws(
+      () =>
+        bumpProjectVersion({
+          projectRoot: dir,
+          issueNumber: 304,
+          labels: ['bug'],
+          title: 'Fix Valkey',
+        }),
+      (err) => err.reasonCode === 'changelog_internal_leak',
+    );
+    assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '1.0.0\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
