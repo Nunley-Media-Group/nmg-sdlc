@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.6.0] - 2026-12-19
+
+### Features
+
+- Check existing open issues for duplicates and overlaps before creating new issues (#865)
+
 ## [6.5.0] - 2026-12-17
 
 ### Features
