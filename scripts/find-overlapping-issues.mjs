@@ -128,15 +128,16 @@ export function scoreIssueOverlap(issue, queryTerms, queryPhrases = []) {
   }
 
   if (matchedTerms.length > 0 && queryPhrases.length > 0) {
-    const normalizedTitle = normalizePhrase(issue.title);
-    const normalizedBody = normalizePhrase(issue.body);
+    const paddedTitle = ` ${normalizePhrase(issue.title)} `;
+    const paddedBody = ` ${normalizePhrase(issue.body)} `;
     let titlePhraseMatched = false;
     let bodyPhraseMatched = false;
     for (const phrase of queryPhrases) {
-      if (!titlePhraseMatched && normalizedTitle.includes(phrase)) {
+      const boundedPhrase = ` ${phrase} `;
+      if (!titlePhraseMatched && paddedTitle.includes(boundedPhrase)) {
         score += 4;
         titlePhraseMatched = true;
-      } else if (!bodyPhraseMatched && normalizedBody.includes(phrase)) {
+      } else if (!bodyPhraseMatched && paddedBody.includes(boundedPhrase)) {
         score += 2;
         bodyPhraseMatched = true;
       }
@@ -156,11 +157,15 @@ export function findOverlappingIssues({
   exclude = [],
   excerptLength = DEFAULT_EXCERPT_LENGTH,
   run = defaultRun,
+  env = process.env,
   pageSize = DEFAULT_PAGE_SIZE,
   maxPages = DEFAULT_MAX_PAGES,
   timeoutMs = DEFAULT_GH_TIMEOUT_MS,
 } = {}) {
-  const repo = resolveRepository(projectRoot, run, { timeoutMs });
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > MAX_LIMIT) {
+    throw new RangeError(`limit must be an integer between 1 and ${MAX_LIMIT}`);
+  }
+  const repo = resolveRepository(projectRoot, run, { timeoutMs, env });
   if (!repo) {
     throw new OverlapCheckError('origin is not a GitHub repository');
   }
@@ -254,7 +259,10 @@ function usage() {
   );
 }
 
-export function runCli(argv, { stdout = process.stdout, stderr = process.stderr, run = defaultRun } = {}) {
+export function runCli(
+  argv,
+  { stdout = process.stdout, stderr = process.stderr, run = defaultRun, env = process.env } = {},
+) {
   let values;
   try {
     values = parseArgs({
@@ -308,6 +316,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr,
       limit,
       exclude,
       run,
+      env,
     });
     stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;

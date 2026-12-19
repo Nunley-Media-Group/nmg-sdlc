@@ -62,11 +62,12 @@ function makeFakeRun({
   return { run, calls };
 }
 
-function captureCli(argv, run) {
+function captureCli(argv, run, env = {}) {
   let stdout = '';
   let stderr = '';
   const code = runCli(argv, {
     run,
+    env,
     stdout: { write: (s) => { stdout += s; } },
     stderr: { write: (s) => { stderr += s; } },
   });
@@ -106,6 +107,14 @@ test('AC1: paginates REST open issues, filters PRs, and ranks title/label matche
     },
   ];
   const page2 = [
+    // Duplicate of #101 across page boundary should be deduplicated
+    {
+      number: 101,
+      title: 'Body-only mention of overlap detection',
+      body: 'This issue mentions sdlc-draft-issue overlap checking only in the body.',
+      labels: [{ name: 'enhancement' }],
+      milestone: { title: 'v6' },
+    },
     {
       number: 104,
       title: 'Add overlap check for sdlc-draft-issue',
@@ -202,7 +211,7 @@ test('AC1: tokenization filters stopwords/1-char noise, preserves 2-char domain 
   assert.equal(buildExcerpt('short body', 50), 'short body');
   assert.equal(buildExcerpt('abcdef', 3), 'abc');
 
-  // Exact title > stem title, label > body, milestone match, phrase bonus
+  // Exact title > stem title, reverse stem (term.startsWith(candidate)), exact milestone, body phrase bonus, word-boundary phrase check
   const exactTitle = scoreIssueOverlap(
     { title: 'Detect overlap in draft', labels: [], milestone: null, body: '' },
     ['draft', 'overlap'],
@@ -213,9 +222,19 @@ test('AC1: tokenization filters stopwords/1-char noise, preserves 2-char domain 
     ['draft', 'overlap'],
     ['detect overlap'],
   );
+  const reverseStem = scoreIssueOverlap(
+    { title: 'Overlap check helper', labels: [], milestone: null, body: '' },
+    ['overlapping'],
+    [],
+  );
   const labelOnly = scoreIssueOverlap(
     { title: 'Unrelated', labels: ['overlapping'], milestone: 'drafting', body: '' },
     ['draft', 'overlap'],
+    [],
+  );
+  const exactMilestone = scoreIssueOverlap(
+    { title: 'Unrelated', labels: [], milestone: 'v6', body: '' },
+    ['v6'],
     [],
   );
   const bodyOnly = scoreIssueOverlap(
@@ -223,21 +242,45 @@ test('AC1: tokenization filters stopwords/1-char noise, preserves 2-char domain 
     ['draft', 'overlap'],
     [],
   );
+  const bodyPhrase = scoreIssueOverlap(
+    { title: 'Unrelated', labels: [], milestone: null, body: 'Should run draft overlap checks first' },
+    ['draft', 'overlap'],
+    ['draft overlap'],
+  );
+  const bodyNoBoundaryPhrase = scoreIssueOverlap(
+    { title: 'Unrelated', labels: [], milestone: null, body: 'Should run redraft overlapping checks first' },
+    ['draft', 'overlap'],
+    ['draft overlap'],
+  );
 
   assert.ok(exactTitle.score > stemTitle.score);
+  assert.equal(reverseStem.score, 4);
+  assert.deepEqual(reverseStem.matchedTerms, ['overlapping']);
+  assert.equal(exactMilestone.score, 2);
+  assert.deepEqual(exactMilestone.matchedTerms, ['v6']);
   assert.ok(labelOnly.score > bodyOnly.score);
+  // Exact body phrase (+2) beats non-phrase body match of same terms
+  assert.equal(bodyPhrase.score, 6);
+  assert.equal(bodyNoBoundaryPhrase.score, 1);
   assert.deepEqual(exactTitle.matchedTerms, ['draft', 'overlap']);
   assert.deepEqual(stemTitle.matchedTerms, ['draft', 'overlap']);
   assert.deepEqual(labelOnly.matchedTerms, ['draft', 'overlap']);
 
-  // Tie-breaker: equal score and matchedTerms sorts by issue number ascending
+  // Tie-breakers: equal score prefers more matchedTerms, then lower issue number ascending
   const tieIssues = [
-    { number: 30, title: 'Sync hooks', body: '', labels: [], milestone: null },
-    { number: 20, title: 'Sync hooks', body: '', labels: [], milestone: null },
+    { number: 10, title: 'Alpha task', body: '', labels: [], milestone: null }, // score 6, 1 matchedTerm
+    { number: 30, title: 'Other', body: 'beta details', labels: ['alpha'], milestone: null }, // score 4+2=6, 2 matchedTerms
+    { number: 20, title: 'Other', body: 'beta details', labels: ['alpha'], milestone: null }, // score 4+2=6, 2 matchedTerms
   ];
   const { run } = makeFakeRun({ pages: [tieIssues] });
-  const result = findOverlappingIssues({ projectRoot: '/repo', queries: ['sync hooks'], run });
-  assert.deepEqual(result.candidates.map((c) => c.number), [20, 30]);
+  const result = findOverlappingIssues({ projectRoot: '/repo', queries: ['alpha beta'], run });
+  assert.deepEqual(result.candidates.map((c) => c.number), [20, 30, 10]);
+
+  // Programmatic limit validation rejects non-positive / NaN / oversized values
+  assert.throws(() => findOverlappingIssues({ projectRoot: '/repo', queries: ['alpha'], limit: 0, run }), RangeError);
+  assert.throws(() => findOverlappingIssues({ projectRoot: '/repo', queries: ['alpha'], limit: -1, run }), RangeError);
+  assert.throws(() => findOverlappingIssues({ projectRoot: '/repo', queries: ['alpha'], limit: Number.NaN, run }), RangeError);
+  assert.throws(() => findOverlappingIssues({ projectRoot: '/repo', queries: ['alpha'], limit: MAX_LIMIT + 1, run }), RangeError);
 });
 
 test('AC4: returns exit 0 with no_matches on zero open issues or zero keyword overlap', () => {
@@ -272,19 +315,44 @@ test('AC4: returns exit 0 with no_matches on zero open issues or zero keyword ov
 test('AC4: emits structured overlap_check_unavailable JSON and exit 1 on remote, auth, timeout, and malformed API failures', () => {
   const cases = [
     {
-      name: 'non-GitHub / missing origin remote',
+      name: 'missing origin remote',
       mock: makeFakeRun({ remoteStatus: 1 }),
       expectMatch: /not a GitHub repository/i,
+      expectNoGhCalls: true,
+    },
+    {
+      name: 'git remote timeout (ETIMEDOUT)',
+      mock: makeFakeRun({ remoteError: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }) }),
+      expectMatch: /not a GitHub repository/i,
+      expectNoGhCalls: true,
     },
     {
       name: 'unparseable local path origin',
       mock: makeFakeRun({ remoteUrl: '/local/bare/repo.git' }),
       expectMatch: /not a GitHub repository/i,
+      expectNoGhCalls: true,
+    },
+    {
+      name: 'non-GitHub HTTPS remote (GitLab)',
+      mock: makeFakeRun({ remoteUrl: 'https://gitlab.com/org/repo.git' }),
+      expectMatch: /not a GitHub repository/i,
+      expectNoGhCalls: true,
+    },
+    {
+      name: 'non-GitHub SSH remote (Bitbucket)',
+      mock: makeFakeRun({ remoteUrl: 'git@bitbucket.org:org/repo.git' }),
+      expectMatch: /not a GitHub repository/i,
+      expectNoGhCalls: true,
     },
     {
       name: 'gh CLI non-zero / unauthenticated',
       mock: makeFakeRun({ ghStatus: 1, ghStderr: 'HTTP 401: Bad credentials' }),
       expectMatch: /Bad credentials/,
+    },
+    {
+      name: 'gh CLI spawn error with empty stderr preserves error.message',
+      mock: makeFakeRun({ ghStderr: '', ghError: Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }) }),
+      expectMatch: /spawnSync gh ENOBUFS/,
     },
     {
       name: 'gh CLI wall-clock timeout (ETIMEDOUT)',
@@ -321,7 +389,30 @@ test('AC4: emits structured overlap_check_unavailable JSON and exit 1 on remote,
     assert.equal(parsed.ok, false, tc.name);
     assert.equal(parsed.reasonCode, OVERLAP_CHECK_UNAVAILABLE, tc.name);
     assert.match(parsed.message, tc.expectMatch, tc.name);
+    if (tc.expectNoGhCalls) {
+      assert.equal(
+        tc.mock.calls.filter((c) => c.cmd === 'gh').length,
+        0,
+        `${tc.name} must not call gh`,
+      );
+    }
   }
+
+  // Custom enterprise GH_HOST injected via env is accepted cleanly
+  const enterpriseMock = makeFakeRun({
+    remoteUrl: 'https://git.corp.example.com/team/app.git',
+    pages: [[{ number: 7, title: 'Overlap enterprise check', body: '', labels: [] }]],
+  });
+  const enterpriseRes = captureCli(
+    ['--project', '/repo', '--query', 'overlap'],
+    enterpriseMock.run,
+    { GH_HOST: 'git.corp.example.com' },
+  );
+  assert.equal(enterpriseRes.code, 0);
+  const enterpriseParsed = JSON.parse(enterpriseRes.stdout);
+  assert.equal(enterpriseParsed.ok, true);
+  assert.equal(enterpriseParsed.repository, 'team/app');
+  assert.deepEqual(enterpriseParsed.candidates.map((c) => c.number), [7]);
 
   // Max pages safeguard via findOverlappingIssues
   const fullPage = [{ number: 1, title: 'One', body: '', labels: [] }];

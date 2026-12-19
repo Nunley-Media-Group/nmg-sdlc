@@ -22,26 +22,43 @@ function isTimedOut(result) {
   return Boolean(result?.error?.code === 'ETIMEDOUT' || result?.signal === 'SIGTERM');
 }
 
+function isGitHubHost(hostname, ghHost = '') {
+  const host = String(hostname ?? '').trim().toLowerCase();
+  if (!host) return false;
+  if (host === 'github.com' || host.endsWith('.github.com') || /^github[.-]/.test(host)) {
+    return true;
+  }
+  const configured = String(ghHost ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '');
+  return Boolean(configured && host === configured);
+}
+
 /**
  * Parse owner and repo name from an HTTPS or SSH GitHub remote URL.
  */
-export function parseGitHubRemote(remoteUrl) {
+export function parseGitHubRemote(remoteUrl, { ghHost = '' } = {}) {
   const raw = String(remoteUrl ?? '').trim();
   if (!raw) return null;
   const match = raw.match(
-    /^(?:https?:\/\/[^/]+\/|ssh:\/\/git@[^/]+\/|git@[^:]+:)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/,
+    /^(?:(?:https?|ssh):\/\/(?:[^/@\s]+@)?([^/:\s]+)(?::\d+)?\/|[^@\s:]+@([^:\s]+):)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/,
   );
   if (!match) return null;
-  return { owner: match[1], repo: match[2], fullName: `${match[1]}/${match[2]}` };
+  const host = match[1] ?? match[2];
+  if (!isGitHubHost(host, ghHost)) return null;
+  return { owner: match[3], repo: match[4], fullName: `${match[3]}/${match[4]}`, host: host.toLowerCase() };
 }
 
 /**
  * Resolve `owner/repo` strictly from `git remote get-url origin` (never `gh repo view`).
  */
-export function resolveRepository(cwd, run = defaultRun, { timeoutMs = DEFAULT_GH_TIMEOUT_MS } = {}) {
+export function resolveRepository(cwd, run = defaultRun, { timeoutMs = DEFAULT_GH_TIMEOUT_MS, env = process.env } = {}) {
   const result = run('git', ['remote', 'get-url', 'origin'], { cwd, timeout: timeoutMs });
   if (isTimedOut(result) || result?.status !== 0) return null;
-  return parseGitHubRemote(result.stdout);
+  return parseGitHubRemote(result.stdout, { ghHost: env?.GH_HOST ?? '' });
 }
 
 /**
@@ -57,7 +74,7 @@ export function ghRestJson(
     throw new Error(`${description} timed out after ${Math.round(timeoutMs / 1000)}s`);
   }
   if (!result || result.status !== 0) {
-    const detail = String(result?.stderr ?? result?.error?.message ?? '').trim();
+    const detail = String(result?.stderr ?? '').trim() || String(result?.error?.message ?? '').trim();
     throw new Error(`${description} failed${detail ? `: ${detail}` : ''}`);
   }
   try {
@@ -116,11 +133,14 @@ export function fetchOpenIssues({
     timeoutMs,
   });
   const issues = [];
+  const seen = new Set();
   for (const row of rows) {
     if (row?.pull_request) continue;
     if (!Number.isSafeInteger(row?.number) || row.number <= 0 || typeof row?.title !== 'string') {
       throw new Error('Open issues response contained an invalid issue row');
     }
+    if (seen.has(row.number)) continue;
+    seen.add(row.number);
     const labels = Array.isArray(row.labels)
       ? row.labels.map((label) => (typeof label === 'string' ? label : label?.name)).filter(Boolean)
       : [];
