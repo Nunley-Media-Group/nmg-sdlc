@@ -2,11 +2,24 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+export const DEFAULT_GH_TIMEOUT_MS = 30_000;
+export const DEFAULT_PAGE_SIZE = 100;
+export const DEFAULT_MAX_PAGES = 50;
+
 /**
  * Default synchronous process runner injected by CLI entrypoints.
  */
 export function defaultRun(command, args, options = {}) {
-  return spawnSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...options });
+  return spawnSync(command, args, {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: DEFAULT_GH_TIMEOUT_MS,
+    ...options,
+  });
+}
+
+function isTimedOut(result) {
+  return Boolean(result?.error?.code === 'ETIMEDOUT' || result?.signal === 'SIGTERM');
 }
 
 /**
@@ -25,19 +38,26 @@ export function parseGitHubRemote(remoteUrl) {
 /**
  * Resolve `owner/repo` strictly from `git remote get-url origin` (never `gh repo view`).
  */
-export function resolveRepository(cwd, run = defaultRun) {
-  const result = run('git', ['remote', 'get-url', 'origin'], { cwd });
-  if (result?.status !== 0) return null;
+export function resolveRepository(cwd, run = defaultRun, { timeoutMs = DEFAULT_GH_TIMEOUT_MS } = {}) {
+  const result = run('git', ['remote', 'get-url', 'origin'], { cwd, timeout: timeoutMs });
+  if (isTimedOut(result) || result?.status !== 0) return null;
   return parseGitHubRemote(result.stdout);
 }
 
 /**
  * Execute a `gh api` REST command and parse its JSON response.
  */
-export function ghRestJson(cwd, args, { run = defaultRun, description = 'GitHub REST call' } = {}) {
-  const result = run('gh', ['api', ...args], { cwd });
+export function ghRestJson(
+  cwd,
+  args,
+  { run = defaultRun, description = 'GitHub REST call', timeoutMs = DEFAULT_GH_TIMEOUT_MS } = {},
+) {
+  const result = run('gh', ['api', ...args], { cwd, timeout: timeoutMs });
+  if (isTimedOut(result)) {
+    throw new Error(`${description} timed out after ${Math.round(timeoutMs / 1000)}s`);
+  }
   if (!result || result.status !== 0) {
-    const detail = String(result?.stderr ?? '').trim();
+    const detail = String(result?.stderr ?? result?.error?.message ?? '').trim();
     throw new Error(`${description} failed${detail ? `: ${detail}` : ''}`);
   }
   try {
@@ -45,6 +65,74 @@ export function ghRestJson(cwd, args, { run = defaultRun, description = 'GitHub 
   } catch (error) {
     throw new Error(`${description} returned malformed JSON: ${error.message}`);
   }
+}
+
+/**
+ * Paginate a GitHub REST list endpoint (`--method GET`) without query-string mutation.
+ */
+export function paginateGitHubRest({
+  cwd,
+  run = defaultRun,
+  pathWithoutQuery,
+  description = 'GitHub REST list',
+  state = 'open',
+  pageSize = DEFAULT_PAGE_SIZE,
+  maxPages = DEFAULT_MAX_PAGES,
+  timeoutMs = DEFAULT_GH_TIMEOUT_MS,
+} = {}) {
+  const rows = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const chunk = ghRestJson(
+      cwd,
+      ['--method', 'GET', pathWithoutQuery, '-f', `state=${state}`, '-f', `per_page=${pageSize}`, '-f', `page=${page}`],
+      { run, description: `${description} (page ${page})`, timeoutMs },
+    );
+    if (!Array.isArray(chunk)) throw new Error(`${description} returned non-array`);
+    rows.push(...chunk);
+    if (chunk.length < pageSize) return rows;
+  }
+  throw new Error(`${description} exceeded ${maxPages} pages`);
+}
+
+/**
+ * Fetch all open GitHub issues (excluding pull requests) via paginated REST `gh api`.
+ */
+export function fetchOpenIssues({
+  cwd,
+  repository,
+  run = defaultRun,
+  pageSize = DEFAULT_PAGE_SIZE,
+  maxPages = DEFAULT_MAX_PAGES,
+  timeoutMs = DEFAULT_GH_TIMEOUT_MS,
+} = {}) {
+  const rows = paginateGitHubRest({
+    cwd,
+    run,
+    pathWithoutQuery: `repos/${repository}/issues`,
+    description: 'Open issues',
+    state: 'open',
+    pageSize,
+    maxPages,
+    timeoutMs,
+  });
+  const issues = [];
+  for (const row of rows) {
+    if (row?.pull_request) continue;
+    if (!Number.isSafeInteger(row?.number) || row.number <= 0 || typeof row?.title !== 'string') {
+      throw new Error('Open issues response contained an invalid issue row');
+    }
+    const labels = Array.isArray(row.labels)
+      ? row.labels.map((label) => (typeof label === 'string' ? label : label?.name)).filter(Boolean)
+      : [];
+    issues.push({
+      number: row.number,
+      title: row.title,
+      body: typeof row.body === 'string' ? row.body : '',
+      labels,
+      milestone: typeof row.milestone?.title === 'string' ? row.milestone.title : null,
+    });
+  }
+  return issues.sort((a, b) => a.number - b.number);
 }
 
 /**

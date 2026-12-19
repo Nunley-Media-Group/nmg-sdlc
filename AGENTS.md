@@ -7,7 +7,7 @@ Harness-agnostic SDLC plugin (`plugin.json`, `.claude-plugin/plugin.json`, `.cod
 - `skills/` — 4 portable Agent Skills (`sdlc-deliver`, `sdlc-draft-issue`, `sdlc-onboard`, `sdlc-retro`)
 - `rules/AGENTS.md` — Compact always-on SDLC + `/learn` routing invariants (< 24KB)
 - `hooks.json` & `hooks/hooks.json` — Antigravity (`run_command`) and Claude Code (`Bash`) `PreToolUse` guards routing to `scripts/pretool-guard.mjs`
-- `scripts/` — Zero-dependency Node 20+ ESM helpers (`bump-version.mjs`, `gh-issue-deps.mjs`, `pretool-guard.mjs`, `ready-set.mjs`, `run-hooks.mjs`, `stitch-design-ref.mjs`, `validate-plugin.mjs`, `lib/changelog-guard.mjs`, `lib/diff-hygiene.mjs`, `lib/github-rest.mjs`, `lib/hooks-core.mjs`, `lib/stitch-fetch.mjs`, `lib/stitch-parser.mjs`) + `scripts/__tests__/`
+- `scripts/` — Zero-dependency Node 20+ ESM helpers (`bump-version.mjs`, `find-overlapping-issues.mjs`, `gh-issue-deps.mjs`, `pretool-guard.mjs`, `ready-set.mjs`, `run-hooks.mjs`, `stitch-design-ref.mjs`, `validate-plugin.mjs`, `lib/changelog-guard.mjs`, `lib/diff-hygiene.mjs`, `lib/github-rest.mjs`, `lib/hooks-core.mjs`, `lib/stitch-fetch.mjs`, `lib/stitch-parser.mjs`) + `scripts/__tests__/`
 
 ## Verification
 
