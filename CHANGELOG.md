@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.7.0] - 2026-12-24
+
+### Features
+
+- Add code and user experience impact analysis, architecture guidance, and automatic Google Stitch mockup updates when drafting issues (#867)
+
 ## [6.6.0] - 2026-12-19
 
 ### Features
