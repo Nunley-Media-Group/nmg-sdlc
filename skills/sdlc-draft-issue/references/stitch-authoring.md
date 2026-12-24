@@ -7,6 +7,7 @@ Use this workflow during `/sdlc-draft-issue` **only for UI/frontend issues**. Fo
 Run `stitch status --json` (and never read credential files or print tokens):
 
 - **`authenticated: true` and `canvas.present: true`** (or `experiments.canvas` enabled): Proceed with the Canvas authoring workflow below.
+- **`authenticated: true` and `canvas.present: false`** (Canvas disabled): Offer to enable Canvas (`stitch enable canvas`) and re-check `stitch status --json`; if Canvas cannot be enabled or the target is an existing classic/non-Canvas project, note that explicitly before using classic-only commands (`stitch generate screen` / `stitch edit screen`) or emit a non-blocking warning and continue drafting with existing links / local `DESIGN.md`.
 - **Missing `stitch` CLI, `authenticated: false`, or command/network failure**: Surface a concise non-blocking warning, preserve any user-provided Stitch links or committed local `DESIGN.md` fallback, and continue drafting the issue normally. Keep the repository working tree clean of temporary HTML or capture files.
 
 ## 2. Discover & Confirm the Target Project
@@ -25,11 +26,10 @@ Default strictly to Canvas workflows when `canvas.present: true` — do **not** 
   - `stitch create message "<concise UI prompt grounded in UX impact, states, and DESIGN.md>" --wait --project <projectId> --json`
   - Inspect updated files and canvas nodes afterward (`stitch find files --project <projectId> --json`, `stitch find nodes --type screen --project <projectId> --json`).
 - **Direct file updates (`DESIGN.md` or screen HTML)**:
-  - Read current content and `data.etag` first (`stitch get file <path> --out <scratch-path> --project <projectId> --json`).
-  - Save with optimistic concurrency (`stitch save file <path> --file <scratch-path> --etag "<etag>" --project <projectId> --json`); on `ETAG_CONFLICT`, re-fetch the latest `etag`, reconcile changes, and retry.
-  - Frame new files on the canvas with `stitch add node <path> --type screen --size <mobile|tablet|desktop|WxH> --after <node-id> --project <projectId> --json`.
+  - For an **existing** file, read current content and `data.etag` first (`stitch get file <path> --out <scratch-path> --project <projectId> --json`), then save with optimistic concurrency (`stitch save file <path> --file <scratch-path> --etag "<etag>" --project <projectId> --json`); on `ETAG_CONFLICT`, re-fetch the latest `etag`, reconcile changes, and retry. Omit `--etag` when creating a **new** file with `stitch save file`.
+  - Frame new files on the canvas with `stitch add node <path> --type screen --size <mobile|tablet|desktop|WxH> --after <node-id> --project <projectId> --json` (or `--at <X,Y>` when placing the first node on an empty canvas; pass `--at` or `--after`, never both).
 - **Keep the repo clean**: Store any temporary downloaded HTML/assets in scratch storage outside the repository working tree (never leave temporary capture files in the repo).
-- **Failure handling**: On `TIMEOUT`, `NETWORK_ERROR`, or auth/API errors during a Stitch mutation, stop retrying blindly (for `TIMEOUT`/`NETWORK_ERROR` on `create message --wait`, poll `stitch get conversation` / `stitch find messages` first so you do not start duplicate turns). If the mutation cannot complete, record a non-blocking warning and continue drafting with any existing links or local `DESIGN.md`.
+- **Failure handling**: On `TIMEOUT`, `NETWORK_ERROR`, or auth/API errors during a Stitch mutation, stop retrying blindly (for `TIMEOUT`/`NETWORK_ERROR` on `create message --wait`, poll `stitch get conversation <conversation-id> --project <projectId> --json` and `stitch find messages --conversation <conversation-id> --project <projectId> --json` first so you do not start duplicate turns). If the mutation cannot complete, record a non-blocking warning and continue drafting with any existing links or local `DESIGN.md`.
 
 ## 4. Resolve Links & Populate `## Design Reference`
 
