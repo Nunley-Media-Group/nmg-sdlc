@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.8.0] - 2026-12-25
+
+### Features
+
+- Automatically clean up temporary issue workspaces and merged local branches after delivery merges to main (#869)
+
 ## [6.7.0] - 2026-12-24
 
 ### Features
