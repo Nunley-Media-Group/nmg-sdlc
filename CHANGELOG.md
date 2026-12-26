@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.11.0] - 2026-12-26
+
+### Features
+
+- Require inspecting git history and fixing every encountered failing test rather than waiving pre-existing failures (#875)
+
 ## [6.10.0] - 2026-12-26
 
 ### Features
