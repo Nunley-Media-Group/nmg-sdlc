@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.9.0] - 2026-12-26
+
+### Features
+
+- Require live end-to-end verification before merging pull requests and strengthen delivery review checks (#871)
+
 ## [6.8.0] - 2026-12-25
 
 ### Features
