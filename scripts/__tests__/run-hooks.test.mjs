@@ -6,10 +6,12 @@ import test from 'node:test';
 import {
   defaultHasBinary,
   isDocsAndAssetsOnlyDiff,
+  isEventStampFresh,
   isReviewStampValid,
+  isTier2StampValid,
   matchGlob,
 } from '../lib/hooks-core.mjs';
-import { getHookStatus, recordReviewStamp, runCli, runHooks } from '../run-hooks.mjs';
+import { getHookStatus, recordReviewStamp, recordTier2Stamp, runCli, runHooks } from '../run-hooks.mjs';
 
 function makeProject(files = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'nmg-hooks-'));
@@ -350,6 +352,155 @@ test('recordReviewStamp binds to HEAD and invalidates on post-review code change
     // HEAD moved to non-version commit invalidates
     const movedRun = createFakeGitRun({ head: 'rev2222' });
     assert.equal(isReviewStampValid(dir, JSON.parse(readFileSync(rec.stampPath, 'utf8')), { run: movedRun.run }).valid, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recordTier2Stamp and isTier2StampValid enforce verdict, evidence, HEAD binding, and invalidation', () => {
+  const dir = makeProject({});
+  try {
+    const { run } = createFakeGitRun({ head: 't2head1' });
+
+    // Invalid verdict fails closed
+    assert.throws(
+      () => recordTier2Stamp({ projectRoot: dir, verdict: 'CHANGES_REQUIRED', evidence: 'proof', run }),
+      (err) => err.reasonCode === 'invalid_tier2_verdict',
+    );
+    // Missing/blank evidence fails closed
+    assert.throws(
+      () => recordTier2Stamp({ projectRoot: dir, verdict: 'PASS', evidence: '   ', run }),
+      (err) => err.reasonCode === 'missing_tier2_evidence',
+    );
+    // Non-git repo fails closed
+    const noGitRun = () => ({ status: 1, stdout: '', stderr: '' });
+    assert.throws(
+      () => recordTier2Stamp({ projectRoot: dir, verdict: 'PASS', evidence: 'live ok', run: noGitRun }),
+      (err) => err.reasonCode === 'git_repo_required',
+    );
+
+    // Record PASS via helper
+    const passRec = recordTier2Stamp({
+      projectRoot: dir,
+      verdict: 'pass',
+      evidence: '  live API + UI verified  ',
+      run,
+      now: () => new Date('2026-12-26T00:00:00Z'),
+    });
+    assert.equal(passRec.ok, true);
+    assert.deepEqual(passRec.tier2, {
+      verdict: 'PASS',
+      head: 't2head1',
+      evidence: 'live API + UI verified',
+      recordedAt: '2026-12-26T00:00:00.000Z',
+    });
+
+    const statusPass = getHookStatus({ projectRoot: dir, run });
+    assert.equal(statusPass.tier2Valid, true);
+    assert.equal(statusPass.tier2.verdict, 'PASS');
+    assert.equal(statusPass.tier2Validity.reason, 'head_matches');
+    assert.equal(statusPass.tier2Validity.tier2Head, 't2head1');
+    assert.equal(statusPass.tier2Validity.verdict, 'PASS');
+
+    // Dirty working tree invalidates tier2
+    const dirtyRun = createFakeGitRun({ head: 't2head1', dirtyFiles: ['src/app.js'] });
+    const dirtyStatus = getHookStatus({ projectRoot: dir, run: dirtyRun.run });
+    assert.equal(dirtyStatus.tier2Valid, false);
+    assert.equal(dirtyStatus.tier2Validity.reason, 'post_tier2_working_tree_dirty');
+
+    // HEAD move invalidates tier2
+    const movedRun = createFakeGitRun({ head: 't2head2' });
+    const movedRes = isTier2StampValid(dir, JSON.parse(readFileSync(passRec.stampPath, 'utf8')), { run: movedRun.run });
+    assert.equal(movedRes.valid, false);
+    assert.equal(movedRes.reason, 'tier2_head_mismatch');
+
+    // Raw stamp edge cases: missing, lowercase verdict, empty evidence
+    assert.equal(isTier2StampValid(dir, {}, { run }).reason, 'missing_tier2_stamp');
+    assert.equal(
+      isTier2StampValid(dir, { tier2: { verdict: 'pass', head: 't2head1', evidence: 'ok' } }, { run }).reason,
+      'tier2_verdict_pass',
+    );
+    assert.equal(
+      isTier2StampValid(dir, { tier2: { verdict: 'PASS', head: 't2head1', evidence: '  ' } }, { run }).reason,
+      'missing_tier2_evidence',
+    );
+
+    // Record NOT_APPLICABLE via CLI and inspect via --status
+    let out = '';
+    let err = '';
+    const cliCode = runCli(
+      ['--project', dir, '--record-tier2', '--verdict', 'NOT_APPLICABLE', '--evidence', 'Pure doc/helper refactor'],
+      {
+        run,
+        now: () => new Date('2026-12-26T01:00:00Z'),
+        stdout: { write: (s) => { out += s; } },
+        stderr: { write: (s) => { err += s; } },
+      },
+    );
+    assert.equal(cliCode, 0);
+    assert.equal(err, '');
+    assert.equal(JSON.parse(out).tier2.verdict, 'NOT_APPLICABLE');
+
+    out = '';
+    const statusCode = runCli(['--project', dir, '--status'], {
+      run,
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: (s) => { err += s; } },
+    });
+    assert.equal(statusCode, 0);
+    const parsedStatus = JSON.parse(out);
+    assert.equal(parsedStatus.tier2Valid, true);
+    assert.equal(parsedStatus.tier2.verdict, 'NOT_APPLICABLE');
+    assert.equal(parsedStatus.tier2Validity.verdict, 'NOT_APPLICABLE');
+
+    // CLI rejects empty --evidence and invalid --verdict with exit 2
+    out = '';
+    const blankEvCode = runCli(
+      ['--project', dir, '--record-tier2', '--verdict', 'PASS', '--evidence', '   '],
+      { run, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } },
+    );
+    assert.equal(blankEvCode, 2);
+    assert.equal(JSON.parse(out).reasonCode, 'missing_tier2_evidence');
+
+    out = '';
+    const badVerdictCode = runCli(
+      ['--project', dir, '--record-tier2', '--verdict', 'SKIP', '--evidence', 'reason'],
+      { run, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } },
+    );
+    assert.equal(badVerdictCode, 2);
+    assert.equal(JSON.parse(out).reasonCode, 'invalid_tier2_verdict');
+
+    // Mutually exclusive flags rejected with exit 2
+    err = '';
+    const mutexCode = runCli(
+      ['--project', dir, '--record-review', '--record-tier2', '--verdict', 'PASS', '--evidence', 'ok'],
+      { run, stdout: { write: () => {} }, stderr: { write: (s) => { err += s; } } },
+    );
+    assert.equal(mutexCode, 2);
+    assert.match(err, /mutually exclusive/i);
+
+    // isEventStampFresh recognizes tier2.versionBump even without review.versionBump
+    const vbRun = createFakeGitRun({
+      head: 't2head2',
+      dirtyFiles: [],
+      postReviewDiff: ['VERSION', 'CHANGELOG.md'],
+    });
+    const freshWithTier2Vb = isEventStampFresh(
+      dir,
+      { head: 't2head1', status: 'passed' },
+      {
+        stamp: {
+          tier2: {
+            verdict: 'PASS',
+            head: 't2head1',
+            evidence: 'live ok',
+            versionBump: { baseHead: 't2head1', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
+          },
+        },
+        run: vbRun.run,
+      },
+    );
+    assert.equal(freshWithTier2Vb, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
