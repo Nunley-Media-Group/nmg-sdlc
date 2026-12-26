@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,7 +9,7 @@ import {
   normalizeChangelogSection,
   validateUserFacingBullets,
 } from '../lib/changelog-guard.mjs';
-import { isReviewStampValid, isTier2StampValid } from '../lib/hooks-core.mjs';
+import { computeNormalizedDiffHash, isReviewStampValid, isTier2StampValid } from '../lib/hooks-core.mjs';
 import {
   bumpProjectVersion,
   findUndeclaredVersionMirrors,
@@ -17,6 +18,8 @@ import {
   rollChangelog,
   runCli,
 } from '../bump-version.mjs';
+import { evaluatePreToolUse } from '../pretool-guard.mjs';
+import { recordReviewStamp, recordTier2Stamp, runHooks } from '../run-hooks.mjs';
 
 function makeProject(files = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'nmg-bump-'));
@@ -934,5 +937,246 @@ test('AC5: user-facing sections fail closed on internal/technical leaks and inva
     assert.equal(readFileSync(path.join(dir, 'VERSION'), 'utf8'), '1.0.0\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC4: bumpProjectVersion preserves valid review and tier2 stamps across a clean rebase', () => {
+  const dir = makeProject({
+    VERSION: '1.0.0\n',
+    'package.json': '{"name":"demo","version":"1.0.0"}\n',
+    'AGENTS.md': '## Versioning\n| File | Field |\n| --- | --- |\n| `package.json` | `version` |\n',
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n',
+    '.agents/sdlc-hooks.json': JSON.stringify({ schemaVersion: 1, hooks: {} }),
+  });
+
+  const prDiff = [
+    'diff --git a/src/feat.js b/src/feat.js',
+    'index 111..222 100644',
+    '--- a/src/feat.js',
+    '+++ b/src/feat.js',
+    '@@ -1 +1 @@',
+    '-export const x = 1;',
+    '+export const x = 2;',
+  ].join('\n');
+
+  try {
+    const patchId = computeNormalizedDiffHash(prDiff, new Set(['VERSION', 'CHANGELOG.md', 'package.json']));
+    mkdirSync(path.join(dir, '.git'), { recursive: true });
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        review: {
+          verdict: 'PASS',
+          head: 'pr1',
+          baseRef: 'origin/main',
+          baseSha: 'main1',
+          diffPatchId: patchId,
+          nonVersionFiles: ['src/feat.js'],
+        },
+        tier2: {
+          verdict: 'PASS',
+          head: 'pr1',
+          evidence: 'live ok',
+          baseRef: 'origin/main',
+          baseSha: 'main1',
+          diffPatchId: patchId,
+          nonVersionFiles: ['src/feat.js'],
+        },
+      }),
+    );
+
+    let currentHead = 'pr2';
+    let dirtyFiles = [];
+    let currentDiff = prDiff;
+    const makeRun = () => (cmd, args) => {
+      if (cmd !== 'git') return { status: 0, stdout: '', stderr: '' };
+      if (args[0] === 'rev-parse' && args[1] === '--git-dir') return { status: 0, stdout: '.git\n', stderr: '' };
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { status: 0, stdout: `${currentHead}\n`, stderr: '' };
+      if (args[0] === 'rev-parse' && args[1] === '--verify') {
+        return args[3] === 'origin/main' ? { status: 0, stdout: 'main2\n', stderr: '' } : { status: 1, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor') return { status: 0, stdout: '', stderr: '' };
+      if (args[0] === 'merge-base') return { status: 0, stdout: 'main2\n', stderr: '' };
+      if (args[0] === 'diff' && args[1] === '--name-only' && args[2] === 'origin/main...HEAD') {
+        return { status: 0, stdout: 'src/feat.js\nVERSION\n', stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '--name-only' && args[2] === 'main1' && args[3] === 'main2') {
+        return { status: 0, stdout: 'src/other.js\nVERSION\n', stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '--name-only' && args.length === 4) {
+        return { status: 0, stdout: 'src/other.js\nVERSION\nCHANGELOG.md\npackage.json\n', stderr: '' };
+      }
+      if (args[0] === 'diff' && args[1] === '-U0' && args[2] === 'origin/main...HEAD') {
+        return { status: 0, stdout: currentDiff, stderr: '' };
+      }
+      if (args[0] === 'status' && args[1] === '--porcelain') {
+        return { status: 0, stdout: dirtyFiles.map((f) => ` M ${f}`).join('\n'), stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+
+    const res = bumpProjectVersion({
+      projectRoot: dir,
+      issueNumber: 873,
+      labels: ['enhancement'],
+      title: 'Re-bump after rebase',
+      run: makeRun(),
+    });
+    assert.equal(res.version, '1.1.0');
+
+    const updated = JSON.parse(readFileSync(path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'), 'utf8'));
+    assert.equal(updated.review.versionBump.baseHead, 'pr1');
+    assert.equal(updated.review.versionBump.bumpedFromHead, 'pr2');
+    assert.equal(updated.tier2.versionBump.baseHead, 'pr1');
+    assert.equal(updated.tier2.versionBump.bumpedFromHead, 'pr2');
+
+    // Valid while dirty with bumped files
+    dirtyFiles = ['VERSION', 'CHANGELOG.md', 'package.json'];
+    assert.equal(isReviewStampValid(dir, updated, { run: makeRun() }).reason, 'clean_rebase_since_review');
+    assert.equal(isTier2StampValid(dir, updated, { run: makeRun() }).reason, 'clean_rebase_since_tier2');
+
+    // Valid after committing bumped files
+    currentHead = 'pr3';
+    dirtyFiles = [];
+    assert.equal(isReviewStampValid(dir, updated, { run: makeRun() }).reason, 'clean_rebase_since_review');
+    assert.equal(isTier2StampValid(dir, updated, { run: makeRun() }).reason, 'clean_rebase_since_tier2');
+
+    // Invalid if PR code hunk changes after rebase
+    currentDiff = prDiff.replace('+export const x = 2;', '+export const x = 3;');
+    assert.equal(isReviewStampValid(dir, updated, { run: makeRun() }).reason, 'post_review_code_changed');
+    assert.equal(isTier2StampValid(dir, updated, { run: makeRun() }).reason, 'post_tier2_code_changed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('integration: real git rebase/merge, dirty-tree rejection, verify:tier2 hook, and tier2RequiredPaths', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'nmg-tier2-int-'));
+  const bare = path.join(root, 'origin.git');
+  const work = path.join(root, 'work');
+  const upstream = path.join(root, 'upstream');
+  const git = (cwd, args) => {
+    const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+
+  try {
+    git(root, ['init', '--bare', '-b', 'main', bare]);
+    git(root, ['clone', bare, work]);
+    git(work, ['config', 'user.email', 'test@example.com']);
+    git(work, ['config', 'user.name', 'Test User']);
+
+    writeFileSync(path.join(work, 'VERSION'), '1.0.0\n');
+    writeFileSync(path.join(work, 'package.json'), '{"name":"demo","version":"1.0.0"}\n');
+    writeFileSync(path.join(work, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n');
+    writeFileSync(
+      path.join(work, 'AGENTS.md'),
+      '## Versioning\n| File | Field |\n| --- | --- |\n| `package.json` | `version` |\n',
+    );
+    mkdirSync(path.join(work, '.agents'), { recursive: true });
+    writeFileSync(
+      path.join(work, '.agents/sdlc-hooks.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        tier2RequiredPaths: ['src/**'],
+        hooks: {
+          'verify:tier2': [
+            { id: 'smoke', type: 'command', command: 'node -e "process.exit(0)"', paths: ['src/**'], onFail: 'block' },
+          ],
+        },
+      }),
+    );
+    mkdirSync(path.join(work, 'src'), { recursive: true });
+    writeFileSync(path.join(work, 'src/feature.js'), 'export const v = 1;\n');
+    writeFileSync(path.join(work, 'src/other.js'), 'export const o = 1;\n');
+    git(work, ['add', '.']);
+    git(work, ['commit', '-m', 'init']);
+    git(work, ['push', '-u', 'origin', 'main']);
+
+    // Feature branch edit
+    git(work, ['checkout', '-b', 'feat/100']);
+    writeFileSync(path.join(work, 'src/feature.js'), 'export const v = 2;\n');
+    git(work, ['add', 'src/feature.js']);
+    git(work, ['commit', '-m', 'feat: update feature']);
+
+    // Dirty tree rejected on recordReviewStamp
+    writeFileSync(path.join(work, 'stray.txt'), 'dirty\n');
+    assert.throws(
+      () => recordReviewStamp({ projectRoot: work, verdict: 'PASS' }),
+      (err) => err.reasonCode === 'working_tree_dirty' && err.details.files.includes('stray.txt'),
+    );
+    rmSync(path.join(work, 'stray.txt'));
+
+    // tier2RequiredPaths blocks NOT_APPLICABLE
+    assert.throws(
+      () => recordTier2Stamp({ projectRoot: work, verdict: 'NOT_APPLICABLE', evidence: 'skip' }),
+      (err) => err.reasonCode === 'tier2_not_applicable_disallowed',
+    );
+
+    // verify:tier2 hook enforced before PASS
+    assert.throws(
+      () => recordTier2Stamp({ projectRoot: work, verdict: 'PASS', evidence: 'live ok' }),
+      (err) => err.reasonCode === 'tier2_hook_required',
+    );
+
+    // Record clean review, verify:tier2 hook, tier2 PASS, and bump version
+    recordReviewStamp({ projectRoot: work, verdict: 'PASS' });
+    assert.equal(runHooks({ projectRoot: work, event: 'verify:tier2' }).exitCode, 0);
+    recordTier2Stamp({ projectRoot: work, verdict: 'PASS', evidence: 'live smoke ok' });
+    bumpProjectVersion({ projectRoot: work, issueNumber: 100, labels: ['enhancement'], title: 'Feature' });
+    git(work, ['add', 'VERSION', 'CHANGELOG.md', 'package.json']);
+    git(work, ['commit', '-m', 'chore: bump 1.1.0']);
+
+    // Advance origin/main with unrelated non-overlapping change
+    git(root, ['clone', bare, upstream]);
+    git(upstream, ['config', 'user.email', 'up@example.com']);
+    git(upstream, ['config', 'user.name', 'Upstream']);
+    writeFileSync(path.join(upstream, 'src/other.js'), 'export const o = 2;\n');
+    git(upstream, ['add', 'src/other.js']);
+    git(upstream, ['commit', '-m', 'upstream: unrelated change']);
+    git(upstream, ['push', 'origin', 'main']);
+
+    // Rebase onto newer origin/main -> review, tier2, and verify:tier2 stay valid; before:pr required on new HEAD
+    git(work, ['fetch', 'origin']);
+    git(work, ['rebase', 'origin/main']);
+    assert.equal(
+      evaluatePreToolUse({ tool_input: { command: 'gh pr merge 1 --squash' }, cwd: work }).decision,
+      'deny',
+    );
+    assert.equal(runHooks({ projectRoot: work, event: 'before:pr' }).exitCode, 0);
+    assert.equal(
+      evaluatePreToolUse({ tool_input: { command: 'gh pr merge 1 --squash' }, cwd: work }).decision,
+      'allow',
+    );
+
+    // Merge origin/main after another non-overlapping upstream commit -> still allowed after before:pr
+    writeFileSync(path.join(upstream, 'src/other.js'), 'export const o = 3;\n');
+    git(upstream, ['add', 'src/other.js']);
+    git(upstream, ['commit', '-m', 'upstream: second unrelated change']);
+    git(upstream, ['push', 'origin', 'main']);
+    git(work, ['fetch', 'origin']);
+    git(work, ['merge', '--no-edit', 'origin/main']);
+    assert.equal(runHooks({ projectRoot: work, event: 'before:pr' }).exitCode, 0);
+    assert.equal(
+      evaluatePreToolUse({ tool_input: { command: 'gh pr merge 1 --squash' }, cwd: work }).decision,
+      'allow',
+    );
+
+    // Overlapping upstream commit -> denied on merge
+    writeFileSync(path.join(upstream, 'src/feature.js'), 'export const v = 99;\n');
+    git(upstream, ['add', 'src/feature.js']);
+    git(upstream, ['commit', '-m', 'upstream: overlap feature']);
+    git(upstream, ['push', 'origin', 'main']);
+    git(work, ['fetch', 'origin']);
+    git(work, ['merge', '-X', 'ours', '--no-edit', 'origin/main']);
+    assert.equal(runHooks({ projectRoot: work, event: 'before:pr' }).exitCode, 0);
+    const overlapVerdict = evaluatePreToolUse(
+      { toolCall: { name: 'run_command', args: { CommandLine: 'gh pr merge 1 --squash' } }, cwd: work },
+    );
+    assert.equal(overlapVerdict.decision, 'deny');
+    assert.match(overlapVerdict.reason, /review_rebase_overlap.*src\/feature\.js/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
