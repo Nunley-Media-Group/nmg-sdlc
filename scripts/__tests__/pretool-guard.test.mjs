@@ -217,7 +217,7 @@ test('evaluatePreToolUse gates ready PR create (allowing unrunnable) and PR merg
     assert.equal(mergeNoReview.decision, 'deny');
     assert.match(mergeNoReview.reason, /review stamp/i);
 
-    // Record valid review stamp from pre-bump HEAD with post-bump preserved files -> merge allowed!
+    // Record valid review stamp, missing tier2 stamp -> merge blocked on tier2 (ready create still allowed)
     writeFileSync(
       path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
       JSON.stringify({
@@ -235,11 +235,120 @@ test('evaluatePreToolUse gates ready PR create (allowing unrunnable) and PR merg
       changedFiles: ['src/app.js', 'VERSION', 'CHANGELOG.md'],
       postReviewDiff: ['VERSION', 'CHANGELOG.md'],
     });
-    const mergeOk = evaluatePreToolUse(
+    assert.equal(
+      evaluatePreToolUse({ tool_input: { command: 'gh pr create --title "Feat"' }, cwd: dir }, { run: mergeOkRun }).decision,
+      'allow',
+    );
+    const mergeNoTier2 = evaluatePreToolUse(
       { tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir },
       { run: mergeOkRun },
     );
-    assert.equal(mergeOk.decision, 'allow');
+    assert.equal(mergeNoTier2.decision, 'deny');
+    assert.match(mergeNoTier2.reason, /Tier 2.*missing_tier2_stamp/);
+    assert.match(mergeNoTier2.reason, /--record-tier2/);
+
+    // Invalid tier2 verdict / empty evidence / post-tier2 code edit all deny merge
+    for (const [tier2Entry, expectedReason, runOverride] of [
+      [{ verdict: 'FAIL', head: 'head111', evidence: 'failed' }, 'tier2_verdict_fail', mergeOkRun],
+      [{ verdict: 'PASS', head: 'head111', evidence: '   ' }, 'missing_tier2_evidence', mergeOkRun],
+      [
+        {
+          verdict: 'PASS',
+          head: 'head000',
+          evidence: 'live ok',
+          versionBump: { baseHead: 'head000', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
+        },
+        'post_tier2_code_changed',
+        makeGitRun(dir, {
+          head: 'head111',
+          baseVersion: '1.0.0',
+          changedFiles: ['src/app.js', 'VERSION', 'CHANGELOG.md'],
+          postReviewDiff: ['VERSION', 'src/sneaky.js'],
+        }),
+      ],
+    ]) {
+      writeFileSync(
+        path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+        JSON.stringify({
+          events: { 'before:pr': { head: 'head111', status: 'passed', exitCode: 0 } },
+          review: {
+            verdict: 'PASS',
+            head: 'head111',
+          },
+          tier2: tier2Entry,
+        }),
+      );
+      const denied = evaluatePreToolUse(
+        { toolCall: { name: 'run_command', args: { CommandLine: 'gh pr merge 10 --squash' } }, cwd: dir },
+        { run: runOverride },
+      );
+      assert.equal(denied.decision, 'deny');
+      assert.ok(denied.reason.includes(expectedReason), `Expected ${expectedReason} in ${denied.reason}`);
+    }
+
+    // Valid PASS and NOT_APPLICABLE tier2 stamps (with version-bump preservation) allow merge
+    for (const verdict of ['PASS', 'NOT_APPLICABLE']) {
+      writeFileSync(
+        path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+        JSON.stringify({
+          events: { 'before:pr': { head: 'head111', status: 'passed', exitCode: 0 } },
+          review: {
+            verdict: 'PASS',
+            head: 'head000',
+            versionBump: { baseHead: 'head000', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
+          },
+          tier2: {
+            verdict,
+            head: 'head000',
+            evidence: 'Verified live behavior or pure refactor',
+            versionBump: { baseHead: 'head000', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
+          },
+        }),
+      );
+      const mergeOk = evaluatePreToolUse(
+        { tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir },
+        { run: mergeOkRun },
+      );
+      assert.equal(mergeOk.decision, 'allow', `Expected allow for tier2 verdict ${verdict}`);
+    }
+
+    // Dual-harness CLI formatting for tier2 deny (Antigravity + Claude)
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        events: { 'before:pr': { head: 'head111', status: 'passed', exitCode: 0 } },
+        review: {
+          verdict: 'PASS',
+          head: 'head000',
+          versionBump: { baseHead: 'head000', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
+        },
+      }),
+    );
+    let agyOut = '';
+    runCli(
+      JSON.stringify({
+        hookEventName: 'PreToolUse',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gh api repos/o/r/pulls/10/merge --method PUT' } },
+        cwd: dir,
+      }),
+      { run: mergeOkRun, stdout: { write: (s) => { agyOut += s; } } },
+    );
+    const agyParsed = JSON.parse(agyOut);
+    assert.equal(agyParsed.decision, 'deny');
+    assert.match(agyParsed.reason, /missing_tier2_stamp/);
+
+    let claudeOut = '';
+    runCli(
+      JSON.stringify({
+        hook_event_name: 'PreToolUse',
+        tool_input: { command: 'gh api repos/o/r/pulls/10/merge --method PUT' },
+        cwd: dir,
+      }),
+      { run: mergeOkRun, stdout: { write: (s) => { claudeOut += s; } } },
+    );
+    const claudeParsed = JSON.parse(claudeOut);
+    assert.equal(claudeParsed.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(claudeParsed.hookSpecificOutput.permissionDecisionReason, /missing_tier2_stamp/);
 
     // Passing before:pr must NOT mask unrunnable/failed/missing before:merge
     writeFileSync(
@@ -268,6 +377,12 @@ test('evaluatePreToolUse gates ready PR create (allowing unrunnable) and PR merg
         review: {
           verdict: 'PASS',
           head: 'head000',
+          versionBump: { baseHead: 'head000', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
+        },
+        tier2: {
+          verdict: 'PASS',
+          head: 'head000',
+          evidence: 'Verified live',
           versionBump: { baseHead: 'head000', allowedFiles: ['VERSION', 'CHANGELOG.md'] },
         },
       }),

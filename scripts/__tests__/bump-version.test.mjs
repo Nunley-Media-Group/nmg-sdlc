@@ -8,7 +8,7 @@ import {
   normalizeChangelogSection,
   validateUserFacingBullets,
 } from '../lib/changelog-guard.mjs';
-import { isReviewStampValid } from '../lib/hooks-core.mjs';
+import { isReviewStampValid, isTier2StampValid } from '../lib/hooks-core.mjs';
 import {
   bumpProjectVersion,
   findUndeclaredVersionMirrors,
@@ -484,6 +484,12 @@ test('bumpProjectVersion chains before:version and after:version hooks, honors -
     }),
     '.git/.nmg-sdlc-hook-stamp.json': JSON.stringify({
       review: { verdict: 'PASS', head: 'rev100' },
+      tier2: {
+        verdict: 'PASS',
+        head: 'rev100',
+        evidence: 'live smoke passed',
+        versionBump: { baseHead: 'rev100', allowedFiles: ['PREEXISTING_OUTPUT.txt'] },
+      },
     }),
   });
 
@@ -557,19 +563,28 @@ test('bumpProjectVersion chains before:version and after:version hooks, honors -
     ]);
     assert.equal(JSON.parse(readFileSync(path.join(dir, 'whats_new.json'), 'utf8')).version, '1.1.0');
 
-    // Review stamp remains valid while dirty with only version + mirror + after:version output
+    // Review and tier2 stamps remain valid while dirty with only version + mirror + after:version output
     const stampAfterBump = JSON.parse(readFileSync(path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'), 'utf8'));
     assert.equal(isReviewStampValid(dir, stampAfterBump, { run: makeRun() }).valid, true);
+    assert.equal(isTier2StampValid(dir, stampAfterBump, { run: makeRun() }).valid, true);
+    assert.ok(stampAfterBump.tier2.versionBump.allowedFiles.includes('PREEXISTING_OUTPUT.txt'));
+    assert.ok(stampAfterBump.tier2.versionBump.allowedFiles.includes('whats_new.json'));
 
-    // Review stamp remains valid after committing only those allowed files
+    // Review and tier2 stamps remain valid after committing only those allowed files
     currentHead = 'rev200';
     dirtyFiles = [];
     postReviewDiff = ['VERSION', 'CHANGELOG.md', 'package.json', 'whats_new.json'];
     assert.equal(isReviewStampValid(dir, stampAfterBump, { run: makeRun() }).valid, true);
+    const tier2AfterCommit = isTier2StampValid(dir, stampAfterBump, { run: makeRun() });
+    assert.equal(tier2AfterCommit.valid, true);
+    assert.equal(tier2AfterCommit.reason, 'version_bump_only_since_tier2');
 
-    // Review stamp invalidates if an unapproved source file changed post-review
+    // Review and tier2 stamps invalidate if an unapproved source file changed post-review / post-tier2
     postReviewDiff = ['VERSION', 'src/sneaky.js'];
     assert.equal(isReviewStampValid(dir, stampAfterBump, { run: makeRun() }).valid, false);
+    const tier2Invalid = isTier2StampValid(dir, stampAfterBump, { run: makeRun() });
+    assert.equal(tier2Invalid.valid, false);
+    assert.equal(tier2Invalid.reason, 'post_tier2_code_changed');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
