@@ -17,10 +17,15 @@ function makeProject(files = {}) {
 
 function makeGitRun(dir, {
   head = 'head111',
+  baseSha = 'base000',
   baseVersion = '1.0.0',
   changedFiles = ['src/app.js'],
   dirtyFiles = [],
+  untrackedFiles = [],
+  diffText = '',
   postReviewDiff = null,
+  isAncestor = true,
+  upstreamDiff = null,
 } = {}) {
   return (cmd, args) => {
     if (cmd !== 'git') return { status: 0, stdout: '', stderr: '' };
@@ -34,7 +39,13 @@ function makeGitRun(dir, {
       return { status: 0, stdout: `${head}\n`, stderr: '' };
     }
     if (args[0] === 'rev-parse' && args[1] === '--verify') {
-      return args[3] === 'origin/main' ? { status: 0, stdout: 'base000\n', stderr: '' } : { status: 1, stdout: '', stderr: '' };
+      return args[3] === 'origin/main' ? { status: 0, stdout: `${baseSha}\n`, stderr: '' } : { status: 1, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
+      return { status: isAncestor ? 0 : 1, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'merge-base') {
+      return { status: 0, stdout: `${baseSha}\n`, stderr: '' };
     }
     if (args[0] === 'show' && args[1] === 'origin/main:VERSION') {
       return { status: 0, stdout: `${baseVersion}\n`, stderr: '' };
@@ -42,17 +53,29 @@ function makeGitRun(dir, {
     if (args[0] === 'diff' && args[1] === '--name-only' && args[2] === 'origin/main...HEAD') {
       return { status: 0, stdout: `${changedFiles.join('\n')}\n`, stderr: '' };
     }
-    if (args[0] === 'diff' && args[1] === '--name-only' && args.length === 4 && postReviewDiff !== null) {
-      return { status: 0, stdout: `${postReviewDiff.join('\n')}\n`, stderr: '' };
+    if (args[0] === 'diff' && args[1] === '--name-only' && args.length === 4) {
+      if (upstreamDiff !== null && args[3] === baseSha) {
+        return { status: 0, stdout: `${upstreamDiff.join('\n')}\n`, stderr: '' };
+      }
+      if (postReviewDiff !== null) {
+        return { status: 0, stdout: `${postReviewDiff.join('\n')}\n`, stderr: '' };
+      }
+    }
+    if (args[0] === 'diff' && args[1] === '-U0' && args[2] === 'origin/main...HEAD') {
+      return { status: 0, stdout: diffText, stderr: '' };
     }
     if (args[0] === 'diff' && args[1] === '--name-only') {
       return { status: 0, stdout: '', stderr: '' };
     }
     if (args[0] === 'ls-files') {
-      return { status: 0, stdout: '', stderr: '' };
+      return { status: 0, stdout: `${untrackedFiles.join('\n')}\n`, stderr: '' };
     }
     if (args[0] === 'status' && args[1] === '--porcelain') {
-      return { status: 0, stdout: dirtyFiles.map((f) => ` M ${f}`).join('\n'), stderr: '' };
+      const lines = [
+        ...dirtyFiles.map((f) => ` M ${f}`),
+        ...untrackedFiles.map((f) => `?? ${f}`),
+      ];
+      return { status: 0, stdout: lines.join('\n'), stderr: '' };
     }
     return { status: 0, stdout: '', stderr: '' };
   };
@@ -494,6 +517,154 @@ test('runCli handles malformed/empty stdin fail-open and emits harness-specific 
     assert.equal(codeClaudeDeny, 0);
     const parsed = JSON.parse(out);
     assert.equal(parsed.hookSpecificOutput.permissionDecision, 'deny');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC1/FR2: dirty-tree denials list exact files and tailored remediation across Antigravity and Claude', () => {
+  const dir = makeProject({
+    'AGENTS.md': '# Repo\n',
+    'REVIEW.md': '# Review\n',
+    VERSION: '1.1.0\n',
+    '.agents/sdlc-hooks.json': '{"schemaVersion":1,"hooks":{}}',
+    '.git/.nmg-sdlc-hook-stamp.json': JSON.stringify({
+      events: { 'before:pr': { head: 'h1', status: 'passed', exitCode: 0 } },
+      review: { verdict: 'PASS', head: 'h1' },
+      tier2: { verdict: 'PASS', head: 'h1', evidence: 'live ok' },
+    }),
+  });
+  try {
+    const dirtyRun = makeGitRun(dir, {
+      head: 'h1',
+      baseVersion: '1.0.0',
+      changedFiles: ['src/app.js'],
+      dirtyFiles: ['src/dirty.js'],
+      untrackedFiles: ['stray.tmp'],
+    });
+
+    // Antigravity: review dirty-tree denial
+    let agyOut = '';
+    runCli(
+      JSON.stringify({
+        hookEventName: 'PreToolUse',
+        toolCall: { name: 'run_command', args: { CommandLine: 'gh pr merge 10 --squash' } },
+        cwd: dir,
+      }),
+      { run: dirtyRun, stdout: { write: (s) => { agyOut += s; } } },
+    );
+    const agyRes = JSON.parse(agyOut);
+    assert.equal(agyRes.decision, 'deny');
+    assert.match(agyRes.reason, /post_review_working_tree_dirty/);
+    assert.match(agyRes.reason, /src\/dirty\.js, stray\.tmp/);
+    assert.match(agyRes.reason, /Commit, stash, or remove/);
+
+    // Claude: tier2 dirty-tree denial (when review allowed version bump on those files)
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        events: { 'before:pr': { head: 'h1', status: 'passed', exitCode: 0 } },
+        review: { verdict: 'PASS', head: 'h1', versionBump: { baseHead: 'h1', allowedFiles: ['src/dirty.js', 'stray.tmp'] } },
+        tier2: { verdict: 'PASS', head: 'h1', evidence: 'live ok' },
+      }),
+    );
+    let claudeOut = '';
+    runCli(
+      JSON.stringify({
+        hook_event_name: 'PreToolUse',
+        tool_input: { command: 'gh pr merge 10 --squash' },
+        cwd: dir,
+      }),
+      { run: dirtyRun, stdout: { write: (s) => { claudeOut += s; } } },
+    );
+    const claudeReason = JSON.parse(claudeOut).hookSpecificOutput.permissionDecisionReason;
+    assert.match(claudeReason, /post_tier2_working_tree_dirty/);
+    assert.match(claudeReason, /src\/dirty\.js, stray\.tmp/);
+    assert.match(claudeReason, /Commit, stash, or remove/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC2/AC3: gh pr merge enforces blocking verify:tier2 hooks and tier2RequiredPaths while pr create stays unblocked', () => {
+  const dir = makeProject({
+    'AGENTS.md': '# Repo\n',
+    'REVIEW.md': '# Review\n',
+    VERSION: '1.1.0\n',
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      schemaVersion: 1,
+      tier2RequiredPaths: ['ui/**', '!ui/**/*.test.js'],
+      hooks: {
+        'verify:tier2': [
+          { id: 'live-e2e', type: 'command', command: 'echo e2e', paths: ['ui/**'], onFail: 'block' },
+        ],
+      },
+    }),
+    '.git/.nmg-sdlc-hook-stamp.json': JSON.stringify({
+      events: { 'before:pr': { head: 'h1', status: 'passed', exitCode: 0 } },
+      review: { verdict: 'PASS', head: 'h1' },
+      tier2: { verdict: 'NOT_APPLICABLE', head: 'h1', evidence: 'skip attempt' },
+    }),
+  });
+  try {
+    const uiRun = makeGitRun(dir, { head: 'h1', baseVersion: '1.0.0', changedFiles: ['ui/view.js', 'ui/view.test.js'] });
+
+    // Ready PR create stays unblocked
+    assert.equal(
+      evaluatePreToolUse({ tool_input: { command: 'gh pr create --title "UI"' }, cwd: dir }, { run: uiRun }).decision,
+      'allow',
+    );
+
+    // Merge blocked on tier2RequiredPaths for NOT_APPLICABLE
+    const denyNa = evaluatePreToolUse({ tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir }, { run: uiRun });
+    assert.equal(denyNa.decision, 'deny');
+    assert.match(denyNa.reason, /tier2RequiredPaths.*ui\/view\.js/);
+
+    // Switch tier2 to PASS, missing verify:tier2 hook stamp -> still denied
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        events: { 'before:pr': { head: 'h1', status: 'passed', exitCode: 0 } },
+        review: { verdict: 'PASS', head: 'h1' },
+        tier2: { verdict: 'PASS', head: 'h1', evidence: 'live ok' },
+      }),
+    );
+    const denyHook = evaluatePreToolUse({ tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir }, { run: uiRun });
+    assert.equal(denyHook.decision, 'deny');
+    assert.match(denyHook.reason, /--hook verify:tier2/);
+
+    // Unrunnable verify:tier2 hook denied on merge
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        events: {
+          'before:pr': { head: 'h1', status: 'passed', exitCode: 0 },
+          'verify:tier2': { head: 'h1', status: 'unrunnable', exitCode: 3, unrunnableHooks: ['live-e2e'] },
+        },
+        review: { verdict: 'PASS', head: 'h1' },
+        tier2: { verdict: 'PASS', head: 'h1', evidence: 'live ok' },
+      }),
+    );
+    const denyUnrun = evaluatePreToolUse({ tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir }, { run: uiRun });
+    assert.equal(denyUnrun.decision, 'deny');
+    assert.match(denyUnrun.reason, /unrunnable/i);
+
+    // Passing verify:tier2 hook allows merge
+    writeFileSync(
+      path.join(dir, '.git/.nmg-sdlc-hook-stamp.json'),
+      JSON.stringify({
+        events: {
+          'before:pr': { head: 'h1', status: 'passed', exitCode: 0 },
+          'verify:tier2': { head: 'h1', status: 'passed', exitCode: 0 },
+        },
+        review: { verdict: 'PASS', head: 'h1' },
+        tier2: { verdict: 'PASS', head: 'h1', evidence: 'live ok' },
+      }),
+    );
+    assert.equal(
+      evaluatePreToolUse({ tool_input: { command: 'gh pr merge 10 --squash' }, cwd: dir }, { run: uiRun }).decision,
+      'allow',
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

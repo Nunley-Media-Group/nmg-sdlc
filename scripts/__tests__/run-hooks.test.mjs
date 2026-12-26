@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  computeNormalizedDiffHash,
   defaultHasBinary,
   isDocsAndAssetsOnlyDiff,
   isEventStampFresh,
   isReviewStampValid,
   isTier2StampValid,
+  loadHooksConfig,
   matchGlob,
 } from '../lib/hooks-core.mjs';
 import { getHookStatus, recordReviewStamp, recordTier2Stamp, runCli, runHooks } from '../run-hooks.mjs';
@@ -26,11 +28,15 @@ function makeProject(files = {}) {
 function createFakeGitRun({
   head = 'abc1111',
   baseRef = 'origin/main',
+  baseSha = 'base000',
   gitDir = '.git',
   changedFiles = ['src/app.js'],
   dirtyFiles = [],
+  untrackedFiles = [],
   diffText = '',
   postReviewDiff = null,
+  isAncestor = true,
+  upstreamDiff = null,
   commandRunner = null,
 } = {}) {
   const calls = [];
@@ -44,13 +50,24 @@ function createFakeGitRun({
         return { status: 0, stdout: `${head}\n`, stderr: '' };
       }
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
-        return args[3] === baseRef ? { status: 0, stdout: 'base000\n', stderr: '' } : { status: 1, stdout: '', stderr: '' };
+        return args[3] === baseRef ? { status: 0, stdout: `${baseSha}\n`, stderr: '' } : { status: 1, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
+        return { status: isAncestor ? 0 : 1, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'merge-base') {
+        return { status: 0, stdout: `${baseSha}\n`, stderr: '' };
       }
       if (args[0] === 'diff' && args[1] === '--name-only' && args[2] === `${baseRef}...HEAD`) {
         return { status: 0, stdout: `${changedFiles.join('\n')}\n`, stderr: '' };
       }
-      if (args[0] === 'diff' && args[1] === '--name-only' && args.length === 4 && postReviewDiff !== null) {
-        return { status: 0, stdout: `${postReviewDiff.join('\n')}\n`, stderr: '' };
+      if (args[0] === 'diff' && args[1] === '--name-only' && args.length === 4) {
+        if (upstreamDiff !== null && args[3] === baseSha) {
+          return { status: 0, stdout: `${upstreamDiff.join('\n')}\n`, stderr: '' };
+        }
+        if (postReviewDiff !== null) {
+          return { status: 0, stdout: `${postReviewDiff.join('\n')}\n`, stderr: '' };
+        }
       }
       if (args[0] === 'diff' && args[1] === '-U0' && args[2] === `${baseRef}...HEAD`) {
         return { status: 0, stdout: diffText, stderr: '' };
@@ -62,10 +79,14 @@ function createFakeGitRun({
         return { status: 0, stdout: '', stderr: '' };
       }
       if (args[0] === 'ls-files') {
-        return { status: 0, stdout: '', stderr: '' };
+        return { status: 0, stdout: `${untrackedFiles.join('\n')}\n`, stderr: '' };
       }
       if (args[0] === 'status' && args[1] === '--porcelain') {
-        return { status: 0, stdout: dirtyFiles.map((f) => ` M ${f}`).join('\n'), stderr: '' };
+        const lines = [
+          ...dirtyFiles.map((f) => ` M ${f}`),
+          ...untrackedFiles.map((f) => `?? ${f}`),
+        ];
+        return { status: 0, stdout: lines.join('\n'), stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
     }
@@ -388,12 +409,14 @@ test('recordTier2Stamp and isTier2StampValid enforce verdict, evidence, HEAD bin
       now: () => new Date('2026-12-26T00:00:00Z'),
     });
     assert.equal(passRec.ok, true);
-    assert.deepEqual(passRec.tier2, {
-      verdict: 'PASS',
-      head: 't2head1',
-      evidence: 'live API + UI verified',
-      recordedAt: '2026-12-26T00:00:00.000Z',
-    });
+    assert.equal(passRec.tier2.verdict, 'PASS');
+    assert.equal(passRec.tier2.head, 't2head1');
+    assert.equal(passRec.tier2.evidence, 'live API + UI verified');
+    assert.equal(passRec.tier2.recordedAt, '2026-12-26T00:00:00.000Z');
+    assert.equal(passRec.tier2.baseRef, 'origin/main');
+    assert.equal(passRec.tier2.baseSha, 'base000');
+    assert.match(passRec.tier2.diffPatchId, /^[0-9a-f]{64}$/);
+    assert.deepEqual(passRec.tier2.nonVersionFiles, ['src/app.js']);
 
     const statusPass = getHookStatus({ projectRoot: dir, run });
     assert.equal(statusPass.tier2Valid, true);
@@ -563,6 +586,372 @@ test('runCli rejects invalid event or malformed hooks JSON with exit 2', () => {
     });
     assert.equal(badEventCode, 2);
     assert.equal(JSON.parse(out).reasonCode, 'invalid_hook_event');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC1: recordReviewStamp and recordTier2Stamp reject disallowed dirty files and honor active versionBump allowlist', () => {
+  const dir = makeProject({});
+  try {
+    const dirtyRun = createFakeGitRun({
+      head: 'head1',
+      dirtyFiles: ['src/edited.js'],
+      untrackedFiles: ['tmp-debug.log'],
+    });
+
+    // CLI fails closed with exit 2 and exact files list without writing stamp
+    let out = '';
+    const revCode = runCli(['--project', dir, '--record-review', '--verdict', 'PASS'], {
+      run: dirtyRun.run,
+      stdout: { write: (s) => { out += s; } },
+      stderr: { write: () => {} },
+    });
+    assert.equal(revCode, 2);
+    const revErr = JSON.parse(out);
+    assert.equal(revErr.reasonCode, 'working_tree_dirty');
+    assert.deepEqual(revErr.files, ['src/edited.js', 'tmp-debug.log']);
+    assert.equal(JSON.stringify(getHookStatus({ projectRoot: dir, run: dirtyRun.run }).review), 'null');
+
+    out = '';
+    const t2Code = runCli(
+      ['--project', dir, '--record-tier2', '--verdict', 'PASS', '--evidence', 'live ok'],
+      {
+        run: dirtyRun.run,
+        stdout: { write: (s) => { out += s; } },
+        stderr: { write: () => {} },
+      },
+    );
+    assert.equal(t2Code, 2);
+    const t2Err = JSON.parse(out);
+    assert.equal(t2Err.reasonCode, 'working_tree_dirty');
+    assert.deepEqual(t2Err.files, ['src/edited.js', 'tmp-debug.log']);
+    assert.equal(JSON.stringify(getHookStatus({ projectRoot: dir, run: dirtyRun.run }).tier2), 'null');
+
+    // Existing active versionBump allowlist permits those dirty files on the same HEAD
+    const stampPath = path.join(dir, '.git', '.nmg-sdlc-hook-stamp.json');
+    mkdirSync(path.dirname(stampPath), { recursive: true });
+    writeFileSync(
+      stampPath,
+      JSON.stringify({
+        review: {
+          verdict: 'PASS',
+          head: 'head1',
+          versionBump: { baseHead: 'head1', allowedFiles: ['VERSION', 'CHANGELOG.md'], bumpedAt: '2026-12-26T00:00:00Z' },
+        },
+      }),
+    );
+
+    const allowedDirtyRun = createFakeGitRun({
+      head: 'head1',
+      dirtyFiles: ['VERSION', 'CHANGELOG.md'],
+    });
+    const t2Rec = recordTier2Stamp({
+      projectRoot: dir,
+      verdict: 'PASS',
+      evidence: 'live verified',
+      run: allowedDirtyRun.run,
+    });
+    assert.equal(t2Rec.ok, true);
+    assert.deepEqual(t2Rec.tier2.versionBump.allowedFiles, ['VERSION', 'CHANGELOG.md']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC2: recordTier2Stamp enforces fresh passing verify:tier2 hook stamp for blocking bucket hooks only', () => {
+  const dir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      schemaVersion: 1,
+      hooks: {
+        'after:verify:tier2': [
+          { id: 'smoke-live', type: 'command', command: 'echo smoke', paths: ['src/**'], onFail: 'block' },
+        ],
+      },
+    }),
+  });
+
+  try {
+    const { run } = createFakeGitRun({ head: 'h1', changedFiles: ['src/api.js'] });
+
+    // Missing verify:tier2 stamp -> fails closed with exit 2
+    let out = '';
+    let code = runCli(
+      ['--project', dir, '--record-tier2', '--verdict', 'PASS', '--evidence', 'live ok'],
+      { run, stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } },
+    );
+    assert.equal(code, 2);
+    const missingPayload = JSON.parse(out);
+    assert.equal(missingPayload.reasonCode, 'tier2_hook_required');
+    assert.equal(missingPayload.hookStatus, 'missing');
+    assert.match(missingPayload.message, /run-hooks\.mjs.*--hook verify:tier2/);
+
+    // Failed, stale, and unrunnable stamps all fail closed
+    const stampPath = path.join(dir, '.git', '.nmg-sdlc-hook-stamp.json');
+    mkdirSync(path.dirname(stampPath), { recursive: true });
+    for (const [evStamp, expectedStatus] of [
+      [{ head: 'h0', status: 'passed', exitCode: 0 }, 'stale'],
+      [{ head: 'h1', status: 'failed', exitCode: 1 }, 'failed'],
+      [{ head: 'h1', status: 'unrunnable', exitCode: 3, unrunnableHooks: ['smoke-live'] }, 'unrunnable'],
+    ]) {
+      writeFileSync(stampPath, JSON.stringify({ events: { 'verify:tier2': evStamp } }));
+      out = '';
+      code = runCli(
+        ['--project', dir, '--record-tier2', '--verdict', 'PASS', '--evidence', 'live ok'],
+        { run, stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } },
+      );
+      assert.equal(code, 2);
+      assert.equal(JSON.parse(out).hookStatus, expectedStatus);
+    }
+
+    // Passing verify:tier2 hook stamp allows --record-tier2 --verdict PASS
+    const hookRes = runHooks({ projectRoot: dir, event: 'verify:tier2', run });
+    assert.equal(hookRes.exitCode, 0);
+    const okRec = recordTier2Stamp({ projectRoot: dir, verdict: 'PASS', evidence: 'smoke passed', run });
+    assert.equal(okRec.ok, true);
+
+    // Non-matching path, docs-only diff, and warn/instruction-only hooks remain unaffected
+    const otherRun = createFakeGitRun({ head: 'h2', changedFiles: ['lib/util.js'] });
+    assert.equal(recordTier2Stamp({ projectRoot: dir, verdict: 'PASS', evidence: 'no matching hook', run: otherRun.run }).ok, true);
+
+    const warnDir = makeProject({
+      '.agents/sdlc-hooks.json': JSON.stringify({
+        schemaVersion: 1,
+        hooks: {
+          'verify:tier2': [
+            { id: 'advisory-cmd', type: 'command', command: 'echo warn', onFail: 'warn' },
+            { id: 'note', type: 'instruction', text: 'Remember logs', onFail: 'block' },
+          ],
+        },
+      }),
+    });
+    try {
+      const warnRun = createFakeGitRun({ head: 'w1', changedFiles: ['src/app.js'] });
+      assert.equal(recordTier2Stamp({ projectRoot: warnDir, verdict: 'PASS', evidence: 'warn only', run: warnRun.run }).ok, true);
+    } finally {
+      rmSync(warnDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC3: tier2RequiredPaths validates schema, honors ! negation, and blocks NOT_APPLICABLE on matched paths', () => {
+  for (const badValue of ['src/**', [123], ['   '], {}]) {
+    const badDir = makeProject({
+      '.agents/sdlc-hooks.json': JSON.stringify({ tier2RequiredPaths: badValue, hooks: {} }),
+    });
+    try {
+      assert.throws(
+        () => loadHooksConfig(badDir),
+        (err) => err.reasonCode === 'invalid_hooks_config',
+      );
+    } finally {
+      rmSync(badDir, { recursive: true, force: true });
+    }
+  }
+
+  const defaultDir = makeProject({ '.agents/sdlc-hooks.json': JSON.stringify({ hooks: {} }) });
+  try {
+    assert.deepEqual(loadHooksConfig(defaultDir).tier2RequiredPaths, []);
+  } finally {
+    rmSync(defaultDir, { recursive: true, force: true });
+  }
+
+  const dir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      schemaVersion: 1,
+      tier2RequiredPaths: ['app/**', '!app/**/*.test.js'],
+      hooks: {},
+    }),
+  });
+  try {
+    const matchRun = createFakeGitRun({ head: 'm1', changedFiles: ['app/screen.js', 'app/screen.test.js'] });
+    let out = '';
+    const denyCode = runCli(
+      ['--project', dir, '--record-tier2', '--verdict', 'NOT_APPLICABLE', '--evidence', 'just a test'],
+      { run: matchRun.run, stdout: { write: (s) => { out += s; } }, stderr: { write: () => {} } },
+    );
+    assert.equal(denyCode, 2);
+    const denyPayload = JSON.parse(out);
+    assert.equal(denyPayload.reasonCode, 'tier2_not_applicable_disallowed');
+    assert.deepEqual(denyPayload.matchedPaths, ['app/screen.js']);
+
+    // Negated test-only diff allows NOT_APPLICABLE
+    const testOnlyRun = createFakeGitRun({ head: 'm2', changedFiles: ['app/screen.test.js'] });
+    assert.equal(
+      recordTier2Stamp({ projectRoot: dir, verdict: 'NOT_APPLICABLE', evidence: 'test-only diff', run: testOnlyRun.run }).ok,
+      true,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC4: computeNormalizedDiffHash and clean-rebase stamp validation handle non-overlapping allow and fail-closed denies', () => {
+  const diffA = [
+    'diff --git a/src/app.js b/src/app.js',
+    'index 1111111..2222222 100644',
+    '--- a/src/app.js',
+    '+++ b/src/app.js',
+    '@@ -10,1 +10,1 @@ function oldContext() {',
+    '-const a = 1;',
+    '+const a = 2;',
+    'diff --git a/VERSION b/VERSION',
+    'index aaa..bbb 100644',
+    '--- a/VERSION',
+    '+++ b/VERSION',
+    '@@ -1 +1 @@',
+    '-1.0.0',
+    '+1.1.0',
+  ].join('\n');
+  const diffB = [
+    'diff --git a/VERSION b/VERSION',
+    'index ccc..ddd 100644',
+    '--- a/VERSION',
+    '+++ b/VERSION',
+    '@@ -1 +1 @@',
+    '-1.0.1',
+    '+1.2.0',
+    'diff --git a/src/app.js b/src/app.js',
+    'index 3333333..4444444 100644',
+    '--- a/src/app.js',
+    '+++ b/src/app.js',
+    '@@ -10,1 +10,1 @@ function renamedContext() {',
+    '-const a = 1;',
+    '+const a = 2;',
+  ].join('\n');
+  assert.equal(
+    computeNormalizedDiffHash(diffA, new Set(['VERSION'])),
+    computeNormalizedDiffHash(diffB, new Set(['VERSION'])),
+  );
+
+  // Binary file index changes MUST alter the hash
+  const binA = 'diff --git a/assets/img.png b/assets/img.png\nindex 111..222 100644\nBinary files a/assets/img.png and b/assets/img.png differ\n';
+  const binB = 'diff --git a/assets/img.png b/assets/img.png\nindex 111..333 100644\nBinary files a/assets/img.png and b/assets/img.png differ\n';
+  assert.notEqual(computeNormalizedDiffHash(binA), computeNormalizedDiffHash(binB));
+
+  const dir = makeProject({});
+  try {
+    const initialRun = createFakeGitRun({
+      head: 'pr1',
+      baseSha: 'main1',
+      changedFiles: ['src/app.js', 'VERSION'],
+      diffText: diffA,
+    });
+    recordReviewStamp({ projectRoot: dir, verdict: 'PASS', notes: 'ok', run: initialRun.run });
+    recordTier2Stamp({ projectRoot: dir, verdict: 'PASS', evidence: 'live ok', run: initialRun.run });
+    const stamp = JSON.parse(readFileSync(path.join(dir, '.git', '.nmg-sdlc-hook-stamp.json'), 'utf8'));
+
+    // Clean rebase onto main2 with non-overlapping upstream file and re-bumped VERSION
+    const cleanRebaseRun = createFakeGitRun({
+      head: 'pr2',
+      baseSha: 'main2',
+      changedFiles: ['src/app.js', 'VERSION'],
+      diffText: diffB,
+      isAncestor: true,
+      upstreamDiff: ['src/unrelated.js', 'VERSION'],
+    });
+    const revOk = isReviewStampValid(dir, stamp, { run: cleanRebaseRun.run });
+    assert.equal(revOk.valid, true);
+    assert.equal(revOk.reason, 'clean_rebase_since_review');
+    const t2Ok = isTier2StampValid(dir, stamp, { run: cleanRebaseRun.run });
+    assert.equal(t2Ok.valid, true);
+    assert.equal(t2Ok.reason, 'clean_rebase_since_tier2');
+
+    // Overlapping upstream non-version file fails closed
+    const overlapRun = createFakeGitRun({
+      head: 'pr2',
+      baseSha: 'main2',
+      changedFiles: ['src/app.js'],
+      diffText: diffB,
+      isAncestor: true,
+      upstreamDiff: ['src/app.js'],
+    });
+    const revOverlap = isReviewStampValid(dir, stamp, { run: overlapRun.run });
+    assert.equal(revOverlap.valid, false);
+    assert.equal(revOverlap.reason, 'review_rebase_overlap');
+    assert.deepEqual(revOverlap.files, ['src/app.js']);
+
+    // Altered PR hunk fails closed
+    const editedRun = createFakeGitRun({
+      head: 'pr2',
+      baseSha: 'main2',
+      changedFiles: ['src/app.js'],
+      diffText: diffB.replace('+const a = 2;', '+const a = 99;'),
+      isAncestor: true,
+      upstreamDiff: ['src/unrelated.js'],
+    });
+    const t2Edited = isTier2StampValid(dir, stamp, { run: editedRun.run });
+    assert.equal(t2Edited.valid, false);
+    assert.equal(t2Edited.reason, 'post_tier2_code_changed');
+
+    // Non-ancestor base fails closed
+    const nonAncestorRun = createFakeGitRun({
+      head: 'pr2',
+      baseSha: 'mainX',
+      changedFiles: ['src/app.js'],
+      diffText: diffB,
+      isAncestor: false,
+      upstreamDiff: ['src/unrelated.js'],
+    });
+    assert.equal(isReviewStampValid(dir, stamp, { run: nonAncestorRun.run }).reason, 'review_head_mismatch');
+
+    // Legacy stamp without baseSha/diffPatchId falls back to strict HEAD mismatch
+    const legacyStamp = { review: { verdict: 'PASS', head: 'pr1' } };
+    assert.equal(isReviewStampValid(dir, legacyStamp, { run: cleanRebaseRun.run }).reason, 'review_head_mismatch');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC5: isEventStampFresh unions allowedFiles across review & tier2 and empty verdicts normalize to missing', () => {
+  const dir = makeProject({});
+  try {
+    const vbRun = createFakeGitRun({
+      head: 'head2',
+      dirtyFiles: [],
+      postReviewDiff: ['VERSION', 'CHANGELOG.md', 'package.json'],
+    });
+    const fresh = isEventStampFresh(
+      dir,
+      { head: 'head1', status: 'passed' },
+      {
+        stamp: {
+          review: {
+            verdict: 'PASS',
+            head: 'head1',
+            versionBump: { baseHead: 'head1', allowedFiles: ['VERSION'] },
+          },
+          tier2: {
+            verdict: 'PASS',
+            head: 'head1',
+            evidence: 'live ok',
+            versionBump: { baseHead: 'head1', allowedFiles: ['CHANGELOG.md', 'package.json'] },
+          },
+        },
+        run: vbRun.run,
+      },
+    );
+    assert.equal(fresh, true);
+
+    const { run } = createFakeGitRun({ head: 'head1' });
+    assert.equal(
+      isReviewStampValid(dir, { review: { verdict: '', head: 'head1' } }, { run }).reason,
+      'review_verdict_missing',
+    );
+    assert.equal(
+      isReviewStampValid(dir, { review: { verdict: '   ', head: 'head1' } }, { run }).reason,
+      'review_verdict_missing',
+    );
+    assert.equal(
+      isTier2StampValid(dir, { tier2: { verdict: '', head: 'head1', evidence: 'ok' } }, { run }).reason,
+      'tier2_verdict_missing',
+    );
+    assert.equal(
+      isTier2StampValid(dir, { tier2: { verdict: '   ', head: 'head1', evidence: 'ok' } }, { run }).reason,
+      'tier2_verdict_missing',
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
