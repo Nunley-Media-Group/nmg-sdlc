@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.10.0] - 2026-12-26
+
+### Features
+
+- Require clean working trees and configured live verification checks before merging while preserving valid approvals across clean rebases (#873)
+
 ## [6.9.0] - 2026-12-26
 
 ### Features
