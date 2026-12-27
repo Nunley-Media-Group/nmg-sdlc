@@ -36,7 +36,7 @@ Default strictly to Canvas workflows when `canvas.present: true` — do **not** 
 Stitch Canvas must **only ever reflect the current and intended future state**:
 
 - Whenever a design selection is made (for example, a chosen candidate or v2 screen replaces older alternatives/variants), **automatically remove all superseded candidate nodes**, leaving only the decided-upon design on the Canvas.
-- When an existing Canvas mock lags behind shipped UI decisions documented in `git log` or linked GitHub issue history, update the stale mock directly (`--etag`) rather than pausing to ask the user whether to keep a stale mock.
+- When an existing Canvas mock lags behind current product intent documented in `git log` or linked GitHub issue history, update the stale mock directly (`--etag`) rather than pausing to ask the user whether to keep a stale mock.
 - Audit the live node list with:
   `node "<plugin-root>/scripts/design-token-parity.mjs" --check-stitch-hygiene <nodes-json> [--registry .stitch/screen-registry.json]`
   and resolve any flagged duplicate, untitled, orphaned, or superseded candidate nodes before finalizing the issue reference.

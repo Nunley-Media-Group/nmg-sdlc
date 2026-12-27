@@ -40,7 +40,7 @@ Resolve scripts relative to this plugin root (`<plugin-root>` = parent of `skill
   repo working tree. When extracting structured layout/token contracts or checking repo parity,
   use `stitch-extract-contract.mjs` and `design-token-parity.mjs` (including
   `--check-stitch-hygiene <nodes-json>` to confirm Stitch Canvas will only ever reflect the
-  current and next state with superseded candidate nodes removed). Issues without a Design Reference
+  current and intended future state with superseded candidate nodes removed). Issues without a Design Reference
   short-circuit immediately (`no_design_ref`).
   If `stitch` CLI is unavailable or unauthenticated (`unavailable` / `unauthenticated`), use any
   committed local `DESIGN.md` fallback and record a non-blocking warning in the PR Verification Summary.

@@ -570,7 +570,7 @@ test('rules, AGENTS.md, and skills codify Stitch Canvas hygiene, visual-parity w
     ['skills/sdlc-deliver/references/reviewer-prompt.md', reviewerPrompt],
   ]) {
     const flat = content.replace(/\s+/g, ' ');
-    assert.match(flat, /only ever reflect the current and (?:next|intended future) state/i, `${name} must state Canvas current/intended future state rule`);
+    assert.match(flat, /only ever reflect the current and intended future state/i, `${name} must state Canvas current/intended future state rule`);
     assert.match(flat, /superseded candidate nodes/i, `${name} must require removing superseded candidate nodes`);
     assert.match(flat, /design-token-parity\.mjs"?\s+--check-stitch-hygiene/, `${name} must reference --check-stitch-hygiene`);
     assert.doesNotMatch(content, /CLAUDE_PLUGIN_ROOT|AskUserQuestion|ExitPlanMode/, `${name} must have zero Claude-only globals`);
@@ -581,12 +581,24 @@ test('rules, AGENTS.md, and skills codify Stitch Canvas hygiene, visual-parity w
     ['skills/sdlc-deliver/SKILL.md', deliverSkill],
     ['skills/sdlc-deliver/references/verification-standards.md', verifyStd],
     ['skills/sdlc-deliver/references/reviewer-prompt.md', reviewerPrompt],
+    ['skills/sdlc-draft-issue/SKILL.md', draftSkill],
     ['skills/sdlc-draft-issue/references/stitch-authoring.md', stitchAuthoring],
   ]) {
     const flat = content.replace(/\s+/g, ' ');
-    assert.match(flat, /stale mock/i, `${name} must address stale mocks`);
+    assert.match(flat, /stale mocks?/i, `${name} must address stale mocks`);
     assert.match(flat, /git log/i, `${name} must ground intent in git log`);
     assert.match(flat, /GitHub issue/i, `${name} must ground intent in GitHub issue history`);
+    assert.match(flat, /--etag/i, `${name} must require ETag concurrency when updating stale mocks`);
+  }
+  for (const [name, content] of [
+    ['rules/AGENTS.md', rules],
+    ['skills/sdlc-deliver/SKILL.md', deliverSkill],
+    ['skills/sdlc-deliver/references/verification-standards.md', verifyStd],
+  ]) {
+    const flat = content.replace(/\s+/g, ' ');
+    assert.match(flat, /never pause to ask/i, `${name} must forbid pausing to ask about stale mocks`);
+    assert.match(flat, /fail closed means/i, `${name} must define fail-closed as remediation`);
+    assert.match(flat, /failing Draft PR/i, `${name} must forbid halting at a failing Draft PR`);
   }
 
   for (const entry of [
