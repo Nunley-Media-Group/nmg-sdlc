@@ -405,3 +405,181 @@ test('design-token-parity CLI supports --check-stitch-hygiene, --json, and --hel
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('AC1: --check-stitch-hygiene supports --future-nodes, --open-issues-from-github, ignores .baselines/, and still fails closed on violations', () => {
+  const dir = makeTempDir('design-parity-future-nodes-');
+  try {
+    mkdirSync(path.join(dir, '.stitch'), { recursive: true });
+    writeFileSync(
+      path.join(dir, '.stitch/screen-registry.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        screens: [{ screenId: 'rr', nodeId: 'node_rr', viewport: { width: 390, height: 844 }, sourceUri: 'screens/rr.html' }],
+      }),
+    );
+
+    const nodesWithFuture = path.join(dir, 'nodes-future.json');
+    writeFileSync(
+      nodesWithFuture,
+      JSON.stringify([
+        { id: 'node_rr', type: 'screen', title: 'Route Results', sourceUri: 'screens/rr.html' },
+        { id: 'node_future', type: 'screen', title: 'Upcoming Weather Sheet', sourceUri: 'screens/weather.html' },
+        { id: 'node_baseline', type: 'screen', title: 'Untitled', sourceUri: '.baselines/screens/rr.html' },
+      ]),
+    );
+
+    // Without future nodes, node_future is flagged as orphaned_node (while .baselines/ is ignored).
+    const noFutureOut = makeStream();
+    const stderr = makeStream();
+    assert.equal(
+      runCli(['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--json'], { cwd: dir, stdout: noFutureOut, stderr }),
+      1,
+    );
+    const noFutureParsed = JSON.parse(noFutureOut.toString());
+    assert.deepEqual(noFutureParsed.violations.map((v) => `${v.code}:${v.nodeId}`), ['orphaned_node:node_future']);
+    assert.equal(noFutureParsed.summary.screenNodes, 2);
+
+    // With --future-nodes CSV, node_future passes cleanly.
+    const csvOut = makeStream();
+    assert.equal(
+      runCli(['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--future-nodes', 'node_future', '--json'], {
+        cwd: dir,
+        stdout: csvOut,
+        stderr,
+      }),
+      0,
+    );
+    const csvParsed = JSON.parse(csvOut.toString());
+    assert.equal(csvParsed.ok, true);
+    assert.deepEqual(csvParsed.summary.futureMatchedNodeIds, ['node_future']);
+
+    // With --future-nodes JSON file, also passes cleanly; top-level object array works; invalid JSON / project fail with exit 2.
+    const futureFile = path.join(dir, 'future.json');
+    writeFileSync(futureFile, JSON.stringify({ nodeIds: ['node_future'] }));
+    const fileOut = makeStream();
+    assert.equal(
+      runCli(['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--future-nodes', futureFile, '--json'], {
+        cwd: dir,
+        stdout: fileOut,
+        stderr,
+      }),
+      0,
+    );
+    assert.equal(JSON.parse(fileOut.toString()).ok, true);
+
+    const objArrOut = makeStream();
+    assert.equal(
+      runCli(['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--future-nodes', '[{"id":"node_future"}]', '--json'], {
+        cwd: dir,
+        stdout: objArrOut,
+        stderr,
+      }),
+      0,
+    );
+    assert.equal(JSON.parse(objArrOut.toString()).ok, true);
+
+    const badProjOut = makeStream();
+    assert.equal(
+      runCli(['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--stitch-project=--bad', '--json'], {
+        cwd: dir,
+        stdout: badProjOut,
+        stderr,
+      }),
+      2,
+    );
+    assert.equal(JSON.parse(badProjOut.toString()).violations[0].code, 'invalid_stitch_project');
+
+    const badFutureOut = makeStream();
+    assert.equal(
+      runCli(['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--future-nodes', '{bad', '--json'], {
+        cwd: dir,
+        stdout: badFutureOut,
+        stderr,
+      }),
+      2,
+    );
+    assert.equal(JSON.parse(badFutureOut.toString()).violations[0].code, 'invalid_future_nodes');
+
+    // --open-issues-from-github discovers node_future via REST API and respects --stitch-project filter.
+    const ghRun = (cmd, args) => {
+      if (cmd === 'git') return { status: 0, stdout: 'git@github.com:Nunley-Media-Group/demo.git\n' };
+      if (cmd === 'gh' && args[0] === 'api') {
+        assert.ok(!args.join(' ').includes('graphql'));
+        return {
+          status: 0,
+          stdout: JSON.stringify([
+            {
+              number: 1021,
+              title: 'Weather sheet',
+              body: '## Design Reference\n- Project ID: `proj_A`\n| Node | Title | Link |\n| --- | --- | --- |\n| `node_future` | Weather Sheet | https://stitch.google.com/projects/proj_A?node-id=node_future |\n',
+              labels: [{ name: 'enhancement' }],
+            },
+          ]),
+        };
+      }
+      throw new Error(`Unexpected command ${cmd} ${args.join(' ')}`);
+    };
+
+    const ghMatchOut = makeStream();
+    assert.equal(
+      runCli(
+        ['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--open-issues-from-github', '--stitch-project', 'proj_A', '--json'],
+        { cwd: dir, run: ghRun, stdout: ghMatchOut, stderr },
+      ),
+      0,
+    );
+    assert.equal(JSON.parse(ghMatchOut.toString()).ok, true);
+
+    const ghOtherProjOut = makeStream();
+    assert.equal(
+      runCli(
+        ['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--open-issues-from-github', '--stitch-project', 'proj_OTHER', '--json'],
+        { cwd: dir, run: ghRun, stdout: ghOtherProjOut, stderr },
+      ),
+      1,
+    );
+    assert.equal(JSON.parse(ghOtherProjOut.toString()).violations[0].code, 'orphaned_node');
+
+    // Future nodes MUST still fail closed on candidate_variant, untitled_node, duplicate_screen_title, superseded_version, and true orphans.
+    const badFutureNodes = path.join(dir, 'bad-future.json');
+    writeFileSync(
+      badFutureNodes,
+      JSON.stringify([
+        { id: 'node_rr', type: 'screen', title: 'Route Results v1', sourceUri: 'screens/rr-v1.html' },
+        { id: 'node_future', type: 'screen', title: 'Route Results v2', sourceUri: 'screens/rr-v2.html' },
+        { id: 'node_cand', type: 'screen', title: 'Draft Alt', sourceUri: 'screens/alt.html' },
+        { id: 'node_untitled', type: 'screen', title: 'Untitled', sourceUri: 'screens/u.html' },
+        { id: 'node_dup_a', type: 'screen', title: 'Profile', sourceUri: 'screens/p1.html' },
+        { id: 'node_dup_b', type: 'screen', title: 'Profile', sourceUri: 'screens/p2.html' },
+        { id: 'node_true_orphan', type: 'screen', title: 'Stray Screen', sourceUri: 'screens/stray.html' },
+      ]),
+    );
+    const badOut = makeStream();
+    assert.equal(
+      runCli(
+        ['--project', dir, '--check-stitch-hygiene', badFutureNodes, '--future-nodes', 'node_future,node_cand,node_untitled,node_dup_a,node_dup_b', '--json'],
+        { cwd: dir, stdout: badOut, stderr },
+      ),
+      1,
+    );
+    const badCodes = new Set(JSON.parse(badOut.toString()).violations.map((v) => v.code));
+    assert.ok(badCodes.has('superseded_version'));
+    assert.ok(badCodes.has('candidate_variant'));
+    assert.ok(badCodes.has('untitled_node'));
+    assert.ok(badCodes.has('duplicate_screen_title'));
+    assert.ok(badCodes.has('orphaned_node'));
+
+    // Unresolved GitHub repo fails closed with exit 2.
+    const ghFailOut = makeStream();
+    assert.equal(
+      runCli(
+        ['--project', dir, '--check-stitch-hygiene', nodesWithFuture, '--open-issues-from-github', '--json'],
+        { cwd: dir, run: () => ({ status: 1, stderr: 'no origin' }), stdout: ghFailOut, stderr },
+      ),
+      2,
+    );
+    assert.equal(JSON.parse(ghFailOut.toString()).violations[0].code, 'open_issues_fetch_failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
