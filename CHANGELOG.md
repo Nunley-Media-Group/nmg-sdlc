@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.12.1] - 2026-12-27
+
+### Internal
+
+- Fix diff-hygiene stack overflow on diffs exceeding 120k added lines (#879)
+
 ## [6.12.0] - 2026-12-27
 
 ### Internal

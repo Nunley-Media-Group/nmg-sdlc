@@ -13,6 +13,7 @@ import {
   loadHooksConfig,
   matchGlob,
 } from '../lib/hooks-core.mjs';
+import { runDiffHygiene } from '../lib/diff-hygiene.mjs';
 import { getHookStatus, recordReviewStamp, recordTier2Stamp, runCli, runHooks } from '../run-hooks.mjs';
 
 function makeProject(files = {}) {
@@ -952,6 +953,26 @@ test('AC5: isEventStampFresh unions allowedFiles across review & tier2 and empty
       isTier2StampValid(dir, { tier2: { verdict: '   ', head: 'head1', evidence: 'ok' } }, { run }).reason,
       'tier2_verdict_missing',
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runDiffHygiene handles >150k added lines without stack overflow', () => {
+  const dir = makeProject({});
+  try {
+    const bigLines = ['diff --git a/.stitch/big.json b/.stitch/big.json', '+++ b/.stitch/big.json', '@@ -0,0 +1,160000 @@'];
+    for (let i = 0; i < 160000; i += 1) bigLines.push('+"k": 1,');
+    const bigDiff = `${bigLines.join('\n')}\n`;
+    const fakeRun = (cmd, args) => {
+      if (cmd === 'git' && args[0] === 'merge-base') return { status: 0, stdout: 'deadbeef\n' };
+      if (cmd === 'git' && args[0] === 'diff' && args[1] === '-U0') return { status: 0, stdout: bigDiff };
+      if (cmd === 'git' && args[0] === 'ls-files') return { status: 0, stdout: '' };
+      return { status: 0, stdout: '' };
+    };
+    const res = runDiffHygiene({ projectRoot: dir, baseRef: 'origin/main', builtinsConfig: true, run: fakeRun });
+    assert.equal(res.skipped, false);
+    assert.equal(res.ok, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
