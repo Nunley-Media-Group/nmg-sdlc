@@ -977,3 +977,128 @@ test('runDiffHygiene handles >150k added lines without stack overflow', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('fileBloatIgnorePaths validates schema strictly and exempts matching paths only from builtin:file-bloat', () => {
+  for (const badValue of ['**/project.pbxproj', [123], ['   '], {}]) {
+    const badDir = makeProject({
+      '.agents/sdlc-hooks.json': JSON.stringify({ fileBloatIgnorePaths: badValue, hooks: {} }),
+    });
+    try {
+      assert.throws(
+        () => loadHooksConfig(badDir),
+        (err) => err.reasonCode === 'invalid_hooks_config',
+      );
+    } finally {
+      rmSync(badDir, { recursive: true, force: true });
+    }
+  }
+
+  const defaultDir = makeProject({ '.agents/sdlc-hooks.json': JSON.stringify({ hooks: {} }) });
+  try {
+    assert.deepEqual(loadHooksConfig(defaultDir).fileBloatIgnorePaths, []);
+  } finally {
+    rmSync(defaultDir, { recursive: true, force: true });
+  }
+
+  const bloatedContent = Array.from({ length: 820 }, (_, i) => `entry_${i} = ${i};`).join('\n');
+  const extremeAddedLines = Array.from({ length: 610 }, (_, i) => `+entry_${i} = ${i};`).join('\n');
+  const fakeAwsKey = ['AK', 'IA', 'IOSFODNN7TEST123'].join('');
+  const skippedCall = ['it', '.skip("hidden", () => {})'].join('');
+  const blindSuppress = ['// ', 'eslint', '-disable-next-line'].join('');
+
+  // Without fileBloatIgnorePaths, a .pbxproj file is NOT hardcoded-exempt and fails builtin:file-bloat
+  const noExemptDir = makeProject({
+    'mobile/ios/Runner.xcodeproj/project.pbxproj': `${bloatedContent}\n`,
+    '.agents/sdlc-hooks.json': JSON.stringify({ hooks: {} }),
+  });
+  // With fileBloatIgnorePaths, matching files skip ONLY builtin:file-bloat; other hygiene checks still fire
+  const exemptDir = makeProject({
+    'mobile/ios/Runner.xcodeproj/project.pbxproj': `${bloatedContent}\n`,
+    'ios/keep.pbxproj': `${bloatedContent}\n`,
+    'src/big.js': `${bloatedContent}\n`,
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      fileBloatIgnorePaths: ['**/*.pbxproj', '!ios/keep.pbxproj'],
+      hooks: {},
+    }),
+  });
+
+  try {
+    const cleanPbxDiff = [
+      'diff --git a/mobile/ios/Runner.xcodeproj/project.pbxproj b/mobile/ios/Runner.xcodeproj/project.pbxproj',
+      '+++ b/mobile/ios/Runner.xcodeproj/project.pbxproj',
+      '@@ -1,0 +1,610 @@',
+      extremeAddedLines,
+    ].join('\n');
+    const noExemptRes = runHooks({
+      projectRoot: noExemptDir,
+      event: 'verify:tier1',
+      run: createFakeGitRun({
+        changedFiles: ['mobile/ios/Runner.xcodeproj/project.pbxproj'],
+        diffText: cleanPbxDiff,
+      }).run,
+    });
+    assert.equal(noExemptRes.ok, false);
+    assert.equal(noExemptRes.results.find((r) => r.id === 'builtin:file-bloat').status, 'failed');
+
+    // Clean diff on exempted path passes all builtins (including file-bloat)
+    const exemptCleanRes = runHooks({
+      projectRoot: exemptDir,
+      event: 'verify:tier1',
+      run: createFakeGitRun({
+        changedFiles: ['mobile/ios/Runner.xcodeproj/project.pbxproj'],
+        diffText: cleanPbxDiff,
+      }).run,
+    });
+    assert.equal(exemptCleanRes.ok, true);
+    assert.equal(exemptCleanRes.results.find((r) => r.id === 'builtin:file-bloat').status, 'passed');
+
+    // Negated path and unrelated production file STILL trigger builtin:file-bloat
+    const negatedAndProdDiff = [
+      'diff --git a/ios/keep.pbxproj b/ios/keep.pbxproj',
+      '+++ b/ios/keep.pbxproj',
+      '@@ -1,0 +1,1 @@',
+      '+entry = 1;',
+      'diff --git a/src/big.js b/src/big.js',
+      '+++ b/src/big.js',
+      '@@ -1,0 +1,1 @@',
+      '+export const x = 1;',
+    ].join('\n');
+    const negatedRes = runHooks({
+      projectRoot: exemptDir,
+      event: 'verify:tier1',
+      run: createFakeGitRun({
+        changedFiles: ['ios/keep.pbxproj', 'src/big.js'],
+        diffText: negatedAndProdDiff,
+      }).run,
+    });
+    assert.equal(negatedRes.ok, false);
+    const bloatFiles = negatedRes.results.find((r) => r.id === 'builtin:file-bloat').findings.map((f) => f.file).sort();
+    assert.deepEqual(bloatFiles, ['ios/keep.pbxproj', 'src/big.js']);
+
+    // Exempted path STILL triggers hardcoded-secrets, skipped-tests, and blind-suppressions
+    const dirtyPbxDiff = [
+      'diff --git a/mobile/ios/Runner.xcodeproj/project.pbxproj b/mobile/ios/Runner.xcodeproj/project.pbxproj',
+      '+++ b/mobile/ios/Runner.xcodeproj/project.pbxproj',
+      '@@ -1,0 +1,3 @@',
+      `+KEY = "${fakeAwsKey}";`,
+      `+${skippedCall}`,
+      `+${blindSuppress}`,
+    ].join('\n');
+    const securityRes = runHooks({
+      projectRoot: exemptDir,
+      event: 'verify:tier1',
+      run: createFakeGitRun({
+        changedFiles: ['mobile/ios/Runner.xcodeproj/project.pbxproj'],
+        diffText: dirtyPbxDiff,
+      }).run,
+    });
+    assert.equal(securityRes.ok, false);
+    assert.equal(securityRes.results.find((r) => r.id === 'builtin:file-bloat').status, 'passed');
+    assert.equal(securityRes.results.find((r) => r.id === 'builtin:hardcoded-secrets').status, 'failed');
+    assert.equal(securityRes.results.find((r) => r.id === 'builtin:skipped-tests').status, 'failed');
+    assert.equal(securityRes.results.find((r) => r.id === 'builtin:blind-suppressions').status, 'failed');
+  } finally {
+    rmSync(noExemptDir, { recursive: true, force: true });
+    rmSync(exemptDir, { recursive: true, force: true });
+  }
+});

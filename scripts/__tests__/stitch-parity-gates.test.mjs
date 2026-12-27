@@ -633,3 +633,71 @@ test('rules, AGENTS.md, and skills codify Stitch Canvas hygiene, visual-parity w
     assert.match(content, /--record-tier2/, `${name} must reference --record-tier2`);
   }
 });
+
+test('loadHooksConfig validates visualParity default and surfaces fail-closed', () => {
+  const defaultDir = makeProject({ '.agents/sdlc-hooks.json': JSON.stringify({ hooks: {} }) });
+  const validDir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({
+      visualParity: {
+        default: {
+          deltaEThreshold: 2.5,
+          maxMeanDeltaE: 4,
+          maxMismatchFraction: 0.08,
+          maxAlignDeltaDp: 6,
+          aspectTolerance: 0.05,
+          verticalOffsetSearchPx: 16,
+        },
+        surfaces: {
+          mobile: { verticalOffsetSearchPx: 20 },
+          ios: { maxMeanDeltaE: 4.5, verticalOffsetSearchPx: 24 },
+          android: { maxMeanDeltaE: 5, verticalOffsetSearchPx: 22 },
+          carplay: { maxAlignDeltaDp: 3 },
+          'android-auto': { maxAlignDeltaDp: 3 },
+          web: { verticalOffsetSearchPx: 0 },
+        },
+      },
+      hooks: {},
+    }),
+  });
+
+  const invalidCases = [
+    { visualParity: true },
+    { visualParity: [] },
+    { visualParity: { extra: {} } },
+    { visualParity: { default: [] } },
+    { visualParity: { default: { maxMeanDeltaE: -0.1 } } },
+    { visualParity: { default: { maxMeanDeltaE: '4' } } },
+    { visualParity: { default: { unknownField: 1 } } },
+    { visualParity: { default: { verticalOffsetSearchPx: 12.5 } } },
+    { visualParity: { default: { verticalOffsetSearchPx: -1 } } },
+    { visualParity: { default: { verticalOffsetSearchPx: '10' } } },
+    { visualParity: { surfaces: 'mobile' } },
+    { visualParity: { surfaces: { desktop: { maxMeanDeltaE: 4 } } } },
+    { visualParity: { surfaces: { ios: { maxMismatchFraction: -0.01 } } } },
+  ];
+
+  const badDirs = invalidCases.map((cfg) =>
+    makeProject({ '.agents/sdlc-hooks.json': JSON.stringify({ ...cfg, hooks: {} }) }),
+  );
+
+  try {
+    assert.equal(loadHooksConfig(defaultDir).visualParity, null);
+    const valid = loadHooksConfig(validDir);
+    assert.equal(valid.visualParity.default.verticalOffsetSearchPx, 16);
+    assert.equal(valid.visualParity.surfaces.ios.verticalOffsetSearchPx, 24);
+    assert.equal(valid.visualParity.surfaces['android-auto'].maxAlignDeltaDp, 3);
+    assert.equal(valid.visualParity.surfaces.web.verticalOffsetSearchPx, 0);
+
+    for (let i = 0; i < badDirs.length; i += 1) {
+      assert.throws(
+        () => loadHooksConfig(badDirs[i]),
+        (err) => err.reasonCode === 'invalid_hooks_config',
+        `Expected invalid_hooks_config for case ${i}: ${JSON.stringify(invalidCases[i])}`,
+      );
+    }
+  } finally {
+    rmSync(defaultDir, { recursive: true, force: true });
+    rmSync(validDir, { recursive: true, force: true });
+    for (const dir of badDirs) rmSync(dir, { recursive: true, force: true });
+  }
+});

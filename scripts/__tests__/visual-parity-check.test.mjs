@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -14,7 +14,7 @@ import {
   resizeBilinear,
   rgbToLab,
 } from '../lib/png-diff.mjs';
-import { main } from '../visual-parity-check.mjs';
+import { DEFAULT_THRESHOLDS, main } from '../visual-parity-check.mjs';
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CRC_TABLE = (() => {
@@ -382,12 +382,15 @@ test('CLI returns exit 0 PASS, exit 1 FAIL, exit 2 errors, writes exact schema v
       'ok',
       'verdict',
       'screenId',
+      'surface',
       'mockPath',
       'livePath',
       'compositePath',
       'viewport',
       'liveSize',
       'scaleFactor',
+      'appliedVerticalOffsetPx',
+      'thresholds',
       'masks',
       'color',
       'alignment',
@@ -398,6 +401,9 @@ test('CLI returns exit 0 PASS, exit 1 FAIL, exit 2 errors, writes exact schema v
     assert.equal(report.ok, true);
     assert.equal(report.verdict, 'PASS');
     assert.equal(report.screenId, 'route-planner');
+    assert.equal(report.surface, null);
+    assert.equal(report.appliedVerticalOffsetPx, 0);
+    assert.deepEqual(report.thresholds, DEFAULT_THRESHOLDS);
     const composite = decodePng(readFileSync(outOk));
     assert.equal(composite.width, 30 * 3 + 8);
 
@@ -421,7 +427,224 @@ test('CLI returns exit 0 PASS, exit 1 FAIL, exit 2 errors, writes exact schema v
     const helpIo = captureStreams();
     assert.equal(main(['--help'], helpIo), 0);
     assert.match(helpIo.getOut(), /--delta-e-threshold/);
+    assert.match(helpIo.getOut(), /--vertical-offset-search-px/);
+    assert.match(helpIo.getOut(), /--project/);
+    assert.match(helpIo.getOut(), /--surface/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('visual-parity-check resolves 5-tier threshold precedence and auto-infers surface', () => {
+  const projectDir = mkdtempSync(path.join(tmpdir(), 'visual-parity-proj-'));
+  const workDir = mkdtempSync(path.join(tmpdir(), 'visual-parity-work-'));
+  try {
+    mkdirSync(path.join(projectDir, '.agents'), { recursive: true });
+    writeFileSync(
+      path.join(projectDir, '.agents', 'sdlc-hooks.json'),
+      JSON.stringify({
+        visualParity: {
+          default: {
+            deltaEThreshold: 3.1,
+            maxMeanDeltaE: 5.0,
+            maxMismatchFraction: 0.1,
+            maxAlignDeltaDp: 8,
+            aspectTolerance: 0.08,
+            verticalOffsetSearchPx: 10,
+          },
+          surfaces: {
+            ios: {
+              maxMeanDeltaE: 6.0,
+              maxMismatchFraction: 0.12,
+              maxAlignDeltaDp: 10,
+              verticalOffsetSearchPx: 18,
+            },
+            carplay: {
+              maxMeanDeltaE: 2.5,
+              verticalOffsetSearchPx: 4,
+            },
+          },
+        },
+        hooks: {},
+      }),
+    );
+
+    const mockPath = path.join(workDir, 'mock.png');
+    const livePath = path.join(workDir, 'live.png');
+    const outPath = path.join(workDir, 'out.png');
+    const registryPath = path.join(workDir, 'registry.json');
+    const contractPath = path.join(workDir, 'contract.json');
+    const solid = makeSolidImg(20, 40, [30, 41, 59, 255]);
+    writeFileSync(mockPath, encodePng(solid));
+    writeFileSync(livePath, encodePng(solid));
+    writeFileSync(contractPath, JSON.stringify({ screenId: 'map', surface: 'carplay', viewport: { width: 20, height: 40 } }));
+    writeFileSync(
+      registryPath,
+      JSON.stringify({
+        screens: [
+          {
+            screenId: 'home',
+            surface: 'ios',
+            viewport: { width: 20, height: 40 },
+            thresholds: { maxMismatchFraction: 0.2, maxAlignDeltaDp: 12 },
+          },
+        ],
+      }),
+    );
+
+    // 1. CLI > registry > surface (inferred from registry) > default > DEFAULT_THRESHOLDS
+    const io1 = captureStreams();
+    const code1 = main(
+      [
+        '--project', projectDir,
+        '--mock', mockPath,
+        '--live', livePath,
+        '--out', outPath,
+        '--registry', registryPath,
+        '--screen', 'home',
+        '--contract', contractPath,
+        '--max-align-delta-dp', '2',
+      ],
+      { ...io1, cwd: workDir },
+    );
+    assert.equal(code1, 0, io1.getErr());
+    const rep1 = JSON.parse(io1.getOut());
+    assert.equal(rep1.surface, 'ios'); // registry beats contract when --surface omitted
+    assert.deepEqual(rep1.thresholds, {
+      deltaEThreshold: 3.1, // default
+      maxMeanDeltaE: 6.0, // surfaces.ios
+      maxMismatchFraction: 0.2, // registry
+      maxAlignDeltaDp: 2, // CLI
+      aspectTolerance: 0.08, // default
+      verticalOffsetSearchPx: 18, // surfaces.ios
+    });
+
+    // 2. Contract surface inferred when registry omitted
+    const io2 = captureStreams();
+    assert.equal(
+      main(['--project', projectDir, '--mock', mockPath, '--live', livePath, '--out', outPath, '--contract', contractPath], { ...io2, cwd: workDir }),
+      0,
+    );
+    const rep2 = JSON.parse(io2.getOut());
+    assert.equal(rep2.surface, 'carplay');
+    assert.equal(rep2.thresholds.maxMeanDeltaE, 2.5);
+    assert.equal(rep2.thresholds.verticalOffsetSearchPx, 4);
+
+    // 3. Explicit --surface overrides registry and contract
+    const io3 = captureStreams();
+    assert.equal(
+      main(
+        ['--project', projectDir, '--surface', 'carplay', '--mock', mockPath, '--live', livePath, '--out', outPath, '--registry', registryPath, '--screen', 'home'],
+        { ...io3, cwd: workDir },
+      ),
+      0,
+    );
+    const rep3 = JSON.parse(io3.getOut());
+    assert.equal(rep3.surface, 'carplay');
+    assert.equal(rep3.thresholds.maxMeanDeltaE, 2.5);
+    assert.equal(rep3.thresholds.maxMismatchFraction, 0.2); // registry still wins over surfaces.carplay
+
+    // 4. Fail closed on invalid --surface, invalid --vertical-offset-search-px, and invalid registry thresholds
+    assert.equal(main(['--surface', 'toaster', '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
+    assert.equal(main(['--vertical-offset-search-px', '2.5', '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
+    assert.equal(main(['--vertical-offset-search-px', '-1', '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
+
+    const badRegPath = path.join(workDir, 'bad-registry.json');
+    writeFileSync(badRegPath, JSON.stringify({ screens: [{ screenId: 'bad', thresholds: { maxMeanDeltaE: -5 } }] }));
+    assert.equal(
+      main(['--mock', mockPath, '--live', livePath, '--out', outPath, '--registry', badRegPath, '--screen', 'bad'], captureStreams()),
+      2,
+    );
+  } finally {
+    rmSync(projectDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('compareImages verticalOffsetSearchPx normalizes safe-area shifts while failing real regressions', () => {
+  // Positive shift (+16 px): live content pushed down relative to mock
+  const mock = makeSolidImg(60, 120, [245, 245, 245, 255]);
+  paintRect(mock, 10, 30, 40, 20, [30, 64, 175, 255]);
+  paintRect(mock, 15, 70, 30, 10, [16, 185, 129, 255]);
+
+  const liveDown = makeSolidImg(60, 120, [245, 245, 245, 255]);
+  paintRect(liveDown, 10, 46, 40, 20, [30, 64, 175, 255]);
+  paintRect(liveDown, 15, 86, 30, 10, [16, 185, 129, 255]);
+
+  const unshifted = compareImages(mock, liveDown);
+  assert.equal(unshifted.ok, false);
+  assert.equal(unshifted.appliedVerticalOffsetPx, 0);
+
+  const aligned = compareImages(mock, liveDown, { verticalOffsetSearchPx: 20 });
+  assert.equal(aligned.ok, true);
+  assert.equal(aligned.appliedVerticalOffsetPx, 16);
+  assert.equal(aligned.color.meanDeltaE, 0);
+  assert.equal(aligned.alignment.deltaYDp, 0);
+
+  // Composite keeps panel 2 LIVE unshifted while panel 3 DIFF + GUIDES reflects bestDy alignment
+  const composite = decodePng(renderCompositeDiffPng(mock, liveDown, aligned));
+  const headerH = composite.height - 120;
+  const xLive = 60 + 4;
+  const xDiff = (60 + 4) * 2;
+  const liveAt35 = ((headerH + 35) * composite.width + (xLive + 25)) * 4;
+  assert.deepEqual([composite.data[liveAt35], composite.data[liveAt35 + 1], composite.data[liveAt35 + 2]], [245, 245, 245]); // unshifted bg
+  const diffAt35 = ((headerH + 35) * composite.width + (xDiff + 25)) * 4;
+  assert.deepEqual([composite.data[diffAt35], composite.data[diffAt35 + 1], composite.data[diffAt35 + 2]], [15, 45, 130]); // zero-diff heat stop
+
+  // Negative shift (-12 px): live content shifted up relative to mock
+  const liveUp = makeSolidImg(60, 120, [245, 245, 245, 255]);
+  paintRect(liveUp, 10, 18, 40, 20, [30, 64, 175, 255]);
+  paintRect(liveUp, 15, 58, 30, 10, [16, 185, 129, 255]);
+  const alignedUp = compareImages(mock, liveUp, { verticalOffsetSearchPx: 16 });
+  assert.equal(alignedUp.ok, true);
+  assert.equal(alignedUp.appliedVerticalOffsetPx, -12);
+  assert.equal(alignedUp.color.meanDeltaE, 0);
+
+  // Ties prefer dy = 0
+  const solid = makeSolidImg(20, 20, [100, 100, 100, 255]);
+  assert.equal(compareImages(solid, solid, { verticalOffsetSearchPx: 8 }).appliedVerticalOffsetPx, 0);
+
+  // All-masked skips search and returns 0
+  const maskedCmp = compareImages(mock, liveDown, {
+    verticalOffsetSearchPx: 20,
+    masks: [{ x: 0, y: 0, width: 1, height: 1, reason: 'full' }],
+  });
+  assert.equal(maskedCmp.appliedVerticalOffsetPx, 0);
+
+  // Subsampled path (>25k px) + exact refinement locates exact dy = 15
+  const bigMock = makeSolidImg(200, 200, [250, 250, 250, 255]);
+  paintRect(bigMock, 20, 60, 160, 30, [15, 23, 42, 255]);
+  paintRect(bigMock, 40, 120, 120, 6, [249, 115, 22, 255]);
+  const bigLive = makeSolidImg(200, 200, [250, 250, 250, 255]);
+  paintRect(bigLive, 20, 75, 160, 30, [15, 23, 42, 255]);
+  paintRect(bigLive, 40, 135, 120, 6, [249, 115, 22, 255]);
+  const bigAligned = compareImages(bigMock, bigLive, { verticalOffsetSearchPx: 20 });
+  assert.equal(bigAligned.ok, true);
+  assert.equal(bigAligned.appliedVerticalOffsetPx, 15);
+  assert.equal(bigAligned.color.meanDeltaE, 0);
+
+  // Real color shift still fails closed
+  const recolored = makeSolidImg(60, 120, [245, 245, 245, 255]);
+  paintRect(recolored, 10, 46, 40, 20, [220, 38, 38, 255]);
+  paintRect(recolored, 15, 86, 30, 10, [16, 185, 129, 255]);
+  assert.equal(compareImages(mock, recolored, { verticalOffsetSearchPx: 20 }).ok, false);
+
+  // Missing element within bottom dy rows is still caught via row clamping
+  const mockWithFooter = makeSolidImg(60, 120, [245, 245, 245, 255]);
+  paintRect(mockWithFooter, 5, 102, 50, 14, [220, 38, 38, 255]);
+  const liveMissingFooter = makeSolidImg(60, 120, [245, 245, 245, 255]);
+  const footerRes = compareImages(mockWithFooter, liveMissingFooter, { verticalOffsetSearchPx: 25 });
+  assert.equal(footerRes.ok, false);
+  assert.ok(footerRes.color.mismatchFraction > 0.05);
+
+  // Extra element in live fails closed
+  const extraElem = makeSolidImg(60, 120, [245, 245, 245, 255]);
+  paintRect(extraElem, 10, 46, 40, 20, [30, 64, 175, 255]);
+  paintRect(extraElem, 15, 86, 30, 10, [16, 185, 129, 255]);
+  paintRect(extraElem, 10, 10, 40, 15, [220, 38, 38, 255]);
+  assert.equal(compareImages(mock, extraElem, { verticalOffsetSearchPx: 20 }).ok, false);
+
+  // Invalid verticalOffsetSearchPx rejected
+  assert.throws(() => compareImages(solid, solid, { verticalOffsetSearchPx: -1 }), /non-negative integer/i);
+  assert.throws(() => compareImages(solid, solid, { verticalOffsetSearchPx: 1.5 }), /non-negative integer/i);
 });

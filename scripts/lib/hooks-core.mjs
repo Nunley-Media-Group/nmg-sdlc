@@ -342,8 +342,25 @@ export function loadHooksConfig(projectRoot) {
     tier2RequiredPaths = parsed.tier2RequiredPaths.map((v) => v.trim());
   }
 
-  const { requireVisualParity, visualParityRequiredPaths } = parseVisualParityConfig(parsed, HookConfigError);
-  return { schemaVersion: parsed.schemaVersion ?? 1, builtins, tier2RequiredPaths, requireVisualParity, visualParityRequiredPaths, hooks: normalizedHooks };
+  let fileBloatIgnorePaths = [];
+  if (parsed.fileBloatIgnorePaths !== undefined) {
+    if (!Array.isArray(parsed.fileBloatIgnorePaths) || parsed.fileBloatIgnorePaths.some((v) => typeof v !== 'string' || !v.trim())) {
+      throw new HookConfigError('invalid_hooks_config', '.agents/sdlc-hooks.json fileBloatIgnorePaths must be an array of non-empty strings.');
+    }
+    fileBloatIgnorePaths = parsed.fileBloatIgnorePaths.map((v) => v.trim());
+  }
+
+  const { requireVisualParity, visualParityRequiredPaths, visualParity } = parseVisualParityConfig(parsed, HookConfigError);
+  return {
+    schemaVersion: parsed.schemaVersion ?? 1,
+    builtins,
+    tier2RequiredPaths,
+    fileBloatIgnorePaths,
+    requireVisualParity,
+    visualParityRequiredPaths,
+    visualParity,
+    hooks: normalizedHooks,
+  };
 }
 
 export const loadDesignParityConfig = (projectRoot) => _loadDesignParityConfig(projectRoot, HookConfigError);
