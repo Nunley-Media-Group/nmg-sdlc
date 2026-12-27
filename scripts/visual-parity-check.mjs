@@ -47,13 +47,20 @@ Optional:
   --max-mismatch-fraction <n>      Maximum fraction of pixels > delta-e-threshold (default: 0.05)
   --max-align-delta-dp <n>         Maximum alignment delta in dp/pt (default: 4)
   --aspect-tolerance <n>           Maximum relative aspect ratio mismatch (default: 0.04)
-  --vertical-offset-search-px <n>  Integer vertical shift search radius in px (default: 0)
+  --vertical-offset-search-px <n>  Integer vertical shift search radius in mock-PNG px after resizing live (default: 0)
   --help                           Show this help message
 `;
 
+const CANONICAL_NUMBER_RE = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const CANONICAL_UINT_RE = /^\d+$/;
+
 function parseNonNegativeNumber(raw, flagName) {
-  if (raw === undefined || raw === null || raw === '') return undefined;
-  const num = Number(raw);
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = String(raw).trim();
+  if (!CANONICAL_NUMBER_RE.test(trimmed)) {
+    throw new VisualParityInputError('invalid_flag', `Flag ${flagName} must be a finite non-negative number (got "${raw}")`);
+  }
+  const num = Number(trimmed);
   if (!Number.isFinite(num) || num < 0) {
     throw new VisualParityInputError('invalid_flag', `Flag ${flagName} must be a finite non-negative number (got "${raw}")`);
   }
@@ -61,9 +68,13 @@ function parseNonNegativeNumber(raw, flagName) {
 }
 
 function parseNonNegativeInteger(raw, flagName) {
-  if (raw === undefined || raw === null || raw === '') return undefined;
-  const num = Number(raw);
-  if (!Number.isInteger(num) || num < 0) {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = String(raw).trim();
+  if (!CANONICAL_UINT_RE.test(trimmed)) {
+    throw new VisualParityInputError('invalid_flag', `Flag ${flagName} must be a non-negative integer (got "${raw}")`);
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 0) {
     throw new VisualParityInputError('invalid_flag', `Flag ${flagName} must be a non-negative integer (got "${raw}")`);
   }
   return num;
@@ -204,8 +215,12 @@ export function runVisualParityCheck({
     throw new VisualParityInputError('missing_flag', 'Flag --screen is required when --registry is provided');
   }
 
+  if (projectPath !== null && projectPath !== undefined && (typeof projectPath !== 'string' || !projectPath.trim())) {
+    throw new VisualParityInputError('invalid_flag', 'Flag --project must be a non-empty path');
+  }
+
   const resolvedProject = projectPath ? path.resolve(cwd, projectPath) : cwd;
-  const hooksConfig = loadHooksConfig(resolvedProject);
+  const hooksConfig = loadHooksConfig(resolvedProject, { readFile });
 
   const resolvedMock = path.resolve(cwd, mockPath);
   const resolvedLive = path.resolve(cwd, livePath);

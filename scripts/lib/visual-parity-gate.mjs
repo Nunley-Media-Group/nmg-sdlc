@@ -28,6 +28,22 @@ function isPlainObject(value) {
 }
 
 /**
+ * Parse and trim an optional array of non-empty strings from `.agents/sdlc-hooks.json`.
+ */
+export function parseNonEmptyStringArray(parsed, fieldName, ErrorCtor = Error) {
+  const value = parsed?.[fieldName];
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((v) => typeof v !== 'string' || !v.trim())) {
+    throw makeConfigError(
+      ErrorCtor,
+      'invalid_hooks_config',
+      `.agents/sdlc-hooks.json ${fieldName} must be an array of non-empty strings.`,
+    );
+  }
+  return value.map((v) => v.trim());
+}
+
+/**
  * Validate a visualParity threshold override object fail-closed.
  */
 export function validateVisualParityThresholds(
@@ -81,20 +97,11 @@ export function parseVisualParityConfig(parsed, ErrorCtor = Error) {
     requireVisualParity = parsed.requireVisualParity;
   }
 
-  let visualParityRequiredPaths = [];
-  if (parsed.visualParityRequiredPaths !== undefined) {
-    if (
-      !Array.isArray(parsed.visualParityRequiredPaths) ||
-      parsed.visualParityRequiredPaths.some((v) => typeof v !== 'string' || !v.trim())
-    ) {
-      throw makeConfigError(
-        ErrorCtor,
-        'invalid_hooks_config',
-        '.agents/sdlc-hooks.json visualParityRequiredPaths must be an array of non-empty strings.',
-      );
-    }
-    visualParityRequiredPaths = parsed.visualParityRequiredPaths.map((v) => v.trim());
-  }
+  const visualParityRequiredPaths = parseNonEmptyStringArray(
+    parsed,
+    'visualParityRequiredPaths',
+    ErrorCtor,
+  );
 
   let visualParity = null;
   if (parsed.visualParity !== undefined) {

@@ -273,8 +273,8 @@ function buildVerticallyShiftedImage(img, dy) {
 
 function createDeltaEEvaluator(mockImg, liveImg) {
   const total = mockImg.width * mockImg.height;
-  const mockRgb = new Uint8Array(total * 3);
-  const liveRgb = new Uint8Array(total * 3);
+  const mockRgb = new Float32Array(total * 3);
+  const liveRgb = new Float32Array(total * 3);
   const mockLab = new Float32Array(total * 3);
   const liveLab = new Float32Array(total * 3);
   const mockHasLab = new Uint8Array(total);
@@ -285,12 +285,12 @@ function createDeltaEEvaluator(mockImg, liveImg) {
     const t = i * 3;
     const [mr, mg, mb] = compositeOverWhite(mockImg.data, p);
     const [lr, lg, lb] = compositeOverWhite(liveImg.data, p);
-    mockRgb[t] = Math.round(mr);
-    mockRgb[t + 1] = Math.round(mg);
-    mockRgb[t + 2] = Math.round(mb);
-    liveRgb[t] = Math.round(lr);
-    liveRgb[t + 1] = Math.round(lg);
-    liveRgb[t + 2] = Math.round(lb);
+    mockRgb[t] = mr;
+    mockRgb[t + 1] = mg;
+    mockRgb[t + 2] = mb;
+    liveRgb[t] = lr;
+    liveRgb[t + 1] = lg;
+    liveRgb[t + 2] = lb;
   }
 
   const getLab = (rgb, lab, has, idx) => {
@@ -337,18 +337,15 @@ function scoreVerticalOffset(width, height, maskBitmap, pixelDeltaE, dy, stride)
       count += 1;
     }
   }
-  return count > 0 ? sum / count : 0;
+  return { score: count > 0 ? sum / count : 0, count };
 }
 
-function isBetterOffset(candidate, best) {
-  if (candidate.score < best.score - 1e-9) return true;
-  if (Math.abs(candidate.score - best.score) <= 1e-9) {
-    const absCand = Math.abs(candidate.dy);
-    const absBest = Math.abs(best.dy);
-    if (absCand !== absBest) return absCand < absBest;
-    return candidate.dy < best.dy;
-  }
-  return false;
+function compareOffsetCandidates(a, b) {
+  const qa = Math.round(a.score * 1e9);
+  const qb = Math.round(b.score * 1e9);
+  if (qa !== qb) return qa - qb;
+  const absDiff = Math.abs(a.dy) - Math.abs(b.dy);
+  return absDiff !== 0 ? absDiff : a.dy - b.dy;
 }
 
 /**
@@ -359,7 +356,8 @@ function isBetterOffset(candidate, best) {
 function findBestVerticalOffset(mockImg, resizedLive, maskBitmap, maxShift) {
   const { width, height } = mockImg;
   const totalPixels = width * height;
-  if (maxShift <= 0 || width === 0 || height === 0) return 0;
+  const effectiveMaxShift = Math.min(maxShift, height - 1);
+  if (effectiveMaxShift <= 0 || width === 0 || height <= 1) return 0;
 
   let unmaskedCount = 0;
   for (let i = 0; i < totalPixels; i += 1) {
@@ -368,16 +366,19 @@ function findBestVerticalOffset(mockImg, resizedLive, maskBitmap, maxShift) {
   if (unmaskedCount === 0) return 0;
 
   const pixelDeltaE = createDeltaEEvaluator(mockImg, resizedLive);
-  const stride = totalPixels <= 25_000 ? 1 : Math.max(2, Math.floor(Math.sqrt(totalPixels / 6_000)));
-  const coarse = [];
-  for (let dy = -maxShift; dy <= maxShift; dy += 1) {
-    coarse.push({ dy, score: scoreVerticalOffset(width, height, maskBitmap, pixelDeltaE, dy, stride) });
+  let stride = totalPixels <= 25_000 ? 1 : Math.max(2, Math.floor(Math.sqrt(totalPixels / 6_000)));
+  let coarse = [];
+  for (let dy = -effectiveMaxShift; dy <= effectiveMaxShift; dy += 1) {
+    coarse.push({ dy, ...scoreVerticalOffset(width, height, maskBitmap, pixelDeltaE, dy, stride) });
   }
-  coarse.sort((a, b) => {
-    if (Math.abs(a.score - b.score) > 1e-9) return a.score - b.score;
-    const absDiff = Math.abs(a.dy) - Math.abs(b.dy);
-    return absDiff !== 0 ? absDiff : a.dy - b.dy;
-  });
+  if (stride > 1 && coarse.every((entry) => entry.count === 0)) {
+    stride = 1;
+    coarse = [];
+    for (let dy = -effectiveMaxShift; dy <= effectiveMaxShift; dy += 1) {
+      coarse.push({ dy, ...scoreVerticalOffset(width, height, maskBitmap, pixelDeltaE, dy, 1) });
+    }
+  }
+  coarse.sort(compareOffsetCandidates);
 
   if (stride === 1) {
     return coarse[0].dy === 0 ? 0 : coarse[0].dy;
@@ -386,14 +387,14 @@ function findBestVerticalOffset(mockImg, resizedLive, maskBitmap, maxShift) {
   const refineSet = new Set([0]);
   for (const entry of coarse.slice(0, 5)) refineSet.add(entry.dy);
   for (const entry of coarse.slice(0, 3)) {
-    if (entry.dy - 1 >= -maxShift) refineSet.add(entry.dy - 1);
-    if (entry.dy + 1 <= maxShift) refineSet.add(entry.dy + 1);
+    if (entry.dy - 1 >= -effectiveMaxShift) refineSet.add(entry.dy - 1);
+    if (entry.dy + 1 <= effectiveMaxShift) refineSet.add(entry.dy + 1);
   }
 
   let best = null;
   for (const dy of refineSet) {
-    const candidate = { dy, score: scoreVerticalOffset(width, height, maskBitmap, pixelDeltaE, dy, 1) };
-    if (!best || isBetterOffset(candidate, best)) best = candidate;
+    const candidate = { dy, ...scoreVerticalOffset(width, height, maskBitmap, pixelDeltaE, dy, 1) };
+    if (!best || compareOffsetCandidates(candidate, best) < 0) best = candidate;
   }
   return best.dy === 0 ? 0 : best.dy;
 }

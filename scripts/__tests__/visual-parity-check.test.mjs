@@ -544,17 +544,86 @@ test('visual-parity-check resolves 5-tier threshold precedence and auto-infers s
     assert.equal(rep3.thresholds.maxMeanDeltaE, 2.5);
     assert.equal(rep3.thresholds.maxMismatchFraction, 0.2); // registry still wins over surfaces.carplay
 
-    // 4. Fail closed on invalid --surface, invalid --vertical-offset-search-px, and invalid registry thresholds
-    assert.equal(main(['--surface', 'toaster', '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
-    assert.equal(main(['--vertical-offset-search-px', '2.5', '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
-    assert.equal(main(['--vertical-offset-search-px', '-1', '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
+    // 4. Fail closed on invalid --surface, invalid/whitespace/non-canonical numeric flags, --project "", and invalid registry/contract inputs
+    for (const badArgs of [
+      ['--surface', 'toaster'],
+      ['--project', ''],
+      ['--project', '   '],
+      ['--max-mean-delta-e', ''],
+      ['--max-mean-delta-e', '   '],
+      ['--max-mean-delta-e', '0x10'],
+      ['--max-mean-delta-e', '12px'],
+      ['--vertical-offset-search-px', ''],
+      ['--vertical-offset-search-px', '   '],
+      ['--vertical-offset-search-px', '0x10'],
+      ['--vertical-offset-search-px', '1e2'],
+      ['--vertical-offset-search-px', '12px'],
+      ['--vertical-offset-search-px', '2.5'],
+      ['--vertical-offset-search-px', '-1'],
+    ]) {
+      const projectFlags = badArgs[0] === '--project' ? [] : ['--project', projectDir];
+      assert.equal(
+        main([...badArgs, ...projectFlags, '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()),
+        2,
+        `Expected exit 2 for ${JSON.stringify(badArgs)}`,
+      );
+    }
 
+    // 5. Invalid .agents/sdlc-hooks.json JSON or invalid visualParity schema fails closed (exit 2)
+    const badJsonProj = mkdtempSync(path.join(tmpdir(), 'visual-parity-badjson-'));
+    const badVpProj = mkdtempSync(path.join(tmpdir(), 'visual-parity-badvp-'));
+    try {
+      mkdirSync(path.join(badJsonProj, '.agents'), { recursive: true });
+      writeFileSync(path.join(badJsonProj, '.agents', 'sdlc-hooks.json'), '{not json');
+      assert.equal(main(['--project', badJsonProj, '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
+
+      mkdirSync(path.join(badVpProj, '.agents'), { recursive: true });
+      writeFileSync(path.join(badVpProj, '.agents', 'sdlc-hooks.json'), JSON.stringify({ visualParity: { surfaces: { watch: {} } } }));
+      assert.equal(main(['--project', badVpProj, '--mock', mockPath, '--live', livePath, '--out', outPath], captureStreams()), 2);
+    } finally {
+      rmSync(badJsonProj, { recursive: true, force: true });
+      rmSync(badVpProj, { recursive: true, force: true });
+    }
+
+    // 6. Invalid registry surface, contract surface, and registry thresholds fail closed (exit 2)
     const badRegPath = path.join(workDir, 'bad-registry.json');
     writeFileSync(badRegPath, JSON.stringify({ screens: [{ screenId: 'bad', thresholds: { maxMeanDeltaE: -5 } }] }));
     assert.equal(
       main(['--mock', mockPath, '--live', livePath, '--out', outPath, '--registry', badRegPath, '--screen', 'bad'], captureStreams()),
       2,
     );
+    const badRegSurfacePath = path.join(workDir, 'bad-reg-surface.json');
+    writeFileSync(badRegSurfacePath, JSON.stringify({ screens: [{ screenId: 'bad', surface: 'tv' }] }));
+    assert.equal(
+      main(['--mock', mockPath, '--live', livePath, '--out', outPath, '--registry', badRegSurfacePath, '--screen', 'bad'], captureStreams()),
+      2,
+    );
+    const badContractSurfacePath = path.join(workDir, 'bad-contract-surface.json');
+    writeFileSync(badContractSurfacePath, JSON.stringify({ screenId: 'bad', surface: 'tv', viewport: { width: 20, height: 40 } }));
+    assert.equal(
+      main(['--mock', mockPath, '--live', livePath, '--out', outPath, '--contract', badContractSurfacePath], captureStreams()),
+      2,
+    );
+
+    // 7. Injected readFile seam loads .agents/sdlc-hooks.json without touching disk
+    const virtualMock = encodePng(solid);
+    const virtualHooksPath = path.join(workDir, 'virtual-proj', '.agents', 'sdlc-hooks.json');
+    const virtualRead = (filePath, encoding) => {
+      if (filePath === virtualHooksPath) {
+        return JSON.stringify({ visualParity: { default: { maxMeanDeltaE: 7.25, verticalOffsetSearchPx: 9 } } });
+      }
+      if (filePath.endsWith('mock.png') || filePath.endsWith('live.png')) return virtualMock;
+      throw Object.assign(new Error(`unexpected read: ${filePath} (${encoding})`), { code: 'ENOENT' });
+    };
+    const virtualIo = captureStreams();
+    const virtualCode = main(
+      ['--project', path.join(workDir, 'virtual-proj'), '--mock', path.join(workDir, 'mock.png'), '--live', path.join(workDir, 'live.png'), '--out', outPath],
+      { ...virtualIo, cwd: workDir, readFile: virtualRead, writeFile: () => {}, mkdir: () => {} },
+    );
+    assert.equal(virtualCode, 0, virtualIo.getErr());
+    const virtualRep = JSON.parse(virtualIo.getOut());
+    assert.equal(virtualRep.thresholds.maxMeanDeltaE, 7.25);
+    assert.equal(virtualRep.thresholds.verticalOffsetSearchPx, 9);
   } finally {
     rmSync(projectDir, { recursive: true, force: true });
     rmSync(workDir, { recursive: true, force: true });
@@ -647,4 +716,53 @@ test('compareImages verticalOffsetSearchPx normalizes safe-area shifts while fai
   // Invalid verticalOffsetSearchPx rejected
   assert.throws(() => compareImages(solid, solid, { verticalOffsetSearchPx: -1 }), /non-negative integer/i);
   assert.throws(() => compareImages(solid, solid, { verticalOffsetSearchPx: 1.5 }), /non-negative integer/i);
+
+  // aspectMismatch skips offset search cleanly
+  const wide = makeSolidImg(120, 120, [245, 245, 245, 255]);
+  const aspectCmp = compareImages(mock, wide, { verticalOffsetSearchPx: 20 });
+  assert.equal(aspectCmp.ok, false);
+  assert.equal(aspectCmp.appliedVerticalOffsetPx, 0);
+
+  // Resized liveImg (2x DPR, same aspect ratio) shifted +24 live px = +12 mock px
+  const live2xDown = makeSolidImg(120, 240, [245, 245, 245, 255]);
+  paintRect(live2xDown, 20, 84, 80, 40, [30, 64, 175, 255]);
+  paintRect(live2xDown, 30, 164, 60, 20, [16, 185, 129, 255]);
+  const dprCmp = compareImages(mock, live2xDown, { verticalOffsetSearchPx: 20 });
+  assert.equal(dprCmp.ok, true);
+  assert.equal(dprCmp.appliedVerticalOffsetPx, 12);
+
+  // Alpha-transparent shifted content aligns accurately with exact float RGB compositing
+  const alphaMock = makeSolidImg(40, 80, [255, 255, 255, 0]);
+  paintRect(alphaMock, 8, 20, 24, 16, [20, 120, 220, 128]);
+  const alphaLive = makeSolidImg(40, 80, [255, 255, 255, 0]);
+  paintRect(alphaLive, 8, 30, 24, 16, [20, 120, 220, 128]);
+  const alphaCmp = compareImages(alphaMock, alphaLive, { verticalOffsetSearchPx: 16 });
+  assert.equal(alphaCmp.ok, true);
+  assert.equal(alphaCmp.appliedVerticalOffsetPx, 10);
+  assert.equal(alphaCmp.color.meanDeltaE, 0);
+
+  // Coarse-grid count===0 fallback: >25k px image masked everywhere except odd column x=1
+  const oddMock = makeSolidImg(200, 200, [245, 245, 245, 255]);
+  paintRect(oddMock, 1, 40, 1, 20, [220, 38, 38, 255]);
+  const oddLive = makeSolidImg(200, 200, [245, 245, 245, 255]);
+  paintRect(oddLive, 1, 54, 1, 20, [220, 38, 38, 255]);
+  const oddCmp = compareImages(oddMock, oddLive, {
+    verticalOffsetSearchPx: 20,
+    masks: [
+      { x: 0, y: 0, width: 1, height: 200, normalized: false, reason: 'left-of-odd-col' },
+      { x: 2, y: 0, width: 198, height: 200, normalized: false, reason: 'right-of-odd-col' },
+    ],
+  });
+  assert.equal(oddCmp.ok, true);
+  assert.equal(oddCmp.appliedVerticalOffsetPx, 14);
+  assert.equal(oddCmp.color.meanDeltaE, 0);
+
+  // verticalOffsetSearchPx >= height clamps cleanly to height - 1
+  const tinyMock = makeSolidImg(10, 10, [255, 255, 255, 255]);
+  paintRect(tinyMock, 2, 2, 6, 3, [20, 20, 20, 255]);
+  const tinyLive = makeSolidImg(10, 10, [255, 255, 255, 255]);
+  paintRect(tinyLive, 2, 6, 6, 3, [20, 20, 20, 255]);
+  const clampCmp = compareImages(tinyMock, tinyLive, { verticalOffsetSearchPx: 500 });
+  assert.equal(clampCmp.ok, true);
+  assert.equal(clampCmp.appliedVerticalOffsetPx, 4);
 });

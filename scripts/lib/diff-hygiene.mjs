@@ -224,8 +224,11 @@ export function runDiffHygiene({
     Array.isArray(builtinsConfig?.disable) ? builtinsConfig.disable.map((id) => String(id).trim()) : [],
   );
   const bloatIgnorePatterns = Array.isArray(fileBloatIgnorePaths)
-    ? fileBloatIgnorePaths.map((p) => String(p ?? '').trim()).filter(Boolean)
+    ? fileBloatIgnorePaths
+        .map((p) => String(p ?? '').trim())
+        .filter((p) => p && (!p.startsWith('!') || p.slice(1).trim().length > 0))
     : [];
+  const hasPositiveBloatIgnore = bloatIgnorePatterns.some((p) => !p.startsWith('!'));
   const maxFileLines =
     typeof builtinsConfig?.maxFileLines === 'number' && builtinsConfig.maxFileLines > 0
       ? builtinsConfig.maxFileLines
@@ -285,7 +288,7 @@ export function runDiffHygiene({
   if (!disabled.has('file-bloat')) {
     for (const [file, stat] of fileStats.entries()) {
       if (!isProductionBloatCandidate(file)) continue;
-      if (bloatIgnorePatterns.length > 0 && fileMatchesPatterns(file, bloatIgnorePatterns)) continue;
+      if (hasPositiveBloatIgnore && fileMatchesPatterns(file, bloatIgnorePatterns)) continue;
       if (stat.added > maxAddedLines) {
         findingsByCheck.get('file-bloat').push({
           check: 'file-bloat',

@@ -979,7 +979,7 @@ test('runDiffHygiene handles >150k added lines without stack overflow', () => {
 });
 
 test('fileBloatIgnorePaths validates schema strictly and exempts matching paths only from builtin:file-bloat', () => {
-  for (const badValue of ['**/project.pbxproj', [123], ['   '], {}]) {
+  for (const badValue of ['**/project.pbxproj', [123], ['   '], {}, ['!'], ['!   '], ['!ios/keep.pbxproj']]) {
     const badDir = makeProject({
       '.agents/sdlc-hooks.json': JSON.stringify({ fileBloatIgnorePaths: badValue, hooks: {} }),
     });
@@ -987,11 +987,27 @@ test('fileBloatIgnorePaths validates schema strictly and exempts matching paths 
       assert.throws(
         () => loadHooksConfig(badDir),
         (err) => err.reasonCode === 'invalid_hooks_config',
+        `Expected invalid_hooks_config for ${JSON.stringify(badValue)}`,
       );
     } finally {
       rmSync(badDir, { recursive: true, force: true });
     }
   }
+
+  // loadHooksConfig honors injected readFile and exists seams without touching real disk
+  const enoentErr = Object.assign(new Error('not found'), { code: 'ENOENT' });
+  assert.equal(loadHooksConfig('/virtual/proj', { readFile: () => { throw enoentErr; } }), null);
+  assert.deepEqual(
+    loadHooksConfig('/virtual/proj', {
+      readFile: () => JSON.stringify({ fileBloatIgnorePaths: [' *.pbxproj '] }),
+    }).fileBloatIgnorePaths,
+    ['*.pbxproj'],
+  );
+  assert.throws(
+    () => loadHooksConfig('/virtual/proj', { readFile: () => { throw new Error('EACCES'); } }),
+    (err) => err.reasonCode === 'invalid_hooks_config',
+  );
+  assert.equal(loadHooksConfig('/virtual/proj', { exists: () => false, readFile: () => { throw new Error('should not read'); } }), null);
 
   const defaultDir = makeProject({ '.agents/sdlc-hooks.json': JSON.stringify({ hooks: {} }) });
   try {
@@ -1039,6 +1055,21 @@ test('fileBloatIgnorePaths validates schema strictly and exempts matching paths 
     });
     assert.equal(noExemptRes.ok, false);
     assert.equal(noExemptRes.results.find((r) => r.id === 'builtin:file-bloat').status, 'failed');
+
+    // Direct runDiffHygiene also fails safe on bare '!' or negation-only arrays
+    for (const unsafeIgnore of [['!'], ['!ios/keep.pbxproj']]) {
+      const directRes = runDiffHygiene({
+        projectRoot: noExemptDir,
+        baseRef: 'origin/main',
+        builtinsConfig: true,
+        fileBloatIgnorePaths: unsafeIgnore,
+        run: createFakeGitRun({
+          changedFiles: ['mobile/ios/Runner.xcodeproj/project.pbxproj'],
+          diffText: cleanPbxDiff,
+        }).run,
+      });
+      assert.equal(directRes.ok, false, `Expected direct runDiffHygiene to stay fail-safe for ${JSON.stringify(unsafeIgnore)}`);
+    }
 
     // Clean diff on exempted path passes all builtins (including file-bloat)
     const exemptCleanRes = runHooks({

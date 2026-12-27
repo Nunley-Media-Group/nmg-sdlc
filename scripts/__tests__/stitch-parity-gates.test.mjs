@@ -11,6 +11,7 @@ import {
   resolveSafeArtifactPath,
   validateVisualParityReports,
 } from '../lib/hooks-core.mjs';
+import { validateVisualParityThresholds } from '../lib/visual-parity-gate.mjs';
 import { evaluatePreToolUse } from '../pretool-guard.mjs';
 import { recordTier2Stamp, runCli, runHooks } from '../run-hooks.mjs';
 
@@ -662,8 +663,10 @@ test('loadHooksConfig validates visualParity default and surfaces fail-closed', 
 
   const invalidCases = [
     { visualParity: true },
+    { visualParity: null },
     { visualParity: [] },
     { visualParity: { extra: {} } },
+    { visualParity: { default: null } },
     { visualParity: { default: [] } },
     { visualParity: { default: { maxMeanDeltaE: -0.1 } } },
     { visualParity: { default: { maxMeanDeltaE: '4' } } },
@@ -671,10 +674,20 @@ test('loadHooksConfig validates visualParity default and surfaces fail-closed', 
     { visualParity: { default: { verticalOffsetSearchPx: 12.5 } } },
     { visualParity: { default: { verticalOffsetSearchPx: -1 } } },
     { visualParity: { default: { verticalOffsetSearchPx: '10' } } },
+    { visualParity: { surfaces: null } },
     { visualParity: { surfaces: 'mobile' } },
     { visualParity: { surfaces: { desktop: { maxMeanDeltaE: 4 } } } },
+    { visualParity: { surfaces: { ios: null } } },
     { visualParity: { surfaces: { ios: { maxMismatchFraction: -0.01 } } } },
   ];
+
+  const emptyVpDir = makeProject({ '.agents/sdlc-hooks.json': JSON.stringify({ visualParity: {}, hooks: {} }) });
+  const defaultOnlyDir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({ visualParity: { default: { maxMeanDeltaE: 4 } }, hooks: {} }),
+  });
+  const surfacesOnlyDir = makeProject({
+    '.agents/sdlc-hooks.json': JSON.stringify({ visualParity: { surfaces: { ios: { maxMeanDeltaE: 4 } } }, hooks: {} }),
+  });
 
   const badDirs = invalidCases.map((cfg) =>
     makeProject({ '.agents/sdlc-hooks.json': JSON.stringify({ ...cfg, hooks: {} }) }),
@@ -682,6 +695,9 @@ test('loadHooksConfig validates visualParity default and surfaces fail-closed', 
 
   try {
     assert.equal(loadHooksConfig(defaultDir).visualParity, null);
+    assert.deepEqual(loadHooksConfig(emptyVpDir).visualParity, { default: {}, surfaces: {} });
+    assert.deepEqual(loadHooksConfig(defaultOnlyDir).visualParity, { default: { maxMeanDeltaE: 4 }, surfaces: {} });
+    assert.deepEqual(loadHooksConfig(surfacesOnlyDir).visualParity, { default: {}, surfaces: { ios: { maxMeanDeltaE: 4 } } });
     const valid = loadHooksConfig(validDir);
     assert.equal(valid.visualParity.default.verticalOffsetSearchPx, 16);
     assert.equal(valid.visualParity.surfaces.ios.verticalOffsetSearchPx, 24);
@@ -695,9 +711,19 @@ test('loadHooksConfig validates visualParity default and surfaces fail-closed', 
         `Expected invalid_hooks_config for case ${i}: ${JSON.stringify(invalidCases[i])}`,
       );
     }
+
+    for (const nonFinite of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.throws(
+        () => validateVisualParityThresholds({ maxMeanDeltaE: nonFinite }, 'test'),
+        (err) => err.reasonCode === 'invalid_hooks_config',
+      );
+    }
   } finally {
     rmSync(defaultDir, { recursive: true, force: true });
     rmSync(validDir, { recursive: true, force: true });
+    rmSync(emptyVpDir, { recursive: true, force: true });
+    rmSync(defaultOnlyDir, { recursive: true, force: true });
+    rmSync(surfacesOnlyDir, { recursive: true, force: true });
     for (const dir of badDirs) rmSync(dir, { recursive: true, force: true });
   }
 });
