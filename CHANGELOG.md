@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.12.0] - 2026-12-27
+
+### Internal
+
+- Add Stitch visual/color/font parity scripts, Tier 1/Tier 2 gates, and mandatory Canvas hygiene rule (#877)
+
 ## [6.11.0] - 2026-12-26
 
 ### Features
