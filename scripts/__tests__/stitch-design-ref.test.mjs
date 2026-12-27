@@ -5,10 +5,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  etagsMatch,
   extractRelativeHtmlAssets,
+  isBaselinePath,
   isValidStitchId,
+  normalizeEtag,
   parseStitchDesignReference,
   resolveSafeScratchPath,
+  validateBaselineSlotPath,
 } from '../lib/stitch-parser.mjs';
 import {
   findLocalDesignArtifacts,
@@ -805,4 +809,253 @@ test('skills and templates include required Stitch Design Reference & fallback c
   assert.match(verifyStd, /auto-merge/);
   assert.match(prTpl, /Design Reference \/ Stitch Parity/);
   assert.match(onboardReview, /Design reference parity/);
+});
+
+test('AC2: parseStitchDesignReference parses optional ETag columns and inline tokens backward-compatibly', () => {
+  const tableBody = `## Design Reference
+- **Stitch Project**: \`3200697574328651803\`
+
+| Node / Screen ID | Title / State Variant | Revision / ETag | Canvas Link |
+| --- | --- | --- | --- |
+| \`node_a\` | Initial Load (\`screens/a.html\`) | \`"etag-v1"\` | [Open](https://stitch.google.com/projects/3200697574328651803?node-id=node_a) |
+| \`node_b\` | Empty State (\`screens/b.html\`) | N/A | [Open](https://stitch.google.com/projects/3200697574328651803?node-id=node_b) |
+`;
+  const parsedTable = parseStitchDesignReference(tableBody);
+  assert.equal(parsedTable.projects[0].nodeEtags.node_a, '"etag-v1"');
+  assert.equal(parsedTable.projects[0].fileEtags['screens/a.html'], '"etag-v1"');
+  assert.equal(parsedTable.projects[0].nodeEtags.node_b, undefined);
+
+  const inlineBody = `## Design Reference
+- **Stitch Project**: \`3200697574328651803\`
+- **ETag**: \`"solo-v3"\`
+- [Home](https://stitch.google.com/projects/3200697574328651803?node-id=node_solo) \`screens/solo.html\`
+`;
+  const parsedInline = parseStitchDesignReference(inlineBody);
+  assert.equal(parsedInline.projects[0].nodeEtags.node_solo, '"solo-v3"');
+  assert.equal(parsedInline.projects[0].fileEtags['screens/solo.html'], '"solo-v3"');
+
+  const legacyBody = `## Design Reference
+| Node / Screen ID | Title | Canvas Link |
+| --- | --- | --- |
+| \`node_legacy\` | Home | [Open](https://stitch.google.com/projects/3200697574328651803?node-id=node_legacy) |
+`;
+  const parsedLegacy = parseStitchDesignReference(legacyBody);
+  assert.deepEqual(parsedLegacy.projects[0].nodeEtags, {});
+  assert.equal(normalizeEtag('  `"v1"` '), '"v1"');
+  assert.equal(normalizeEtag('N/A'), null);
+  assert.equal(etagsMatch('"v1"', 'v1'), true);
+  assert.equal(etagsMatch('"v1"', '"v2"'), false);
+  assert.equal(isBaselinePath('.baselines/screens/a.html'), true);
+  assert.equal(isBaselinePath('screens/../.baselines/screens/a.html'), true);
+  assert.equal(isBaselinePath('.baselines/../screens/a.html'), false);
+  assert.equal(isBaselinePath(''), false);
+  assert.equal(isBaselinePath('screens/a.html'), false);
+  assert.equal(validateBaselineSlotPath('.baselines/screens/a.html'), '.baselines/screens/a.html');
+  assert.equal(validateBaselineSlotPath('.baselines/../screens/a.html'), null);
+  assert.equal(validateBaselineSlotPath('.baselines/manifest.json'), null);
+  assert.equal(validateBaselineSlotPath('screens/a.html'), null);
+
+  // Bold inline ETag and bare Stitch URL node-id inline ETag
+  const sameLineBody = `## Design Reference
+- **Stitch Project**: \`3200697574328651803\`
+- \`node_a\` (**ETag**: \`"inline-a"\`)
+- [Screen](https://stitch.google.com/projects/3200697574328651803?node-id=8f3a12bc) (etag: "inline-b")
+`;
+  const parsedSameLine = parseStitchDesignReference(sameLineBody);
+  assert.equal(parsedSameLine.projects[0].nodeEtags.node_a, '"inline-a"');
+  assert.equal(parsedSameLine.projects[0].nodeEtags['8f3a12bc'], '"inline-b"');
+});
+
+test('AC2: resolveStitchDesignReference resolves live match, off-canvas baseline via manifest, cleared skip, and missing baseline warning', () => {
+  const repoDir = makeTempDir('nmg-stitch-etag-repo-');
+  const outDir = makeTempDir('nmg-stitch-etag-out-');
+  const okStatus = { status: 0, stdout: JSON.stringify({ authenticated: true, experiments: { canvas: true } }) };
+  const okProj = { status: 0, stdout: JSON.stringify({ success: true, data: { projectType: 'DESIGN_V2' } }) };
+
+  const makeMockRun = ({ liveEtag, filesList, fileContents }) => (_cmd, args) => {
+    if (args[0] === 'status') return okStatus;
+    if (args[0] === 'get' && args[1] === 'project') return okProj;
+    if (args[0] === 'find' && args[1] === 'nodes') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          success: true,
+          data: {
+            items: [
+              { id: 'node_home', type: 'screen', title: 'Home', sourceUri: 'screens/home.html' },
+              { id: 'node_base_ignored', type: 'screen', title: 'Ignored', sourceUri: '.baselines/screens/home.html' },
+            ],
+          },
+        }),
+      };
+    }
+    if (args[0] === 'find' && args[1] === 'files') {
+      return { status: 0, stdout: JSON.stringify({ success: true, data: { items: filesList.map((p) => ({ path: p })) } }) };
+    }
+    if (args[0] === 'batch-get' && args[1] === 'file') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          success: true,
+          data: { items: [{ path: 'screens/home.html', etag: liveEtag, content: '<html>LIVE-FUTURE</html>' }] },
+        }),
+      };
+    }
+    if (args[0] === 'get' && args[1] === 'file') {
+      const target = args[2];
+      const entry = fileContents[target];
+      if (!entry) return { status: 0, stdout: JSON.stringify({ success: true, data: { missing: true } }) };
+      return { status: 0, stdout: JSON.stringify({ success: true, data: { path: target, ...entry } }) };
+    }
+    return { status: 0, stdout: JSON.stringify({ success: true, data: { url: 'https://stitch.google.com/projects/3200?node-id=node_home' } }) };
+  };
+
+  const issueBody = `## Design Reference
+- **Stitch Project**: \`3200\`
+| Node / Screen ID | Title | ETag | Canvas Link |
+| --- | --- | --- | --- |
+| \`node_home\` | Home | \`"e1"\` | [Open](https://stitch.google.com/projects/3200?node-id=node_home) |
+`;
+
+  try {
+    // 1. Live ETag matches pinned ETag -> live, divergedByFutureIssue: false
+    const matched = resolveStitchDesignReference({
+      issueBody,
+      issueNumber: 1013,
+      projectRoot: repoDir,
+      outDir,
+      hasBinary: () => true,
+      run: makeMockRun({ liveEtag: '"e1"', filesList: ['screens/home.html'], fileContents: {} }),
+    });
+    assert.equal(matched.projects[0].screens[0].baselineSource, 'live');
+    assert.equal(matched.projects[0].screens[0].liveEtag, '"e1"');
+    assert.equal(matched.projects[0].screens[0].pinnedEtag, '"e1"');
+    assert.equal(matched.projects[0].screens[0].divergedByFutureIssue, false);
+
+    // 2. Live ETag diverged + matching manifest entry -> resolves off_canvas_baseline
+    const baselineRes = resolveStitchDesignReference({
+      issueBody,
+      issueNumber: 1013,
+      projectRoot: repoDir,
+      outDir,
+      hasBinary: () => true,
+      run: makeMockRun({
+        liveEtag: '"e2"',
+        filesList: ['screens/home.html', '.baselines/manifest.json', '.baselines/screens/home.html'],
+        fileContents: {
+          '.baselines/manifest.json': {
+            etag: '"m1"',
+            content: JSON.stringify({
+              schemaVersion: 1,
+              entries: [
+                {
+                  issueNumber: 1013,
+                  nodeId: 'node_home',
+                  sourceUri: 'screens/home.html',
+                  etag: '"e1"',
+                  slotPath: '.baselines/screens/home.html',
+                  status: 'active',
+                },
+              ],
+            }),
+          },
+          '.baselines/screens/home.html': {
+            etag: '"server-copy-etag"',
+            content: '<html>BASELINE-E1</html>',
+          },
+        },
+      }),
+    });
+    const baseScreen = baselineRes.projects[0].screens[0];
+    assert.equal(baseScreen.baselineSource, 'off_canvas_baseline');
+    assert.equal(baseScreen.divergedByFutureIssue, true);
+    assert.equal(baseScreen.liveEtag, '"e2"');
+    assert.equal(baseScreen.pinnedEtag, '"e1"');
+    assert.equal(baseScreen.baselineSlotPath, '.baselines/screens/home.html');
+    assert.equal(readFileSync(baseScreen.htmlPath, 'utf8'), '<html>BASELINE-E1</html>');
+    assert.equal(readFileSync(baseScreen.liveHtmlPath, 'utf8'), '<html>LIVE-FUTURE</html>');
+
+    // 3. Live ETag diverged + cleared baseline + issue-<N> embedded metadata fallback
+    const fallbackRes = resolveStitchDesignReference({
+      issueBody,
+      issueNumber: 1013,
+      projectRoot: repoDir,
+      outDir,
+      hasBinary: () => true,
+      run: makeMockRun({
+        liveEtag: '"e2"',
+        filesList: ['screens/home.html', '.baselines/screens/home.html', '.baselines/issue-1013/screens/home.html'],
+        fileContents: {
+          '.baselines/screens/home.html': { etag: '"e1"', content: '<!-- cleared -->' },
+          '.baselines/issue-1013/screens/home.html': {
+            etag: '"srv"',
+            content: '<!-- nmg-stitch-baseline: {"etag":"e1"} --><html>ISSUE-FALLBACK</html>',
+          },
+        },
+      }),
+    });
+    assert.equal(fallbackRes.projects[0].screens[0].baselineSource, 'off_canvas_baseline');
+    assert.equal(fallbackRes.projects[0].screens[0].baselineSlotPath, '.baselines/issue-1013/screens/home.html');
+
+    // 4. Live ETag diverged + no matching baseline -> warns and stays live with divergedByFutureIssue: true
+    const missingBase = resolveStitchDesignReference({
+      issueBody,
+      issueNumber: 1013,
+      projectRoot: repoDir,
+      outDir,
+      hasBinary: () => true,
+      run: makeMockRun({ liveEtag: '"e2"', filesList: ['screens/home.html'], fileContents: {} }),
+    });
+    assert.equal(missingBase.projects[0].screens[0].baselineSource, 'live');
+    assert.equal(missingBase.projects[0].screens[0].divergedByFutureIssue, true);
+    assert.ok(missingBase.warnings.some((w) => w.includes('no matching off-canvas baseline')));
+
+    // 5. Malicious manifest slotPath escaping .baselines/ and conflicting active entry must be rejected/skipped
+    const evilManifestRes = resolveStitchDesignReference({
+      issueBody,
+      issueNumber: 1013,
+      projectRoot: repoDir,
+      outDir,
+      hasBinary: () => true,
+      run: makeMockRun({
+        liveEtag: '"e2"',
+        filesList: ['screens/home.html', '.baselines/manifest.json', '.baselines/screens/home.html', '.baselines/../screens/home.html'],
+        fileContents: {
+          '.baselines/manifest.json': {
+            etag: '"m2"',
+            content: JSON.stringify({
+              schemaVersion: 1,
+              entries: [
+                {
+                  issueNumber: 1013,
+                  nodeId: 'node_home',
+                  sourceUri: 'screens/home.html',
+                  etag: '"e1"',
+                  slotPath: '.baselines/../screens/home.html',
+                  status: 'active',
+                },
+                {
+                  issueNumber: 9999,
+                  nodeId: 'node_other',
+                  sourceUri: 'screens/other.html',
+                  etag: '"e9"',
+                  slotPath: '.baselines/screens/home.html',
+                  status: 'active',
+                },
+              ],
+            }),
+          },
+          '.baselines/screens/home.html': {
+            etag: '"srv"',
+            content: '<!-- nmg-stitch-baseline: {"etag":"e1"} --><html>WRONG-OWNER</html>',
+          },
+        },
+      }),
+    });
+    assert.equal(evilManifestRes.projects[0].screens[0].baselineSource, 'live');
+    assert.equal(readFileSync(evilManifestRes.projects[0].screens[0].htmlPath, 'utf8'), '<html>LIVE-FUTURE</html>');
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(outDir, { recursive: true, force: true });
+  }
 });

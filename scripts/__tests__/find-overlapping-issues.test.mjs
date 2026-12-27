@@ -477,3 +477,60 @@ test('AC2/AC3/AC4: sdlc-draft-issue SKILL.md defines overlap scan, four resoluti
   assert.match(skillText, /gh-issue-deps\.mjs/);
   assert.doesNotMatch(skillText, /CLAUDE_PLUGIN_ROOT|AskUserQuestion|ExitPlanMode/);
 });
+
+test('AC3: --stitch-node detects shared Stitch nodes across open issues, filters by --stitch-project, and validates IDs', () => {
+  const issues = [
+    {
+      number: 1013,
+      title: 'Refine route sheet header',
+      body: '## Design Reference\n- Project ID: `proj_1`\n| Node | Title | ETag | Link |\n| --- | --- | --- | --- |\n| `node_shared` | Route Sheet | `"e1"` | https://stitch.google.com/projects/proj_1?node-id=node_shared |\n',
+      labels: ['enhancement'],
+      milestone: null,
+    },
+    {
+      number: 1020,
+      title: 'Unrelated backend issue',
+      body: 'Nothing about Stitch here.',
+      labels: ['bug'],
+      milestone: null,
+    },
+    {
+      number: 1021,
+      title: 'Other project same node name',
+      body: '## Design Reference\n- https://stitch.google.com/projects/proj_2?node-id=node_shared\n',
+      labels: ['enhancement'],
+      milestone: null,
+    },
+  ];
+  const { run } = makeFakeRun({ pages: [issues] });
+
+  // Node-only query (no --query) filtered to proj_1
+  const res = captureCli(['--project', '/repo', '--stitch-node', 'node_shared', '--stitch-project', 'proj_1'], run);
+  assert.equal(res.code, 0);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.status, 'matches_found');
+  assert.equal(parsed.stitchNodeOverlaps.length, 1);
+  assert.equal(parsed.stitchNodeOverlaps[0].nodeId, 'node_shared');
+  assert.deepEqual(parsed.stitchNodeOverlaps[0].issues.map((i) => i.number), [1013]);
+  assert.equal(parsed.stitchNodeOverlaps[0].issues[0].etag, '"e1"');
+  assert.deepEqual(parsed.candidates.map((c) => c.number), [1013]);
+  assert.deepEqual(parsed.candidates[0].matchedStitchNodes, ['node_shared']);
+
+  // --exclude removes self issue cleanly
+  const excludedRes = captureCli(
+    ['--project', '/repo', '--stitch-node', 'node_shared', '--stitch-project', 'proj_1', '--exclude', '1013'],
+    run,
+  );
+  assert.equal(excludedRes.code, 0);
+  const excludedParsed = JSON.parse(excludedRes.stdout);
+  assert.equal(excludedParsed.status, 'no_matches');
+  assert.deepEqual(excludedParsed.stitchNodeOverlaps, []);
+
+  // Invalid Stitch IDs fail with exit 2
+  const badNode = captureCli(['--project', '/repo', '--stitch-node', '../bad'], run);
+  assert.equal(badNode.code, 2);
+  assert.match(badNode.stderr, /invalid Stitch ID/i);
+  const badProj = captureCli(['--project', '/repo', '--stitch-node', 'node_a', '--stitch-project=--out'], run);
+  assert.equal(badProj.code, 2);
+  assert.match(badProj.stderr, /invalid Stitch ID/i);
+});

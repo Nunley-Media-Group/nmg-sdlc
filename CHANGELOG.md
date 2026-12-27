@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.14.0] - 2026-12-27
+
+### Internal
+
+- Add issue-aware Stitch Canvas hygiene, backward-compatible ETag pinning with off-canvas baseline resolution, open-issue Stitch node overlap detection, copy-on-write bounded .baselines/ management, and stale-mock writeback guards. (#883)
+
 ## [6.13.0] - 2026-12-27
 
 ### Internal
