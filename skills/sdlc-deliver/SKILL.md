@@ -131,9 +131,13 @@ architectural, resilience, and rollout defects are fixed before running simulato
    classic PNGs) across placement, spacing, contrast, expanded/collapsed states, and light/dark
    parity: run `visual-parity-check.mjs` to produce a passing quantitative report + 3-up composite
    diff PNG (`[Mock | Live | Heatmap + Alignment Guides]`), visually inspect every 3-up composite
-   PNG, confirm Canvas hygiene (only current and next state; superseded candidate nodes removed
-   via `design-token-parity.mjs --check-stitch-hygiene`), and record explicit visual-parity
-   evidence in the PR `AC → Verification Evidence` table.
+   PNG, confirm Canvas hygiene (only current and intended future state; superseded candidate nodes
+   removed via `design-token-parity.mjs --check-stitch-hygiene`), and record explicit visual-parity
+   evidence in the PR `AC → Verification Evidence` table. When parity fails, **never pause to ask
+   whether to update a stale mock**: check `git log` and linked GitHub issue history first to confirm
+   current product intent, then autonomously update stale Stitch mocks (`--etag`), re-extract
+   contracts/PNGs, and re-run `visual-parity-check.mjs` (or fix live code if it regressed); fail
+   closed means fix findings before moving forward rather than halting at a failing Draft PR.
 4. **Tier 3 (only if requested or pre-release)**: Full multi-platform / full E2E suite.
 5. **Record the `HEAD`-bound Tier 2 stamp**:
    - If `.agents/sdlc-hooks.json` defines applicable blocking `before:verify:tier2` /
