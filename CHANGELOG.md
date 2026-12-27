@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.13.0] - 2026-12-27
+
+### Internal
+
+- Enshrine autonomous stale-mock reconciliation grounded in git log and GitHub issue history, plus fail-closed remediation, in plugin rules and skills. (#881)
+
 ## [6.12.1] - 2026-12-27
 
 ### Internal
