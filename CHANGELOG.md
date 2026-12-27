@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.15.0] - 2026-12-27
+
+### Internal
+
+- Add opt-in per-repo fileBloatIgnorePaths exemptions (skipping only builtin:file-bloat) and per-repo/per-surface visualParity threshold config with verticalOffsetSearchPx alignment normalization. (#885)
+
 ## [6.14.0] - 2026-12-27
 
 ### Internal
