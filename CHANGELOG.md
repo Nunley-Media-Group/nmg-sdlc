@@ -8,6 +8,12 @@ This project uses semantic versioning driven by issue labels (`bug` → patch, `
 
 ## [Unreleased]
 
+## [6.16.0] - 2026-12-28
+
+### Internal
+
+- Add deterministic Tier 2 proof guardrails blocking silently relaxed visual-parity thresholds and enforcing optional motionVideoRequiredPaths, requiredLiveSurfaces, and requireUnscriptedCheck checks across record-tier2 and pretool-guard. (#887)
+
 ## [6.15.0] - 2026-12-27
 
 ### Internal
