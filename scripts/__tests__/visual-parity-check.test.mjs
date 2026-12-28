@@ -391,6 +391,8 @@ test('CLI returns exit 0 PASS, exit 1 FAIL, exit 2 errors, writes exact schema v
       'scaleFactor',
       'appliedVerticalOffsetPx',
       'thresholds',
+      'thresholdRelaxed',
+      'thresholdOverrides',
       'masks',
       'color',
       'alignment',
@@ -404,6 +406,8 @@ test('CLI returns exit 0 PASS, exit 1 FAIL, exit 2 errors, writes exact schema v
     assert.equal(report.surface, null);
     assert.equal(report.appliedVerticalOffsetPx, 0);
     assert.deepEqual(report.thresholds, DEFAULT_THRESHOLDS);
+    assert.equal(report.thresholdRelaxed, false);
+    assert.deepEqual(report.thresholdOverrides, {});
     const composite = decodePng(readFileSync(outOk));
     assert.equal(composite.width, 30 * 3 + 8);
 
